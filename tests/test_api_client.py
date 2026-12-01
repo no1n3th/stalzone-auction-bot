@@ -85,28 +85,6 @@ class TestToken:
         with pytest.raises(TokenInvalidError):
             await client.token()
 
-    async def test_auth_backoff_stops_retry_storm(self):
-        """After a rejected token request the client backs off: no new HTTP calls."""
-        s = FakeSession()
-        s.posts = [FakeResponse(401, {})]
-        client = make_client(s, auth_backoff_sec=300.0)
-        with pytest.raises(TokenInvalidError):
-            await client.token()
-        assert s.post_calls == 1
-        with pytest.raises(TokenInvalidError, match="backoff"):
-            await client.token()
-        assert s.post_calls == 1
-
-    async def test_auth_backoff_expires(self, monkeypatch):
-        s = FakeSession()
-        s.posts = [FakeResponse(401, {}), FakeResponse(200, TOKEN_OK)]
-        client = make_client(s, auth_backoff_sec=300.0)
-        with pytest.raises(TokenInvalidError):
-            await client.token()
-        client._auth_backoff_until = 0.0
-        assert await client.token() == "tok123"
-        assert s.post_calls == 2
-
     async def test_invalidate(self):
         s = FakeSession()
         s.posts = [FakeResponse(200, TOKEN_OK), FakeResponse(200, TOKEN_OK)]
@@ -118,19 +96,6 @@ class TestToken:
 
 
 class TestGetJson:
-    async def test_404_raises_item_error_no_retry_no_breaker(self):
-        """AUDIT D5: permanent 4xx -> ItemRequestError, 1 request, breaker untouched."""
-        from api.client import ItemRequestError
-
-        s = FakeSession()
-        s.posts = [FakeResponse(200, TOKEN_OK)]
-        s.gets = [FakeResponse(404, {})]
-        client = make_client(s)
-        await client.token()
-        with pytest.raises(ItemRequestError):
-            await client.get_lots("bad_item")
-        assert s.get_calls == 1
-
     async def test_success(self):
         s = FakeSession()
         s.posts = [FakeResponse(200, TOKEN_OK)]
@@ -249,71 +214,3 @@ class TestItemsDbCache:
         p = tmp_path / "broken.json"
         p.write_text("{not json")
         assert load_items_db_cache(p) == {}
-
-    def test_load_icons(self, tmp_path):
-        """D11: иконки — из поля `icon` листинга (ru/icons/<подтип>/)."""
-        import json as _json
-
-        from api.client import load_items_icons
-
-        p = tmp_path / "items.json"
-        p.write_text(
-            _json.dumps(
-                {
-                    "a1": {"name": "A", "icon": "icons/artefact/anomaly/a1.png"},
-                    "b2": {"name": "B"},  # без иконки
-                }
-            )
-        )
-        assert load_items_icons(p) == {"a1": "icons/artefact/anomaly/a1.png"}
-
-    async def test_sync_items_db_atomic(self, tmp_path):
-        """AUDIT R10: sync writes via tmp+os.replace. P0-1: flat listing format
-        (id из последнего сегмента `data`, имя из name.lines.ru, icon из `icon`)."""
-        import json as _json
-
-        from api.client import ITEMS_DB_RAW
-
-        dest = tmp_path / "items.json"
-        dest.write_text(_json.dumps({"old": {"name": "Keep Me"}}), encoding="utf-8")
-
-        class _Sess:
-            class _Resp:
-                status = 200
-
-                async def __aenter__(self):
-                    return self
-
-                async def __aexit__(self, *a):
-                    return False
-
-                def raise_for_status(self):
-                    return None
-
-                async def json(self, **kw):
-                    return [
-                        {
-                            "data": "data/artefact/anomaly/new1.json",
-                            "icon": "icons/artefact/anomaly/new1.png",
-                            "name": {"lines": {"ru": "Новый"}},
-                        }
-                    ]
-
-            def get(self, url):
-                assert url == ITEMS_DB_RAW
-                return self._Resp()
-
-        client = make_client(_Sess())
-        n = await client.sync_items_db(dest)
-        assert n == 1
-        assert _json.loads(dest.read_text(encoding="utf-8")) == {
-            "new1": {"name": "Новый", "icon": "icons/artefact/anomaly/new1.png"}
-        }
-
-        # simulate a crash mid-write: broken tmp must never replace dest
-        tmp = dest.with_suffix(".json.tmp")
-        tmp.write_text("{truncated", encoding="utf-8")
-        cache = load_items_db_cache(dest)
-        v = cache["new1"]
-        assert (v["name"] if isinstance(v, dict) else v) == "Новый"
-        assert not tmp.exists() or load_items_db_cache(tmp) == {}

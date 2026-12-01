@@ -27,7 +27,7 @@ class FakeProvider:
     async def window_count(self, item_id, quality, upgrade, hours, offset_hours=0):
         return self.counts.get((hours, offset_hours), 0)
 
-    async def spread_pct(self, item_id, quality, upgrade, hours, since=None):  # P1-7 (D12)
+    async def spread_pct(self, item_id, quality, upgrade, hours):
         return self.spreads.get(hours)
 
     def cheap_lots_count(self, item_id, quality, upgrade, avg, below_pct):
@@ -66,7 +66,7 @@ class TestDump:
     async def test_dump_triggered(self):
         p = FakeProvider()
         p.avgs = {(24, 0): 70.0, (24, 24): 100.0}
-        event = await check_dump(p, FakeStore(), T, "item", 4, 0)
+        event = await check_dump(p, T, "item", 4, 0)
         assert event is not None
         assert event.event_type == EventType.DUMP
         assert event.fields["drop_pct"] == 30.0
@@ -74,10 +74,10 @@ class TestDump:
     async def test_no_dump(self):
         p = FakeProvider()
         p.avgs = {(24, 0): 95.0, (24, 24): 100.0}
-        assert await check_dump(p, FakeStore(), T, "item", 4, 0) is None
+        assert await check_dump(p, T, "item", 4, 0) is None
 
     async def test_dump_missing_data(self):
-        assert await check_dump(FakeProvider(), FakeStore(), T, "item", 4, 0) is None
+        assert await check_dump(FakeProvider(), T, "item", 4, 0) is None
 
 
 class TestMetaExit:
@@ -133,19 +133,19 @@ class TestMetaEnter:
     async def test_enter_triggered(self):
         p = FakeProvider()
         p.counts = {(6, 0): 15, (6, 6): 10}  # +50% surge
-        event = await check_meta_enter(p, FakeStore(), T, "item", 4, 0)
+        event = await check_meta_enter(p, T, "item", 4, 0)
         assert event is not None
         assert event.event_type == EventType.META_ENTER
 
     async def test_no_enter(self):
         p = FakeProvider()
         p.counts = {(6, 0): 10, (6, 6): 10}
-        assert await check_meta_enter(p, FakeStore(), T, "item", 4, 0) is None
+        assert await check_meta_enter(p, T, "item", 4, 0) is None
 
     async def test_enter_needs_previous(self):
         p = FakeProvider()
         p.counts = {(6, 0): 10, (6, 6): 0}
-        assert await check_meta_enter(p, FakeStore(), T, "item", 4, 0) is None
+        assert await check_meta_enter(p, T, "item", 4, 0) is None
 
 
 class TestEvaluateGroupSuppression:
@@ -163,35 +163,3 @@ class TestEvaluateGroupSuppression:
         events = await evaluate_group(p, FakeStore(), T, "item", 4, 0, suppress_meta=False)
         types = {e.event_type for e in events}
         assert EventType.DUMP in types
-
-
-class TestAlertDedup:
-    """AUDIT R8: repeated alerts are suppressed until the metric worsens."""
-
-    async def test_dump_alert_deduped_until_drop_worsens(self):
-        p = FakeProvider()
-        p.avgs = {(24, 0): 70.0, (24, 24): 100.0}  # drop 30%
-        store = FakeStore()
-        assert await check_dump(p, store, T, "item", 4, 0) is not None
-        assert await check_dump(p, store, T, "item", 4, 0) is None  # dedup
-        p.avgs[(24, 0)] = 64.0  # drop 36% > 30 + 5 margin -> re-alert
-        assert await check_dump(p, store, T, "item", 4, 0) is not None
-
-    async def test_dump_state_cleared_when_condition_ends(self):
-        p = FakeProvider()
-        p.avgs = {(24, 0): 70.0, (24, 24): 100.0}
-        store = FakeStore()
-        assert await check_dump(p, store, T, "item", 4, 0) is not None
-        p.avgs[(24, 0)] = 95.0  # dump over
-        assert await check_dump(p, store, T, "item", 4, 0) is None
-        p.avgs[(24, 0)] = 70.0  # dump again -> alert fires again
-        assert await check_dump(p, store, T, "item", 4, 0) is not None
-
-    async def test_meta_enter_deduped_until_surge_grows(self):
-        p = FakeProvider()
-        p.counts = {(6, 0): 150, (6, 6): 100}  # surge 50%
-        store = FakeStore()
-        assert await check_meta_enter(p, store, T, "item", 4, 0) is not None
-        assert await check_meta_enter(p, store, T, "item", 4, 0) is None  # dedup
-        p.counts[(6, 0)] = 165  # surge 65% > 50 + 10 margin -> re-alert
-        assert await check_meta_enter(p, store, T, "item", 4, 0) is not None

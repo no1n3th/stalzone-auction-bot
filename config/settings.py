@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 import json
-import logging
-from functools import cached_property, lru_cache
+from functools import lru_cache
 from pathlib import Path
-from typing import Literal
 
-from pydantic import SecretStr, field_validator
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEFAULT_BASE_API_URL = "https://eapi.stalcraft.net"
@@ -36,12 +34,11 @@ class Settings(BaseSettings):
     base_api_url: str = DEFAULT_BASE_API_URL
     region: str = "RU"  # RU | EU | NA | SEA
     client_id: str = ""
-    client_secret: SecretStr = SecretStr("")  # AUDIT S8
+    client_secret: str = ""
     exbo_url: str = EXBO_TOKEN_URL
     api_timeout_sec: float = 15.0
     api_max_retries: int = 3
-    # Пауза после отказа OAuth (неверные CLIENT_ID/CLIENT_SECRET), чтобы не долбить exbo
-    auth_backoff_sec: float = 300.0
+    scan_max_pages: int = 3
     scan_limit: int = 200  # API hard cap
 
     # --- Rate limiting ---
@@ -53,18 +50,9 @@ class Settings(BaseSettings):
     illiquid_interval_multiplier: float = 10.0
     illiquid_default_weight: float = 6.67  # x6.67 when no explicit threshold
     scan_batch_size: int = 8
-    scan_concurrency: int = 4  # parallel item scans per batch
     fee_pct: float = 5.0  # auction fee, %
-    default_profit_threshold_pct: float = 10.0
     liquid_earnings_by_quality_json: str = '{"0": 10, "1": 12, "2": 16, "3": 14, "4": 18, "5": 23}'
     min_sample_size: int = 5
-    # AUDIT D3: "legacy" = fee counted twice in the threshold (old behaviour);
-    # "net" = threshold is pure net profit after the single 5% fee (default).
-    threshold_mode: Literal["net", "gross"] = "net"
-    # AUDIT S1: who may register. "bootstrap" = only while the user table is
-    # empty (first account becomes admin, then registration closes); "open" =
-    # anyone; "invite" = reserved (rejected until implemented).
-    registration_mode: Literal["bootstrap", "open", "invite"] = "bootstrap"
     # mid-upgrade multipliers
     mid_low_multiplier: float = 1.01  # +2..+9  vs P_ref(0)
     mid_high_multiplier: float = 0.80  # +10..+11 vs P_ref(15)
@@ -95,17 +83,12 @@ class Settings(BaseSettings):
     season_check_interval_sec: float = 3600
 
     # --- Notifications ---
-    discord_webhook_url: SecretStr = SecretStr("")  # AUDIT S8
+    discord_webhook_url: str = ""
     discord_extra_webhooks_json: str = "[]"
     notify_cooldown_min: int = 30
     notify_batch_size: int = 10
     notify_send_interval_sec: float = 2.0
-    discord_rate_per_sec: int = 5  # Discord token bucket, req/s
     chart_enabled: bool = True
-    chart_dir: str = "data/charts"
-    chart_cache_max_files: int = 300
-    chart_render_workers: int = 2  # concurrent chart renders
-    chart_queue_size: int = 64
 
     # --- Database ---
     database_url: str = "sqlite+aiosqlite:///./data/stalzone.db"
@@ -115,7 +98,6 @@ class Settings(BaseSettings):
     web_port: int = 8080
     session_ttl_hours: int = 168
     admin_usernames: str = "admin"
-    cookie_secure: bool = False  # True behind HTTPS: cookie is never sent over plain HTTP
     ws_feed_queue_size: int = 200
 
     # --- System / ops ---
@@ -124,20 +106,12 @@ class Settings(BaseSettings):
     oom_watchdog_mb: int = 50
     oom_check_interval_sec: float = 30
     metrics_enabled: bool = True
-    # P2: non-empty -> /metrics answers 403 without ?token=... (see web/app.py)
-    metrics_token: str = ""
-    # P2: trusted proxies for X-Forwarded-For (uvicorn proxy_headers), so
-    # throttles key on the real client IP instead of the proxy's address.
-    forwarded_allow_ips: str = "127.0.0.1"
     items_db_refresh_hours: int = 24
     items_db_path: str = "data/items_db.json"
     artifacts_config_path: str = "config/artifacts.yaml"
     seasons_config_path: str = "config/seasons.yaml"
     config_reload_interval_sec: float = 30
-    alerting_webhook_url: SecretStr = SecretStr(
-        ""
-    )  # AUDIT S8  # ops alerts (401 token invalidation etc.)
-    alert_cooldown_sec: float = 300.0  # min gap between repeated alerts of one kind
+    alerting_webhook_url: str = ""  # ops alerts (401 token invalidation etc.)
 
     @field_validator("region")
     @classmethod
@@ -152,34 +126,20 @@ class Settings(BaseSettings):
         return self.fee_pct / 100.0
 
     @property
-    def profit_threshold_pct(self) -> float:
-        """Backward-compatible alias (tests + older call sites)."""
-        return self.default_profit_threshold_pct
-
-    @cached_property
     def liquid_earnings_by_quality(self) -> dict[int, float]:
-        # AUDIT Q3: broken JSON must not silently change pricing — warn and
-        # fall back to the documented defaults.
-        try:
-            raw = json.loads(self.liquid_earnings_by_quality_json)
-            return {int(k): float(v) for k, v in raw.items()}
-        except (TypeError, ValueError, json.JSONDecodeError):
-            logging.getLogger(__name__).warning("settings_liquid_earnings_json_invalid")
-            return {0: 10.0, 1: 12.0, 2: 16.0, 3: 14.0, 4: 18.0, 5: 23.0}
+        raw = json.loads(self.liquid_earnings_by_quality_json)
+        return {int(k): float(v) for k, v in raw.items()}
 
-    @cached_property
+    @property
     def discord_webhooks(self) -> list[str]:
         hooks: list[str] = []
-        if self.discord_webhook_url.get_secret_value():
-            hooks.append(self.discord_webhook_url.get_secret_value())
+        if self.discord_webhook_url:
+            hooks.append(self.discord_webhook_url)
         try:
             extra = json.loads(self.discord_extra_webhooks_json)
             hooks.extend(str(h) for h in extra if h)
         except json.JSONDecodeError:
-            # P1-13: a malformed env value used to vanish without a trace
-            logging.getLogger(__name__).warning(
-                "DISCORD_EXTRA_WEBHOOKS_JSON is not valid JSON — extra webhooks ignored"
-            )
+            pass
         return hooks
 
     @property
@@ -194,9 +154,3 @@ class Settings(BaseSettings):
 @lru_cache
 def get_settings() -> Settings:
     return Settings()
-
-
-def reveal_secret(value: object) -> str:
-    """AUDIT S8: unwrap SecretStr; tolerate plain strings (test fakes)."""
-    getter = getattr(value, "get_secret_value", None)
-    return str(getter()) if callable(getter) else str(value or "")

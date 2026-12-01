@@ -3,7 +3,7 @@
 services:
   stalzone:
     environment:
-      DATABASE_URL: postgresql+asyncpg://stalzone:${DB_PASSWORD:?set DB_PASSWORD}@db:5432/stalzone
+      DATABASE_URL: postgresql+asyncpg://stalzone:${DB_PASSWORD:-stalzone}@db:5432/stalzone
       LOG_JSON: "true"
     depends_on:
       db:
@@ -18,7 +18,7 @@ services:
     container_name: stalzone-db
     environment:
       POSTGRES_USER: stalzone
-      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-stalzone}
       POSTGRES_DB: stalzone
     volumes:
       - stalzone-pg:/var/lib/postgresql/data

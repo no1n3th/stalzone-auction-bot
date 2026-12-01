@@ -30,28 +30,18 @@ class ScanContext:
     market_min: dict[tuple[int, int], float] = field(default_factory=dict)
     invalidated: set[tuple[int, int]] = field(default_factory=set)
     min_sample_size: int = 5
-    threshold_mode: str = "net"
     mid_low_mult: float = 1.01
     mid_high_mult: float = 0.80
     mid_top_mult: float = 0.90
     sent_checker: SentChecker | None = None
 
     def threshold_for(self, quality: int) -> float:
-        explicit = self.artifact.profit_threshold_pct
-        threshold = effective_threshold_pct(
-            explicit,
+        return effective_threshold_pct(
+            self.artifact.profit_threshold_pct,
             quality,
             self.fee_pct,
             self.earnings_by_quality,
-            illiquid=self.artifact.category == "illiquid",
         )
-        # AUDIT D3: profit_pct already nets out the fee once; in "net" mode the
-        # liquid quality table (fee + earnings) is reduced back to pure net.
-        # Explicit thresholds — and the illiquid default — are owner-set net
-        # targets and are used as-is in both modes (matches test boundaries).
-        if self.threshold_mode == "net" and explicit is None and self.artifact.category == "liquid":
-            return max(0.0, threshold - self.fee_pct)
-        return threshold
 
     def avg(self, quality: int, upgrade: int) -> float | None:
         return self.avg_cache.get((quality, upgrade))

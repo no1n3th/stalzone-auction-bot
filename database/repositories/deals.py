@@ -5,18 +5,14 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database.orm import DealRow
 
 
 class DealConflictError(Exception):
-    """Raised when an optimistic-lock version check fails or the deal is closed."""
-
-
-class DealNotFoundError(Exception):
-    """Raised when the deal does not exist or belongs to another user."""
+    """Raised when an optimistic-lock version check fails."""
 
 
 class DealsRepository:
@@ -71,13 +67,6 @@ class DealsRepository:
     async def update_fields(
         self, deal_id: int, username: str, version: int, fields: dict[str, Any]
     ) -> DealRow:
-        # P1-9: distinguish "not yours / missing" (404) from "version conflict"
-        # (409), and never let an edit rewrite a CLOSED deal's realized profit.
-        existing = await self.get(deal_id, username)
-        if existing is None:
-            raise DealNotFoundError(f"deal {deal_id} not found for user")
-        if existing.status != "open":
-            raise DealConflictError(f"deal {deal_id} is closed")
         allowed = {"item_id", "rarity", "upgrade", "amount", "buy_price", "note"}
         safe = {k: v for k, v in fields.items() if k in allowed}
         safe["version"] = version + 1
@@ -92,19 +81,12 @@ class DealsRepository:
             .values(**safe)
         )
         if not getattr(result, "rowcount", 0):
-            if await self.get(deal_id, username) is None:
-                raise DealNotFoundError(f"deal {deal_id} not found for user")
             raise DealConflictError(f"deal {deal_id} version conflict")
         row = await self.get(deal_id, username)
         assert row is not None
         return row
 
     async def close(self, deal_id: int, username: str, version: int, sell_price: float) -> DealRow:
-        existing = await self.get(deal_id, username)
-        if existing is None:
-            raise DealNotFoundError(f"deal {deal_id} not found for user")
-        if existing.status != "open":
-            raise DealConflictError(f"deal {deal_id} already closed")
         result = await self.session.execute(
             update(DealRow)
             .where(
@@ -121,7 +103,7 @@ class DealsRepository:
             )
         )
         if not getattr(result, "rowcount", 0):
-            raise DealConflictError(f"deal {deal_id} version conflict")
+            raise DealConflictError(f"deal {deal_id} already closed or version conflict")
         row = await self.get(deal_id, username)
         assert row is not None
         return row
@@ -133,12 +115,6 @@ class DealsRepository:
         await self.session.delete(row)
         return True
 
-    async def delete_for_user(self, username: str) -> int:
-        """P2: deleting an account must not leave deals behind that a future
-        account re-registering the same login would silently inherit."""
-        result = await self.session.execute(delete(DealRow).where(DealRow.username == username))
-        return int(getattr(result, "rowcount", 0) or 0)
-
     async def stats(self, username: str) -> dict[str, Any]:
         total = await self.session.scalar(
             select(func.count(DealRow.id)).where(DealRow.username == username)
@@ -149,6 +125,3 @@ class DealsRepository:
             )
         )
         return {"total": int(total or 0), "open": int(open_count or 0)}
-
-    async def count(self) -> int:
-        return int(await self.session.scalar(select(func.count(DealRow.id))) or 0)

@@ -6,7 +6,7 @@ install:        ## Установить python-зависимости
 dev:            ## Запуск локально (SQLite)
 	python main.py
 
-test:           ## Тесты с покрытием (гейт 79%, см. pyproject)
+test:           ## Тесты с покрытием (гейт 85%)
 	pytest
 
 lint:           ## ruff + black --check

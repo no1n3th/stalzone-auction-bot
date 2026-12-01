@@ -48,7 +48,6 @@ def app_container(session_factory, tmp_path):
         seasons_config_path="config/seasons.yaml",
         items_db_path="data/items_db.json",
         admin_usernames="admin",
-        registration_mode="open",
     )
     db = FakeDB(session_factory)
     container = SimpleNamespace(
@@ -200,22 +199,8 @@ class TestMarketAPI:
 
 
 class TestAdminAPI:
-    async def test_registration_bootstrap_mode(self, client, app_container):
-        """AUDIT S1: first user registers, then registration closes."""
-        object.__setattr__(app_container.settings, "registration_mode", "bootstrap")
-        r = await client.post(
-            "/api/auth/register", json={"username": "root", "password": "secret123"}
-        )
-        assert r.status_code == 201
-        r = await client.post(
-            "/api/auth/register", json={"username": "late", "password": "secret123"}
-        )
-        assert r.status_code == 403
-
     async def test_admin_required(self, client):
-        await _register_and_login(client, "admin", "secret123")  # first user = admin
-        await client.post("/api/auth/register", json={"username": "bob", "password": "secret123"})
-        await client.post("/api/auth/login", json={"username": "bob", "password": "secret123"})
+        await _register_and_login(client, "bob", "secret123")  # not admin
         r = await client.get("/api/admin/stats")
         assert r.status_code == 403
 

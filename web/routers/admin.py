@@ -6,10 +6,8 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException
 
-from database.repositories.deals import DealsRepository
 from database.repositories.history import HistoryRepository
 from database.repositories.misc import (
-    AuditRepository,
     ConfigRepository,
     DLQRepository,
     FeatureFlagsRepository,
@@ -43,8 +41,7 @@ async def admin_stats(
         history_items=history["items"],
         dlq_pending=dlq_pending,
         users=users,
-        # P1-10: real DB count, not a process-lifetime counter
-        deals=await DealsRepository(session).count(),
+        deals=int(container.metrics.get("deals_total")),
         ws_clients=container.bus.ws_clients_count,
         metrics=metrics,
     )
@@ -60,7 +57,6 @@ async def replay_dlq(
 
     repo = DLQRepository(session)
     due = await repo.due(limit=50)
-    await AuditRepository(session).log(_admin, "dlq.replay", f"due={len(due)}")
     sent = failed = 0
     for row in due:
         s, f = await container.notifier.replay_dlq([json.loads(row.payload)])
@@ -83,8 +79,6 @@ async def set_flag(
     name: str, body: FlagSetRequest, _admin: str = AdminDep, session: Any = SessionDep
 ) -> Any:
     await FeatureFlagsRepository(session).set(name, body.enabled)
-    # AUDIT B6/A13: admin actions leave an audit trail.
-    await AuditRepository(session).log(_admin, "flag.set", f"{name}={body.enabled}")
     return {"name": name, "enabled": body.enabled}
 
 
@@ -98,20 +92,4 @@ async def set_config(
     key: str, body: ConfigSetRequest, _admin: str = AdminDep, session: Any = SessionDep
 ) -> Any:
     await ConfigRepository(session).set(key, body.value)
-    await AuditRepository(session).log(_admin, "config.set", f"{key}={body.value}")
     return {"key": key, "value": body.value}
-
-
-@router.get("/audit")
-async def get_audit(_admin: str = AdminDep, session: Any = SessionDep) -> Any:
-    """P1-10: the audit log was write-only — expose it to admins."""
-    return [
-        {
-            "id": r.id,
-            "username": r.username,
-            "action": r.action,
-            "details": r.details,
-            "created_at": r.created_at.isoformat() if r.created_at else None,
-        }
-        for r in await AuditRepository(session).list(limit=500)
-    ]

@@ -24,11 +24,7 @@ def _collect_secrets(settings: Any) -> list[str]:
         candidates.append(getattr(settings, attr, None))
     for w in getattr(settings, "discord_webhooks", []) or []:
         candidates.append(w)
-    # AUDIT S8: unwrap SecretStr values before scrubbing.
-    from config.settings import reveal_secret
-
-    revealed = [reveal_secret(c) for c in candidates]
-    return [c for c in revealed if c and len(c) >= 6]
+    return [c for c in candidates if isinstance(c, str) and len(c) >= 6]
 
 
 def configure_logging(settings: Any, level: str = "INFO") -> None:
@@ -52,12 +48,6 @@ def configure_logging(settings: Any, level: str = "INFO") -> None:
         level=getattr(logging, level.upper(), logging.INFO),
     )
 
-    # P1-13: RUNBOOK promises readable logs with LOG_JSON=false.
-    renderer = (
-        structlog.processors.JSONRenderer()
-        if getattr(settings, "log_json", True)
-        else structlog.dev.ConsoleRenderer(colors=False)
-    )
     structlog.configure(
         processors=[
             merge_contextvars,
@@ -69,7 +59,7 @@ def configure_logging(settings: Any, level: str = "INFO") -> None:
             structlog.processors.StackInfoRenderer(),
             structlog.processors.format_exc_info,
             mask_secrets_processor,
-            renderer,
+            structlog.processors.JSONRenderer(),
         ],
         context_class=dict,
         logger_factory=structlog.stdlib.LoggerFactory(),

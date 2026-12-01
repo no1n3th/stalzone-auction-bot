@@ -10,6 +10,3 @@ black>=24.4
 hypothesis>=6.103
 types-PyYAML
 types-aiofiles
-asyncpg>=0.29
-freezegun>=1.5
-respx>=0.22

@@ -46,19 +46,10 @@ def effective_threshold_pct(
     fee_pct: float,
     earnings_by_quality: dict[int, float],
     default_illiquid_threshold: float = 30.0,
-    *,
-    illiquid: bool = False,
 ) -> float:
-    """Explicit illiquid threshold always wins; liquids use the quality table.
-
-    An illiquid artifact without an explicit threshold gets the documented
-    default (DECISIONS §2.3: 30%), not the (lower) liquid quality table —
-    see AUDIT D2.
-    """
+    """Explicit illiquid threshold always wins; liquids use the quality table."""
     if explicit_threshold is not None:
         return explicit_threshold
-    if illiquid:
-        return default_illiquid_threshold
     return liquid_threshold_pct(quality, fee_pct, earnings_by_quality)
 
 

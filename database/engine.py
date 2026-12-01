@@ -7,12 +7,10 @@ import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
 
 import structlog
 from alembic import command
 from alembic.config import Config as AlembicConfig
-from sqlalchemy import event
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -48,14 +46,7 @@ class Database:
             path = self.dsn.split("///")[-1]
             if path and path != ":memory:":
                 Path(path).parent.mkdir(parents=True, exist_ok=True)
-        kwargs: dict[str, Any] = {"echo": self.echo, "pool_pre_ping": True}
-        if self.dsn.startswith("sqlite"):
-            kwargs.update(pool_size=3, max_overflow=2)
-        else:
-            kwargs.update(pool_size=5, max_overflow=5, pool_recycle=1800)
-        self.engine = create_async_engine(self.dsn, **kwargs)
-        if self.dsn.startswith("sqlite"):
-            self._install_sqlite_pragmas()
+        self.engine = create_async_engine(self.dsn, echo=self.echo, pool_pre_ping=True)
         self.session_factory = async_sessionmaker(self.engine, expire_on_commit=False)
         last_exc: BaseException | None = None
         for attempt in range(retries):
@@ -73,33 +64,10 @@ class Database:
             await asyncio.to_thread(self._run_migrations, self.dsn)
         log.info("db_connected", dsn=self.dsn.split("@")[-1])
 
-    def _install_sqlite_pragmas(self) -> None:
-        """WAL + relaxed sync + busy timeout on every new sqlite connection.
-
-        Prevents 'database is locked' when the scanner, history sync and the
-        web layer write concurrently.
-        """
-        assert self.engine is not None
-
-        @event.listens_for(self.engine.sync_engine, "connect")
-        def _set_pragmas(dbapi_conn, _record):  # type: ignore[no-untyped-def]
-            cursor = dbapi_conn.cursor()
-            try:
-                cursor.execute("PRAGMA journal_mode=WAL")
-                cursor.execute("PRAGMA synchronous=NORMAL")
-                cursor.execute("PRAGMA busy_timeout=5000")
-                cursor.execute("PRAGMA temp_store=MEMORY")
-                cursor.execute("PRAGMA cache_size=-8000")  # 8 MiB
-                cursor.execute("PRAGMA journal_size_limit=67108864")  # 64 MiB
-                cursor.execute("PRAGMA wal_autocheckpoint=1000")
-            finally:
-                cursor.close()
-
     @staticmethod
     def _run_migrations(dsn: str) -> None:
         os.environ["DATABASE_URL"] = dsn
         cfg = AlembicConfig(str(Path(__file__).resolve().parent.parent / "alembic.ini"))
-        cfg.attributes["configure_logger"] = False
         command.upgrade(cfg, "head")
 
     @asynccontextmanager

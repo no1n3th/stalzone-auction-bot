@@ -5,25 +5,18 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
-
-from config.version import VERSION
+from pydantic import BaseModel, Field
 
 
 # ---------- auth ----------
 class RegisterRequest(BaseModel):
-    username: str = Field(min_length=3, max_length=20, pattern=r"^[A-Za-z0-9_]+$")
+    username: str = Field(min_length=3, max_length=64)
     password: str = Field(min_length=6, max_length=256)
-
-    @field_validator("username")
-    @classmethod
-    def _canonical_username(cls, value: str) -> str:
-        return value.lower()  # logins are case-insensitive: store the canonical form
 
 
 class LoginRequest(BaseModel):
-    username: str = Field(min_length=1, max_length=64)
-    password: str = Field(min_length=1, max_length=256)
+    username: str
+    password: str
 
 
 class UserResponse(BaseModel):
@@ -33,31 +26,27 @@ class UserResponse(BaseModel):
 
 # ---------- deals ----------
 class DealCreate(BaseModel):
-    # P1-9d: reject inf/nan and cap field sizes at the API boundary.
-    model_config = ConfigDict(allow_inf_nan=False)
-    item_id: str = Field(min_length=1, max_length=32)
+    item_id: str
     rarity: int = Field(ge=0, le=6, default=0)
     upgrade: int = Field(ge=0, le=15, default=0)
-    amount: int = Field(ge=1, le=1_000_000, default=1)
-    buy_price: float = Field(ge=0, allow_inf_nan=False)
-    note: str = Field(default="", max_length=500)
+    amount: int = Field(ge=1, default=1)
+    buy_price: float = Field(ge=0)
+    note: str = ""
 
 
 class DealUpdate(BaseModel):
-    model_config = ConfigDict(allow_inf_nan=False)
     version: int
-    item_id: str | None = Field(default=None, min_length=1, max_length=32)
+    item_id: str | None = None
     rarity: int | None = Field(default=None, ge=0, le=6)
     upgrade: int | None = Field(default=None, ge=0, le=15)
-    amount: int | None = Field(default=None, ge=1, le=1_000_000)
-    buy_price: float | None = Field(default=None, ge=0, allow_inf_nan=False)
-    note: str | None = Field(default=None, max_length=500)
+    amount: int | None = Field(default=None, ge=1)
+    buy_price: float | None = Field(default=None, ge=0)
+    note: str | None = None
 
 
 class DealClose(BaseModel):
-    model_config = ConfigDict(allow_inf_nan=False)
     version: int
-    sell_price: float = Field(ge=0, allow_inf_nan=False)
+    sell_price: float = Field(ge=0)
 
 
 class DealResponse(BaseModel):
@@ -145,7 +134,7 @@ class AdminStatsResponse(BaseModel):
 
 class HealthResponse(BaseModel):
     status: str
-    version: str = VERSION
+    version: str = "3.0.0"
 
 
 class ErrorResponse(BaseModel):

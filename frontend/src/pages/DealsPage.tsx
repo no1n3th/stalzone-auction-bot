@@ -1,158 +1,262 @@
-import { type FormEvent, useEffect, useMemo, useState } from "react";
-import { api, type Deal, type DealsSummary, type ItemSearchResult } from "../api";
-import { useAuth } from "../auth/AuthContext";
+import { useEffect, useMemo, useState } from "react";
+import { api, Deal, ItemSearchResult } from "../api";
 
-export const DEALS_HINT =
-  "Сделки — журнал трейдера. Заносите покупки, отмечайте продажи, следите за прибылью.";
+type SortKey = "created_at" | "buy_price" | "item_id";
 
-type SortKey = "created_at" | "item_id" | "buy_price" | "status" | "amount" | "upgrade";
-
-interface Form { item_id: string; rarity: number; upgrade: number; amount: number; buy_price: string; note: string; }
-const INITIAL: Form = { item_id: "", rarity: 4, upgrade: 0, amount: 1, buy_price: "", note: "" };
-
-const parsePrice = (s: string): number | null => {
-  const v = Number(s.replace(",", ".").replace(/\s/g, ""));
-  return Number.isFinite(v) && v > 0 ? v : null;
-};
+const QUALITY = ["Обычная", "Необычная", "Редкая", "Особая", "Исключительная", "Легендарная"];
 
 export default function DealsPage() {
-  const { user } = useAuth();
   const [deals, setDeals] = useState<Deal[]>([]);
-  const [summary, setSummary] = useState<DealsSummary | null>(null);
-  const [statusFilter, setStatusFilter] = useState("");
+  const [filter, setFilter] = useState<string>("");
+  const [itemFilter, setItemFilter] = useState("");
   const [sortKey, setSortKey] = useState<SortKey>("created_at");
-  const [sortDir, setSortDir] = useState<1 | -1>(-1);
-  const [form, setForm] = useState<Form>(INITIAL);
-  const [formError, setFormError] = useState<string | null>(null);
-  const [hints, setHints] = useState<ItemSearchResult[]>([]);
+  const [sortAsc, setSortAsc] = useState(false);
+  const [showForm, setShowForm] = useState(false);
+  const [error, setError] = useState("");
 
-  async function reload() {
-    const [d, s] = await Promise.all([api.listDeals({ status: statusFilter || undefined }), api.dealsSummary()]);
-    setDeals(d); setSummary(s);
-  }
-  useEffect(() => { let c = false; api.listDeals({ status: statusFilter || undefined }).then((d) => !c && setDeals(d)).catch(() => undefined); return () => { c = true; }; }, [statusFilter]);
-  useEffect(() => { let c = false; api.dealsSummary().then((s) => !c && setSummary(s)).catch(() => undefined); return () => { c = true; }; }, []);
-  useEffect(() => {
-    const q = form.item_id.trim();
-    if (q.length < 2) return;
-    let c = false;
-    api.searchItems(q).then((r) => !c && setHints(r.slice(0, 8))).catch(() => undefined);
-    return () => { c = true; };
-  }, [form.item_id]);
+  const reload = () => {
+    api
+      .listDeals({ status: filter || undefined, item_id: itemFilter || undefined })
+      .then(setDeals)
+      .catch((e) => setError(String(e)));
+  };
 
-  const visible = useMemo(() => [...deals].sort((a, b) => {
-    if (sortKey === "created_at") return sortDir * (a.created_at < b.created_at ? -1 : 1);
-    if (sortKey === "item_id") return sortDir * a.item_id.localeCompare(b.item_id);
-    if (sortKey === "status") return sortDir * a.status.localeCompare(b.status);
-    return sortDir * (a[sortKey] - b[sortKey]);
-  }), [deals, sortKey, sortDir]);
+  useEffect(reload, [filter, itemFilter]);
 
-  function toggle(k: SortKey) {
-    if (k === sortKey) {
-      setSortDir((d) => (d === 1 ? -1 : 1));
-    } else {
-      setSortKey(k);
-      setSortDir(1);
-    }
-  }
+  const sorted = useMemo(() => {
+    const arr = [...deals];
+    arr.sort((a, b) => {
+      const va = a[sortKey] ?? "";
+      const vb = b[sortKey] ?? "";
+      const cmp = va < vb ? -1 : va > vb ? 1 : 0;
+      return sortAsc ? cmp : -cmp;
+    });
+    return arr;
+  }, [deals, sortKey, sortAsc]);
 
-  async function create(e: FormEvent) {
-    e.preventDefault(); setFormError(null);
-    const price = parsePrice(form.buy_price);
-    if (!form.item_id.trim()) return setFormError("Укажите предмет.");
-    if (price == null) return setFormError("Цена — положительное число.");
-    try {
-      await api.createDeal({ item_id: form.item_id.trim().toLowerCase(), rarity: form.rarity, upgrade: form.upgrade, amount: form.amount, buy_price: price, note: form.note });
-      setForm(INITIAL); await reload();
-    } catch (err) { setFormError(err instanceof Error ? err.message : "Ошибка"); }
-  }
-  async function close(deal: Deal) {
-    const raw = window.prompt(`Цена продажи для ${deal.item_id} +${deal.upgrade}?`, "");
-    if (raw == null) return;
-    const price = parsePrice(raw); if (price == null) return;
-    try { await api.closeDeal(deal.id, deal.version, price); await reload(); } catch (e) { window.alert(e instanceof Error ? e.message : "Ошибка"); }
-  }
-  async function remove(deal: Deal) {
-    if (!window.confirm(`Удалить сделку #${deal.id}?`)) return;
-    try { await api.deleteDeal(deal.id); await reload(); } catch (e) { window.alert(e instanceof Error ? e.message : "Ошибка"); }
-  }
-
-  if (!user) return null;
+  const toggleSort = (key: SortKey) => {
+    if (sortKey === key) setSortAsc((v) => !v);
+    else setSortKey(key);
+  };
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div><h1>Сделки</h1><p className="sub">Журнал трейдера — только для вас.</p></div>
-        <select className="input w-36" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
-          <option value="">Все</option><option value="open">Открытые</option><option value="closed">Закрытые</option>
-        </select>
+      <div className="flex flex-wrap items-center gap-3">
+        <h1 className="text-2xl font-semibold">Сделки</h1>
+        <div className="ml-auto flex items-center gap-2">
+          <select className="input text-sm" value={filter} onChange={(e) => setFilter(e.target.value)}>
+            <option value="">Все статусы</option>
+            <option value="open">Открытые</option>
+            <option value="closed">Закрытые</option>
+          </select>
+          <input
+            className="input w-40 text-sm"
+            placeholder="item_id фильтр"
+            value={itemFilter}
+            onChange={(e) => setItemFilter(e.target.value)}
+          />
+          <button className="btn btn-primary text-sm" onClick={() => setShowForm((v) => !v)}>
+            + Сделка
+          </button>
+        </div>
       </div>
 
-      {summary && (
-        <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-          <div className="card py-2"><div className="lbl">Профит</div><div className={`text-lg font-semibold ${summary.realized_profit >= 0 ? "text-[var(--profit)]" : "text-[var(--loss)]"}`}>{summary.realized_profit.toLocaleString("ru-RU", { maximumFractionDigits: 0 })}</div></div>
-          <div className="card py-2"><div className="lbl">Баланс</div><div className={`text-lg font-semibold ${summary.balance >= 0 ? "text-[var(--profit)]" : "text-[var(--loss)]"}`}>{summary.balance.toLocaleString("ru-RU", { maximumFractionDigits: 0 })}</div></div>
-          <div className="card py-2"><div className="lbl">Вложено</div><div className="text-lg font-semibold">{summary.invested_open.toLocaleString("ru-RU", { maximumFractionDigits: 0 })}</div></div>
-          <div className="card py-2"><div className="lbl">Прогноз баланса</div><div className="text-lg font-semibold">{summary.projected_balance.toLocaleString("ru-RU", { maximumFractionDigits: 0 })}</div></div>
-        </div>
+      {showForm && (
+        <NewDealForm
+          onCreated={() => {
+            setShowForm(false);
+            reload();
+          }}
+        />
       )}
+      {error && <div className="card border-red-400/40 p-3 text-sm text-red-300">{error}</div>}
 
-      <form className="card space-y-2" onSubmit={create}>
-        <h2>Новая сделка</h2>
-        <div className="grid gap-2 md:grid-cols-6">
-          <div className="relative md:col-span-2">
-            <input className="input" placeholder="Предмет (название)" value={form.item_id} onChange={(e) => setForm({ ...form, item_id: e.target.value })} />
-            {form.item_id.trim().length >= 2 && hints.length > 0 && (
-              <ul className="absolute z-10 mt-1 w-full card-flat py-1">
-                {hints.map((h) => (
-                  <li key={h.item_id}><button type="button" className="row block w-full px-3 py-1.5 text-left text-sm" onClick={() => { setForm({ ...form, item_id: h.item_id }); setHints([]); }}>{h.name}</button></li>
-                ))}
-              </ul>
-            )}
-          </div>
-          <select className="input" value={form.rarity} onChange={(e) => setForm({ ...form, rarity: Number(e.target.value) })}>
-            {[0,1,2,3,4,5].map((q) => <option key={q} value={q}>Качество {q}</option>)}
-          </select>
-          <input className="input" type="number" min={0} max={15} value={form.upgrade} onChange={(e) => setForm({ ...form, upgrade: Number(e.target.value) })} placeholder="+0" />
-          <input className="input" type="number" min={1} value={form.amount} onChange={(e) => setForm({ ...form, amount: Number(e.target.value) })} placeholder="Кол-во" />
-          <input className="input" value={form.buy_price} onChange={(e) => setForm({ ...form, buy_price: e.target.value })} placeholder="Цена покупки" />
-        </div>
-        <div className="flex gap-2">
-          <input className="input flex-1" value={form.note} onChange={(e) => setForm({ ...form, note: e.target.value })} placeholder="Заметка" />
-          <button className="btn btn-primary" type="submit">Добавить</button>
-        </div>
-        {formError && <p className="err">{formError}</p>}
-      </form>
-
-      <div className="card-flat overflow-x-auto p-0">
-        <table className="table">
+      <div className="card anim-card overflow-x-auto">
+        <table className="w-full text-sm">
           <thead>
-            <tr>
-              {([["created_at","Дата"],["item_id","Предмет"],["upgrade","+"],["amount","Кол-во"],["buy_price","Покупка"],["status","Статус"]] as [SortKey,string][]).map(([k,l]) => (
-                <th key={k} className="cursor-pointer" onClick={() => toggle(k)}>{l}{sortKey===k?(sortDir===1?" ↑":" ↓"):""}</th>
-              ))}
-              <th className="text-right">Действия</th>
+            <tr className="border-b border-mist/10 text-left text-xs uppercase text-mist/50">
+              <Th label="Предмет" active={sortKey === "item_id"} asc={sortAsc} onClick={() => toggleSort("item_id")} />
+              <th className="px-4 py-3">Редкость</th>
+              <th className="px-4 py-3">Заточка</th>
+              <th className="px-4 py-3">Кол-во</th>
+              <Th label="Покупка" active={sortKey === "buy_price"} asc={sortAsc} onClick={() => toggleSort("buy_price")} />
+              <th className="px-4 py-3">Продажа</th>
+              <th className="px-4 py-3">Профит</th>
+              <th className="px-4 py-3">Статус</th>
+              <Th label="Создана" active={sortKey === "created_at"} asc={sortAsc} onClick={() => toggleSort("created_at")} />
+              <th className="px-4 py-3" />
             </tr>
           </thead>
           <tbody>
-            {visible.map((d) => (
-              <tr key={d.id} className="row">
-                <td className="text-muted whitespace-nowrap">{d.created_at.slice(0,10)}</td>
-                <td className="font-medium">{d.item_id}</td>
-                <td className="num">+{d.upgrade}</td>
-                <td className="num">{d.amount}</td>
-                <td className="num">{d.buy_price.toLocaleString("ru-RU")}</td>
-                <td>{d.status === "open" ? <span className="badge">открыта</span> : <span className="badge badge-profit">закрыта {d.net_profit != null && `(${d.net_profit >= 0 ? "+" : ""}${d.net_profit})`}</span>}</td>
-                <td className="text-right whitespace-nowrap">
-                  {d.status === "open" && <button className="btn btn-ghost btn-sm" onClick={() => close(d)}>Закрыть</button>}
-                  <button className="btn btn-danger btn-sm" onClick={() => remove(d)}>Удалить</button>
+            {sorted.map((deal, i) => (
+              <DealRow key={deal.id} deal={deal} index={i} onChanged={reload} />
+            ))}
+            {sorted.length === 0 && (
+              <tr>
+                <td colSpan={10} className="px-4 py-8 text-center text-mist/45">
+                  Сделок нет. Добавьте первую — кнопка «+ Сделка».
                 </td>
               </tr>
-            ))}
-            {visible.length === 0 && <tr><td colSpan={7} className="empty">Сделок нет — создайте первую.</td></tr>}
+            )}
           </tbody>
         </table>
       </div>
+    </div>
+  );
+}
+
+function Th({ label, active, asc, onClick }: { label: string; active: boolean; asc: boolean; onClick: () => void }) {
+  return (
+    <th className="cursor-pointer select-none px-4 py-3 transition-colors hover:text-aqua" onClick={onClick}>
+      {label} {active ? (asc ? "↑" : "↓") : ""}
+    </th>
+  );
+}
+
+function DealRow({ deal, index, onChanged }: { deal: Deal; index: number; onChanged: () => void }) {
+  const [editing, setEditing] = useState(false);
+  const [buyPrice, setBuyPrice] = useState(String(deal.buy_price));
+  const [note, setNote] = useState(deal.note);
+  const [busy, setBusy] = useState(false);
+
+  const save = async () => {
+    setBusy(true);
+    try {
+      await api.updateDeal(deal.id, deal.version, { buy_price: Number(buyPrice), note });
+      setEditing(false);
+      onChanged();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const close = async () => {
+    const price = window.prompt("Цена продажи (за штуку):");
+    if (!price) return;
+    await api.closeDeal(deal.id, deal.version, Number(price));
+    onChanged();
+  };
+
+  const remove = async () => {
+    if (!window.confirm("Удалить сделку?")) return;
+    await api.deleteDeal(deal.id);
+    onChanged();
+  };
+
+  return (
+    <tr className="row-anim border-b border-mist/5 anim-feed-item" style={{ animationDelay: `${Math.min(index * 25, 300)}ms` }}>
+      <td className="px-4 py-2.5 font-medium">{deal.item_id}</td>
+      <td className="px-4 py-2.5 text-mist/70">{QUALITY[deal.rarity] ?? deal.rarity}</td>
+      <td className="px-4 py-2.5">+{deal.upgrade}</td>
+      <td className="px-4 py-2.5">{deal.amount}</td>
+      <td className="px-4 py-2.5">
+        {editing ? (
+          <input className="input w-24 px-2 py-1 text-sm" value={buyPrice} onChange={(e) => setBuyPrice(e.target.value)} />
+        ) : (
+          deal.buy_price.toLocaleString("ru-RU")
+        )}
+      </td>
+      <td className="px-4 py-2.5">{deal.sell_price?.toLocaleString("ru-RU") ?? "—"}</td>
+      <td className={`px-4 py-2.5 ${deal.net_profit != null && deal.net_profit >= 0 ? "text-aqua" : "text-red-300"}`}>
+        {deal.net_profit != null ? `${deal.net_profit.toLocaleString("ru-RU")} (${deal.roi_pct}%)` : "—"}
+      </td>
+      <td className="px-4 py-2.5">
+        <span className={`badge ${deal.status === "open" ? "border-aqua/40 text-aqua" : "text-mist/50"}`}>
+          {deal.status === "open" ? "открыта" : "закрыта"}
+        </span>
+      </td>
+      <td className="px-4 py-2.5 text-xs text-mist/45">{new Date(deal.created_at).toLocaleDateString("ru-RU")}</td>
+      <td className="px-4 py-2.5">
+        <div className="flex gap-1.5">
+          {editing ? (
+            <button className="btn btn-primary px-2 py-1 text-xs" disabled={busy} onClick={save}>
+              OK
+            </button>
+          ) : (
+            <button className="btn btn-ghost px-2 py-1 text-xs" onClick={() => setEditing(true)}>
+              ✎
+            </button>
+          )}
+          {deal.status === "open" && (
+            <button className="btn btn-ghost px-2 py-1 text-xs" onClick={close}>
+              Продать
+            </button>
+          )}
+          <button className="btn btn-ghost px-2 py-1 text-xs text-red-300/80" onClick={remove}>
+            ✕
+          </button>
+        </div>
+      </td>
+    </tr>
+  );
+}
+
+function NewDealForm({ onCreated }: { onCreated: () => void }) {
+  const [itemId, setItemId] = useState("");
+  const [suggestions, setSuggestions] = useState<ItemSearchResult[]>([]);
+  const [rarity, setRarity] = useState(0);
+  const [upgrade, setUpgrade] = useState(0);
+  const [amount, setAmount] = useState(1);
+  const [buyPrice, setBuyPrice] = useState("");
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (itemId.length < 2) {
+      setSuggestions([]);
+      return;
+    }
+    const t = window.setTimeout(() => {
+      api.searchItems(itemId).then(setSuggestions).catch(() => setSuggestions([]));
+    }, 250);
+    return () => window.clearTimeout(t);
+  }, [itemId]);
+
+  const submit = async () => {
+    setBusy(true);
+    try {
+      await api.createDeal({ item_id: itemId, rarity, upgrade, amount, buy_price: Number(buyPrice), note });
+      onCreated();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="card anim-card grid grid-cols-2 gap-3 p-4 md:grid-cols-6">
+      <div className="relative col-span-2">
+        <input className="input w-full text-sm" placeholder="Предмет (поиск)" value={itemId} onChange={(e) => setItemId(e.target.value)} />
+        {suggestions.length > 0 && (
+          <div className="card absolute z-10 mt-1 max-h-40 w-full overflow-y-auto p-1">
+            {suggestions.map((s) => (
+              <button
+                key={s.item_id}
+                className="block w-full rounded px-2 py-1 text-left text-sm transition-colors hover:bg-aqua/10"
+                onClick={() => {
+                  setItemId(s.item_id);
+                  setSuggestions([]);
+                }}
+              >
+                {s.name} <span className="text-mist/40">({s.item_id})</span>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+      <select className="input text-sm" value={rarity} onChange={(e) => setRarity(Number(e.target.value))}>
+        {QUALITY.map((q, i) => (
+          <option key={q} value={i}>
+            {q}
+          </option>
+        ))}
+      </select>
+      <input className="input text-sm" type="number" min={0} max={15} value={upgrade} onChange={(e) => setUpgrade(Number(e.target.value))} placeholder="+ заточка" />
+      <input className="input text-sm" type="number" min={1} value={amount} onChange={(e) => setAmount(Number(e.target.value))} placeholder="Кол-во" />
+      <input className="input text-sm" type="number" min={0} value={buyPrice} onChange={(e) => setBuyPrice(e.target.value)} placeholder="Цена покупки" />
+      <input className="input col-span-2 text-sm md:col-span-4" value={note} onChange={(e) => setNote(e.target.value)} placeholder="Заметка (необязательно)" />
+      <button className="btn btn-primary col-span-2 text-sm" disabled={busy || !itemId || !buyPrice} onClick={submit}>
+        Добавить сделку
+      </button>
     </div>
   );
 }

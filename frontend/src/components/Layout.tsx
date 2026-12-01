@@ -1,70 +1,59 @@
-import { useEffect, useState } from "react";
-import { Link, NavLink, Outlet } from "react-router-dom";
-import { api, type Meta } from "../api";
-import { useAuth } from "../auth/AuthContext";
+import { NavLink, Outlet } from "react-router-dom";
+import { api, User } from "../api";
+import LiveFeedWidget from "./LiveFeedWidget";
 
-const TABS = [
-  { to: "/", label: "Лента", end: true },
-  { to: "/market", label: "Рынок", end: false },
-  { to: "/deals", label: "Сделки", end: false },
+interface Props {
+  user: User;
+  onLogout: () => void;
+}
+
+const LINKS = [
+  { to: "/", label: "Обзор" },
+  { to: "/deals", label: "Сделки" },
+  { to: "/market", label: "Рынок" },
+  { to: "/feed", label: "Лента" },
 ];
 
-export default function Layout() {
-  const { user, logout } = useAuth();
-  const [meta, setMeta] = useState<Meta | null>(null);
-  const [theme, setTheme] = useState<string>("dark");
-
-  useEffect(() => {
-    api.meta().then(setMeta).catch(() => setMeta(null));
-    api.getSettings().then((s) => {
-      setTheme(s.theme);
-      document.documentElement.setAttribute("data-theme", s.theme);
-    }).catch(() => undefined);
-  }, []);
-
-  function toggleTheme() {
-    const next = theme === "dark" ? "light" : "dark";
-    setTheme(next);
-    document.documentElement.setAttribute("data-theme", next);
-    api.putSettings({ theme: next }).catch(() => undefined);
-  }
-
+export default function Layout({ user, onLogout }: Props) {
   return (
-    <div className="flex h-full flex-col">
-      <header className="flex h-12 items-center gap-4 border-b border-[var(--line)] bg-[var(--bg)] px-4">
-        <Link to="/" className="brand">Stalzone</Link>
-        <nav className="flex items-center gap-1" aria-label="Основная навигация">
-          {TABS.map((t) => (
-            <NavLink key={t.to} to={t.to} end={t.end} className={({ isActive }) => `navlink${isActive ? " is-active" : ""}`}>
-              {t.label}
-            </NavLink>
-          ))}
-          {user?.is_admin && (
-            <NavLink to="/admin" className={({ isActive }) => `navlink${isActive ? " is-active" : ""}`}>Админка</NavLink>
-          )}
-        </nav>
-        <div className="ml-auto flex items-center gap-3 text-sm">
-          <button type="button" className="btn btn-ghost btn-sm" onClick={toggleTheme} title="Переключить тему">
-            {theme === "dark" ? "☾" : "☀"}
-          </button>
-          {user ? (
-            <>
-              <Link to="/settings" className="text-[var(--muted)] hover:text-[var(--text)]">{user.username}</Link>
-              <button type="button" className="btn btn-ghost btn-sm" onClick={logout}>Выйти</button>
-            </>
-          ) : (
-            <Link to="/auth/login" className="btn btn-primary btn-sm">Войти</Link>
-          )}
+    <div className="min-h-full bg-base text-mist">
+      <header className="sticky top-0 z-20 border-b border-mist/10 bg-base/85 backdrop-blur">
+        <div className="mx-auto flex max-w-6xl items-center gap-4 px-4 py-3">
+          <div className="flex items-center gap-2 font-semibold tracking-wide">
+            <span className="live-dot" />
+            <span>
+              Stal<span className="text-aqua">zone</span>
+            </span>
+          </div>
+          <nav className="ml-4 flex gap-1">
+            {LINKS.map((l) => (
+              <NavLink key={l.to} to={l.to} end={l.to === "/"} className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}>
+                {l.label}
+              </NavLink>
+            ))}
+            {user.is_admin && (
+              <NavLink to="/admin" className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}>
+                Админ
+              </NavLink>
+            )}
+          </nav>
+          <div className="ml-auto flex items-center gap-3">
+            <span className="text-sm text-mist/60">{user.username}</span>
+            <button
+              className="btn btn-ghost text-sm"
+              onClick={() => {
+                void api.logout().finally(onLogout);
+              }}
+            >
+              Выйти
+            </button>
+          </div>
         </div>
       </header>
-
-      <main className="flex-1 overflow-y-auto p-4 md:p-6">
-        <div className="mx-auto w-full max-w-6xl"><Outlet /></div>
+      <main className="mx-auto max-w-6xl px-4 py-6 anim-page">
+        <Outlet />
       </main>
-
-      <footer className="foot">
-        {meta ? `комиссия ${meta.fee_pct}% — v${meta.version}` : "Stalzone"}
-      </footer>
+      <LiveFeedWidget />
     </div>
   );
 }

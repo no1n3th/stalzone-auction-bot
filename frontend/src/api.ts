@@ -85,12 +85,6 @@ export interface Digest {
   items: DigestItem[];
 }
 
-export interface Meta {
-  version: string;
-  fee_pct: number;
-  registration_open: boolean;
-}
-
 export interface AdminStats {
   history_rows: number;
   history_items: number;
@@ -99,14 +93,6 @@ export interface AdminStats {
   deals: number;
   ws_clients: number;
   metrics: Record<string, number>;
-}
-
-export interface AuditEntry {
-  id: number;
-  username: string;
-  action: string;
-  details: string;
-  created_at: string | null;
 }
 
 export class ApiError extends Error {
@@ -118,28 +104,21 @@ export class ApiError extends Error {
   }
 }
 
-/** Fired when a protected call answers 401 (session expired) so the UI can drop the user. */
-export const UNAUTHORIZED_EVENT = "sz:unauthorized";
-
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const { headers, ...rest } = options;
   const resp = await fetch(path, {
     credentials: "same-origin",
-    ...rest,
-    headers: { "Content-Type": "application/json", ...headers },
+    headers: { "Content-Type": "application/json", ...(options.headers ?? {}) },
+    ...options,
   });
   if (!resp.ok) {
-    if (resp.status === 401 && !path.startsWith("/api/auth/")) {
-      window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
-    }
-    let detail: unknown = resp.statusText;
+    let detail = resp.statusText;
     try {
       const body = await resp.json();
       detail = body.detail ?? detail;
     } catch {
       /* non-json error */
     }
-    throw new ApiError(resp.status, detailToText(detail));
+    throw new ApiError(resp.status, String(detail));
   }
   if (resp.status === 204) {
     return undefined as T;
@@ -161,7 +140,6 @@ export const api = {
     }),
   logout: () => request<void>("/api/auth/logout", { method: "POST" }),
   me: () => request<User>("/api/auth/me"),
-  meta: () => request<Meta>("/api/meta"),
 
   // deals
   listDeals: (params: { status?: string; item_id?: string } = {}) => {
@@ -179,7 +157,7 @@ export const api = {
     buy_price: number;
     note?: string;
   }) => request<Deal>("/api/deals", { method: "POST", body: JSON.stringify(deal) }),
-  updateDeal: (id: number, version: number, fields: DealPatch) =>
+  updateDeal: (id: number, version: number, fields: Partial<Deal>) =>
     request<Deal>(`/api/deals/${id}`, {
       method: "PATCH",
       body: JSON.stringify({ version, ...fields }),
@@ -196,8 +174,8 @@ export const api = {
   artifacts: () => request<Artifact[]>("/api/artifacts"),
   marketPrice: (itemId: string, quality = 0, upgrade = 0) =>
     request<MarketPrice>(`/api/market/${itemId}?quality=${quality}&upgrade=${upgrade}`),
-  dailyPrices: (itemId: string, quality = 0, upgrade = 0, days?: number) =>
-    request<DailyPrice[]>(`/api/daily-prices/${itemId}?quality=${quality}&upgrade=${upgrade}${days ? `&days=${days}` : ""}`),
+  dailyPrices: (itemId: string, quality = 0, upgrade = 0) =>
+    request<DailyPrice[]>(`/api/daily-prices/${itemId}?quality=${quality}&upgrade=${upgrade}`),
   forecast: (itemId: string, quality = 0, upgrade = 0) =>
     request<ForecastResponse>(`/api/forecast/${itemId}?quality=${quality}&upgrade=${upgrade}`),
   digest: () => request<Digest>("/api/digest"),
@@ -212,7 +190,6 @@ export const api = {
   replayDlq: () => request<{ sent: number; failed: number }>("/api/admin/replay-dlq", {
     method: "POST",
   }),
-  adminAudit: () => request<AuditEntry[]>("/api/admin/audit"),
   getFlags: () => request<Record<string, boolean>>("/api/admin/flags"),
   setFlag: (name: string, enabled: boolean) =>
     request<{ name: string; enabled: boolean }>(`/api/admin/flags/${name}`, {
@@ -225,27 +202,7 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ value }),
     }),
-  getSettings: () =>
-    request<{
-      sound_enabled: boolean; sound_volume: number; sound_events: string[];
-      profit_threshold_pct: number; theme: string;
-    }>("/api/auth/me/settings"),
-  putSettings: (patch: Partial<{
-    sound_enabled: boolean; sound_volume: number; sound_events: string[];
-    profit_threshold_pct: number; theme: string;
-  }>) => request<Record<string, unknown>>("/api/auth/me/settings", { method: "PUT", body: JSON.stringify(patch) }),
   listUsers: () => request<User[]>("/api/auth/users"),
   deleteUser: (username: string) =>
     request<void>(`/api/auth/users/${encodeURIComponent(username)}`, { method: "DELETE" }),
 };
-
-export type DealPatch = Partial<
-  Pick<Deal, "item_id" | "rarity" | "upgrade" | "amount" | "buy_price" | "note">
->;
-
-export function detailToText(d: unknown): string {
-  if (typeof d === "string") return d;
-  if (Array.isArray(d))
-    return d.map((e) => `${(e?.loc ?? []).slice(1).join(".")}: ${e?.msg ?? ""}`.trim()).join("; ");
-  return "Ошибка запроса";
-}

@@ -1,11 +1,14 @@
-"""Filter chain: artifact match, sample size, wall, profit (base + mid)."""
+"""Filter chain tests incl. mid-level profit scenarios."""
 
 from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
 
 from config.artifacts import ArtifactConfig
 from models.lot import Lot
 from scanner.filters import (
     ArtifactMatchFilter,
+    BidLotFilter,
     CompetitorWallFilter,
     DedupFilter,
     ProfitFilter,
@@ -13,155 +16,140 @@ from scanner.filters import (
     ScanContext,
 )
 
-FEE = 0.05
-EARNINGS = {0: 10.0, 1: 12.0, 2: 16.0, 3: 14.0, 4: 18.0, 5: 23.0}
 
-
-def art(**kw) -> ArtifactConfig:
-    base = dict(
-        item_id="y5vw",
-        name="Скорлупа",
-        category="illiquid",
-        min_quality=2,
-        upgrades=(0, 15),
-        profit_threshold_pct=30.0,
-    )
-    base.update(kw)
-    return ArtifactConfig(**base)
-
-
-def lot(price=100.0, quality=2, upgrade=0) -> Lot:
-    return Lot(item_id="y5vw", price=price, quality=quality, upgrade=upgrade)
-
-
-def make_ctx(**kw) -> ScanContext:
-    base = dict(
-        artifact=art(),
-        fee=FEE,
+def make_ctx(**over) -> ScanContext:
+    ctx = ScanContext(
+        artifact=ArtifactConfig(
+            item_id="test",
+            name="Test",
+            category="illiquid",
+            min_quality=2,
+            upgrades=(0, 15),
+            profit_threshold_pct=30.0,
+        ),
+        fee=0.05,
         fee_pct=5.0,
-        earnings_by_quality=EARNINGS,
+        earnings_by_quality={0: 10, 1: 12, 2: 16, 3: 14, 4: 18, 5: 23},
+        avg_cache={(2, 0): 1000.0, (2, 15): 5000.0},
+        samples={(2, 0): 10, (2, 15): 10},
+        market_min={(2, 0): 900.0, (2, 15): 4500.0},
         min_sample_size=5,
-        threshold_mode="net",
-        mid_low_mult=1.01,
-        mid_high_mult=0.80,
-        mid_top_mult=0.90,
     )
-    base.update(kw)
-    ctx = ScanContext(**base)
-    for k, v in kw.items():
+    for k, v in over.items():
         setattr(ctx, k, v)
     return ctx
 
 
-class TestArtifactMatch:
-    def test_quality_below_min_rejected(self):
-        ctx = make_ctx()
-        assert not ArtifactMatchFilter().check(lot(quality=1), ctx)
-
-    def test_tracked_upgrades_accepted(self):
-        ctx = make_ctx()
-        assert ArtifactMatchFilter().check(lot(upgrade=0), ctx)
-        assert ArtifactMatchFilter().check(lot(upgrade=15), ctx)
-
-    def test_mid_levels_considered(self):
-        ctx = make_ctx()
-        for lvl in (2, 5, 9, 10, 12, 14):
-            assert ArtifactMatchFilter().check(lot(upgrade=lvl), ctx)
-        assert not ArtifactMatchFilter().check(lot(upgrade=1), ctx)
+def lot(quality=2, upgrade=0, price=900.0, lot_id="x", end=None) -> Lot:
+    return Lot(
+        item_id="test", lot_id=lot_id, price=price, quality=quality, upgrade=upgrade, end_time=end
+    )
 
 
-class TestSampleSize:
-    def test_base_needs_samples_and_avg(self):
-        ctx = make_ctx(samples={(2, 0): 3}, avg_cache={(2, 0): 900.0})
-        assert not SampleSizeFilter().check(lot(upgrade=0), ctx)  # 3 < 5
-        ctx = make_ctx(samples={(2, 0): 5}, avg_cache={(2, 0): 900.0})
-        assert SampleSizeFilter().check(lot(upgrade=0), ctx)
-        ctx = make_ctx(samples={(2, 0): 5}, avg_cache={})
-        assert not SampleSizeFilter().check(lot(upgrade=0), ctx)  # no avg
+class TestBidLotFilter:
+    def test_zero_price_rejected(self):
+        assert not BidLotFilter().check(lot(price=0), make_ctx())
 
-    def test_invalidated_group_rejected(self):
-        ctx = make_ctx(
-            samples={(2, 0): 9},
-            avg_cache={(2, 0): 900.0},
-            invalidated={(2, 0)},
-        )
+    def test_expired_rejected(self):
+        past = datetime.now(UTC) - timedelta(hours=1)
+        assert not BidLotFilter().check(lot(end=past), make_ctx())
+
+    def test_ok(self):
+        assert BidLotFilter().check(lot(), make_ctx())
+
+
+class TestArtifactMatchFilter:
+    def test_quality_gate(self):
+        assert not ArtifactMatchFilter().check(lot(quality=1), make_ctx())
+
+    def test_base_levels(self):
+        assert ArtifactMatchFilter().check(lot(upgrade=0), make_ctx())
+        assert ArtifactMatchFilter().check(lot(upgrade=15), make_ctx())
+
+    def test_mid_levels(self):
+        assert ArtifactMatchFilter().check(lot(upgrade=7), make_ctx())
+
+    def test_level_1_rejected(self):
+        assert not ArtifactMatchFilter().check(lot(upgrade=1), make_ctx())
+
+
+class TestDedupFilter:
+    def test_sent_lot_rejected(self):
+        ctx = make_ctx(sent_checker=lambda sig: True)
+        assert not DedupFilter().check(lot(), ctx)
+
+    def test_new_lot_passes(self):
+        ctx = make_ctx(sent_checker=lambda sig: False)
+        assert DedupFilter().check(lot(), ctx)
+
+    def test_no_checker_passes(self):
+        assert DedupFilter().check(lot(), make_ctx())
+
+
+class TestSampleSizeFilter:
+    def test_base_requires_sample(self):
+        ctx = make_ctx(samples={(2, 0): 3, (2, 15): 10})
+        assert not SampleSizeFilter().check(lot(upgrade=0), ctx)
+
+    def test_base_ok(self):
+        assert SampleSizeFilter().check(lot(upgrade=0), make_ctx())
+
+    def test_invalidated_skipped(self):
+        ctx = make_ctx(invalidated={(2, 0)})
         assert not SampleSizeFilter().check(lot(upgrade=0), ctx)
 
     def test_mid_requires_valid_base(self):
-        """Mid rules price against P_ref(base) — the base must be valid."""
-        ctx = make_ctx(
-            samples={(2, 0): 3, (2, 15): 10},
-            avg_cache={(2, 0): 1000.0, (2, 15): 5000.0},
-        )
-        assert not SampleSizeFilter().check(lot(upgrade=5), ctx)  # base +0 invalid
-        assert SampleSizeFilter().check(lot(upgrade=11), ctx)  # base +15 valid
+        ctx = make_ctx(samples={(2, 0): 3, (2, 15): 10})
+        assert not SampleSizeFilter().check(lot(upgrade=5), ctx)  # low-range needs base 0
+        assert SampleSizeFilter().check(lot(upgrade=11), ctx)  # high-range needs base 15
 
 
-class TestWall:
-    def test_not_cheapest_skipped(self):
-        ctx = make_ctx(market_min={(2, 0): 100.0})
-        assert not CompetitorWallFilter().check(lot(150.0), ctx)
-        assert CompetitorWallFilter().check(lot(100.0), ctx)
-        assert CompetitorWallFilter().check(lot(99.0), ctx)
+class TestCompetitorWallFilter:
+    def test_cheaper_wall_rejects(self):
+        assert not CompetitorWallFilter().check(lot(price=950.0), make_ctx())
+
+    def test_cheapest_passes(self):
+        assert CompetitorWallFilter().check(lot(price=900.0), make_ctx())
 
 
-class TestProfit:
+class TestProfitFilter:
     def test_base_profitable(self):
-        # threshold 30% explicit (illiquid); net mode: threshold excludes fee
-        ctx = make_ctx(samples={}, avg_cache={(2, 0): 1000.0})
-        assert not ProfitFilter().check(lot(900.0), ctx)
-        assert ProfitFilter().check(lot(700.0), ctx)
+        # avg 1000, buy 900, fee 5% => 1000*0.95-900=50 => 5.5% < 30% explicit
+        assert not ProfitFilter().check(lot(price=900.0), make_ctx())
+        # buy 700 => 950-700=250 => 35.7% >= 30%
+        assert ProfitFilter().check(lot(price=700.0), make_ctx())
 
-    def test_liquid_uses_quality_table(self):
-        ctx = make_ctx(
-            artifact=art(category="liquid", profit_threshold_pct=None),
-            samples={},
-            avg_cache={(0, 0): 1000.0},
-            threshold_mode="legacy",
+    def test_base_no_avg_rejected(self):
+        ctx = make_ctx(avg_cache={})
+        assert not ProfitFilter().check(lot(), ctx)
+
+    def test_mid_low_range(self):
+        # P_ref(0) = 1000*0.95/1.30 = 730.77; *1.01 = 738.08
+        assert ProfitFilter().check(lot(upgrade=5, price=700.0), make_ctx())
+        assert not ProfitFilter().check(lot(upgrade=5, price=750.0), make_ctx())
+
+    def test_mid_high_range(self):
+        # P_ref(15) = 5000*0.95/1.30 = 3653.85; *0.80 = 2923.08
+        assert ProfitFilter().check(lot(upgrade=10, price=2900.0), make_ctx())
+        assert not ProfitFilter().check(lot(upgrade=10, price=3000.0), make_ctx())
+
+    def test_mid_top_range_strict(self):
+        # P_ref(15)*0.90 = 3288.46; and price < min15 (4500)
+        assert ProfitFilter().check(lot(upgrade=13, price=3200.0), make_ctx())
+        # price >= min15 rejected even if below P_ref*0.9
+        ctx = make_ctx(market_min={(2, 0): 900.0, (2, 15): 3100.0})
+        assert not ProfitFilter().check(lot(upgrade=13, price=3200.0), ctx)
+
+    def test_liquid_threshold_table(self):
+        ctx = make_ctx(avg_cache={(0, 0): 1000.0}, samples={(0, 0): 10}, market_min={(0, 0): 800.0})
+        ctx.artifact = ArtifactConfig(
+            item_id="liq",
+            name="L",
+            category="liquid",
+            min_quality=0,
+            upgrades=(0, 15),
+            profit_threshold_pct=None,
         )
-        assert ProfitFilter().check(lot(800.0, quality=0), ctx)
-        assert not ProfitFilter().check(lot(900.0, quality=0), ctx)
-
-    def test_mid_low(self):
-        ctx = make_ctx(
-            samples={},
-            avg_cache={(2, 0): 1000.0, (2, 15): 5000.0},
-            market_min={(2, 15): 4500.0},
-        )
-        assert ProfitFilter().check(lot(700.0, upgrade=5), ctx)
-        assert not ProfitFilter().check(lot(750.0, upgrade=5), ctx)
-
-    def test_mid_high(self):
-        ctx = make_ctx(
-            samples={},
-            avg_cache={(2, 0): 1000.0, (2, 15): 5000.0},
-            market_min={(2, 15): 4500.0},
-        )
-        assert ProfitFilter().check(lot(2900.0, upgrade=10), ctx)
-        assert not ProfitFilter().check(lot(3000.0, upgrade=11), ctx)
-
-    def test_mid_top_requires_min15(self):
-        ctx = make_ctx(
-            samples={},
-            avg_cache={(2, 0): 1000.0, (2, 15): 5000.0},
-            market_min={(2, 15): 4500.0},
-        )
-        assert ProfitFilter().check(lot(3200.0, upgrade=12), ctx)
-        ctx2 = make_ctx(
-            samples={},
-            avg_cache={(2, 0): 1000.0, (2, 15): 5000.0},
-            market_min={(2, 15): 3100.0},
-        )
-        assert not ProfitFilter().check(lot(3200.0, upgrade=12), ctx2)
-
-    def test_mid_without_refs_skipped(self):
-        ctx = make_ctx(samples={}, avg_cache={(2, 0): 1000.0})
-        assert not ProfitFilter().check(lot(100.0, upgrade=12), ctx)
-
-
-class TestDedup:
-    def test_sent_skipped(self):
-        ctx = make_ctx(sent_checker=lambda sig: True)
-        assert not DedupFilter().check(lot(), ctx)
-        ctx = make_ctx(sent_checker=lambda sig: False)
-        assert DedupFilter().check(lot(), ctx)
+        # quality 0 -> threshold 15%; avg 1000, fee 5%: need price <= 826
+        assert ProfitFilter().check(lot(quality=0, price=800.0), ctx)
+        assert not ProfitFilter().check(lot(quality=0, price=900.0), ctx)

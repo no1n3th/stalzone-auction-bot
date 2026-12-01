@@ -12,7 +12,6 @@ htmlcov/
 .env
 data/*.db
 data/*.db-journal
-data/items_db.json
 logs/
 
 # Node
@@ -24,9 +23,3 @@ frontend/dist/
 Thumbs.db
 .idea/
 .vscode/
-
-# secrets & WAL
-.env*
-data/*.db-wal
-data/*.db-shm
-.venv/

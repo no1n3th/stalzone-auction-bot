@@ -25,12 +25,6 @@ _METRICS = [
     "deals_total",
     "notifications_sent",
     "notifications_failed",
-    # AUDIT Q4: these were incremented by chart_worker but never declared,
-    # so they never reached /metrics.
-    "chart_attach_failed",
-    "chart_queue_dropped",
-    "chart_render_failed",
-    "charts_attached",
 ]
 
 
@@ -45,29 +39,11 @@ class MetricsCollector:
                 for name in _METRICS
             }
             self._gauges: dict[str, Any] = {}
-            self._labeled: dict[str, Any] = {}
 
     def inc(self, name: str, value: float = 1.0) -> None:
         self._local[name] = self._local.get(name, 0.0) + value
         if self.enabled and name in self._counters:
             self._counters[name].inc(value)
-
-    def inc_labeled(self, name: str, labels: dict[str, str], value: float = 1.0) -> None:
-        """Counter with labels, e.g. worker_restarts{name="scheduler"}."""
-        key = name + "{" + ",".join(f'{k}="{v}"' for k, v in sorted(labels.items())) + "}"
-        self._local[key] = self._local.get(key, 0.0) + value
-        self._local[name] = self._local.get(name, 0.0) + value
-        if self.enabled:
-            counter = self._labeled.get(name)
-            if counter is None:
-                counter = Counter(
-                    f"stalzone_{name}",
-                    f"stalzone {name}",
-                    labelnames=sorted(labels),
-                    registry=self.registry,
-                )
-                self._labeled[name] = counter
-            counter.labels(**labels).inc(value)
 
     def set_gauge(self, name: str, value: float) -> None:
         self._local[name] = value

@@ -1,63 +1,81 @@
-"""Auction lot model: parse, normalization, dedup signature."""
+"""Auction lot model (parsed from Stalcraft API payloads)."""
 
 from __future__ import annotations
 
 import hashlib
-from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any
 
-from utils.helpers import parse_api_time
+from pydantic import BaseModel, field_validator
 
 
-def _num(value: object) -> float:
-    """Price can arrive as 12, "12", 12.5 - normalize defensively."""
+def _parse_dt(value: Any) -> datetime | None:
+    if not value:
+        return None
+    if isinstance(value, datetime):
+        return value
     try:
-        return float(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return 0.0
+        text = str(value).replace("Z", "+00:00")
+        return datetime.fromisoformat(text)
+    except ValueError:
+        return None
 
 
-@dataclass(frozen=True)
-class Lot:
+class Lot(BaseModel):
     item_id: str
-    price: float
-    quality: int
-    upgrade: int
-    amount: int = 1
-    start_price: float | None = None
-    buyout_price: float | None = None
-    expiry: datetime | None = None
     lot_id: str = ""
-    is_expired: bool = False
+    price: float  # buyout price, total
+    start_price: float = 0.0
+    amount: int = 1
+    quality: int = 0  # qlt 0..5
+    upgrade: int = 0  # ptn 0..15
     end_time: datetime | None = None
-    effective_price: float | None = None
 
+    @field_validator("price", "start_price")
     @classmethod
-    def from_api(cls, item_id: str, raw: dict[str, Any]) -> Lot:
-        item_id = item_id.strip().lower()
-        extra = raw.get("additional") or {}
-        end_time = parse_api_time(raw.get("endTime"))
-        is_expired = bool(raw.get("expired", False))
-        if end_time is not None:
-            is_expired = is_expired or (datetime.now(UTC) - end_time) > timedelta(days=2)
-        buyout = _num(raw.get("buyoutPrice"))
-        return cls(
-            item_id=item_id,
-            price=buyout or _num(raw.get("price")),
-            quality=int(extra.get("qlt", raw.get("quality", 0)) or 0),
-            upgrade=int(extra.get("ptn", raw.get("upgrade", 0)) or 0),
-            amount=max(1, int(raw.get("amount", 1) or 1)),
-            start_price=_num(raw.get("startPrice")),
-            buyout_price=buyout,
-            expiry=end_time,
-            lot_id=str(raw.get("id", "")),
-            is_expired=is_expired,
-            end_time=end_time,
-        )
+    def _non_negative(cls, v: float) -> float:
+        return max(0.0, float(v))
+
+    @field_validator("amount")
+    @classmethod
+    def _positive_amount(cls, v: int) -> int:
+        return max(1, int(v))
+
+    @property
+    def unit_price(self) -> float:
+        return self.price / self.amount
+
+    @property
+    def effective_price(self) -> float:
+        return self.price
 
     @property
     def signature(self) -> str:
-        """Dedup signature of the listing position (P1-3: documented)."""
-        data = f"{self.item_id}|{self.quality}|{self.upgrade}|{self.price}|{self.amount}"
-        return hashlib.sha256(data.encode()).hexdigest()[:32]
+        raw = (
+            f"{self.item_id}:{self.quality}:{self.upgrade}:{self.price}:{self.amount}:{self.lot_id}"
+        )
+        return hashlib.sha256(raw.encode()).hexdigest()[:32]
+
+    @property
+    def is_expired(self) -> bool:
+        if self.end_time is None:
+            return False
+        end = self.end_time
+        if end.tzinfo is None:
+            end = end.replace(tzinfo=UTC)
+        return end <= datetime.now(UTC)
+
+    @classmethod
+    def from_api(cls, item_id: str, payload: dict[str, Any]) -> Lot:
+        """Parse one entry of GET /{region}/auction/{item}/lots."""
+        extra = payload.get("additional") or {}
+        return cls(
+            item_id=item_id,
+            lot_id=str(payload.get("id", payload.get("lotId", ""))),
+            price=float(payload.get("buyoutPrice", payload.get("price", 0)) or 0),
+            start_price=float(payload.get("startPrice", 0) or 0),
+            amount=int(payload.get("amount", 1) or 1),
+            quality=int(extra.get("qlt", payload.get("quality", 0)) or 0),
+            upgrade=int(extra.get("ptn", payload.get("upgrade", 0)) or 0),
+            end_time=_parse_dt(payload.get("endTime")),
+        )

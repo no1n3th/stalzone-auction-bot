@@ -9,11 +9,12 @@ export default defineConfig({
     emptyOutDir: true,
     sourcemap: false,
     minify: "esbuild",
+    chunkSizeWarningLimit: 900,
   },
   server: {
     port: 5173,
     proxy: {
-      "/api": { target: "http://localhost:8080", ws: true },
+      "/api": "http://localhost:8080",
     },
   },
 });

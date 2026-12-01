@@ -129,26 +129,12 @@ class CircuitBreaker:
                 self._on_state_change(self._state)
 
     # --- lightweight sync probes (single event loop; used by the API client) ---
-    # Semantics mirror the async call() path: a HALF_OPEN failure re-opens the
-    # circuit immediately, and recovery takes `half_open_max_calls` successes.
     def allow(self) -> bool:
         if self._state == CircuitState.OPEN:
-            if (time.monotonic() - self._opened_at) >= self.recovery_timeout:
-                self._state = CircuitState.HALF_OPEN
-                self._half_open_successes = 0
-                self._notify()
-                return True
-            return False
+            return (time.monotonic() - self._opened_at) >= self.recovery_timeout
         return True
 
     def on_success(self) -> None:
-        if self._state == CircuitState.HALF_OPEN:
-            self._half_open_successes += 1
-            if self._half_open_successes >= self.half_open_max_calls:
-                self._state = CircuitState.CLOSED
-                self._failures.clear()
-                self._notify()
-            return
         if self._state != CircuitState.CLOSED:
             self._state = CircuitState.CLOSED
             self._failures.clear()
@@ -156,11 +142,6 @@ class CircuitBreaker:
 
     def on_failure(self) -> None:
         now = time.monotonic()
-        if self._state == CircuitState.HALF_OPEN:
-            self._state = CircuitState.OPEN
-            self._opened_at = now
-            self._notify()
-            return
         self._failures.append(now)
         cutoff = now - self.window_sec
         while self._failures and self._failures[0] < cutoff:

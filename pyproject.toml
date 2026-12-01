@@ -18,19 +18,16 @@ python_version = "3.12"
 strict = true
 plugins = ["pydantic.mypy"]
 mypy_path = "."
-# P3-6 (partial): main.py is type-checked now; migrations/scripts stay
-# excluded — alembic op-codes are dynamically typed, enabling strict mypy on
-# them is a separate cleanup commit.
-exclude = "(tests/|frontend/|migrations/|scripts/)"
+exclude = "(tests/|frontend/|migrations/|scripts/|main\\.py)"
 
 [[tool.mypy.overrides]]
-module = ["aiohttp.*", "yaml.*", "uvicorn.*", "prometheus_client.*"]
+module = ["aiohttp.*", "yaml.*", "matplotlib.*", "numpy.*", "uvicorn.*", "prometheus_client.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
-addopts = "--cov=. --cov-report=term-missing --cov-fail-under=75"
+addopts = "--cov=. --cov-report=term-missing --cov-fail-under=85"
 
 [tool.coverage.run]
 omit = [

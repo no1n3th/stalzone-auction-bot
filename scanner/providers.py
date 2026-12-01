@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Set as ABSet
-from datetime import datetime
 from typing import Any
 
 from database.engine import Database
@@ -41,16 +40,11 @@ class HistoryMetaProvider:
             return await repo.window_count(item_id, quality, upgrade, hours, offset_hours)
 
     async def spread_pct(
-        self,
-        item_id: str,
-        quality: int,
-        upgrade: int,
-        hours: int,
-        since: datetime | None = None,
+        self, item_id: str, quality: int, upgrade: int, hours: int
     ) -> float | None:
         async with self.db.session() as session:
             repo = HistoryRepository(session, rows_per_item=self.rows_per_item)
-            return await repo.window_spread_pct(item_id, quality, upgrade, hours, since=since)
+            return await repo.window_spread_pct(item_id, quality, upgrade, hours)
 
     def cheap_lots_count(
         self, item_id: str, quality: int, upgrade: int, avg: float, below_pct: float
@@ -82,7 +76,7 @@ class DbMetaStateStore:
 
     async def keys_with_prefix(self, prefix: str) -> ABSet[str]:
         async with self.db.session() as session:
-            return set(await MetaStateRepository(session).invalidated_keys(prefix))
+            return await MetaStateRepository(session).invalidated_keys(prefix)
 
 
 class HistoryPreseasonAvgProvider:

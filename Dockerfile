@@ -12,8 +12,7 @@ RUN npm run build
 # ---------- Stage 2: python runtime ----------
 FROM python:3.12-slim AS runtime
 
-ENV MALLOC_ARENA_MAX=2 \
-    PYTHONUNBUFFERED=1 \
+ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
@@ -38,7 +37,9 @@ COPY notify ./notify
 COPY metrics ./metrics
 COPY utils ./utils
 COPY web ./web
+COPY templates ./templates
 COPY scripts ./scripts
+COPY data/items_db.json ./data/items_db.json
 COPY alembic.ini main.py ./
 
 # Prebuilt SPA from stage 1 (overrides the copy above's web/static if any)

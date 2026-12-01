@@ -1,0 +1,17 @@
+{
+  "title": {{ title | tojson }},
+  "color": {{ color | default(3066993) }},
+  "thumbnail": {"url": {{ icon_url | default("") | tojson }}},
+  "fields": [
+    {"name": "Предмет", "value": {{ title | tojson }}, "inline": false},
+    {"name": "Качество", "value": {{ quality | tojson }}, "inline": true},
+    {"name": "Цена выкупа", "value": {{ (buyout_price ~ " руб.") | tojson }}, "inline": false},
+    {"name": "Следующий лот (-{{ fee_pct }}%)", "value": {{ (next_price ~ " руб." if next_price is not none else "—") | tojson }}, "inline": true},
+    {"name": "Профит со следующего", "value": {{ (profit_next ~ " руб." if profit_next is not none else "—") | tojson }}, "inline": true},
+    {"name": "Цена сейчас (мин)", "value": {{ (market_min ~ " руб." if market_min is not none else "—") | tojson }}, "inline": true},
+    {"name": "Средняя цена (продажи)", "value": {{ (avg_price ~ " руб." if avg_price is not none else "—") | tojson }}, "inline": true},
+    {"name": "Профит от средней (-{{ fee_pct }}%)", "value": {{ (profit_avg_pct ~ "%" if profit_avg_pct is not none else "—") | tojson }}, "inline": true}
+  ],
+  "footer": {"text": "Stalzone Bot"},
+  "timestamp": {{ timestamp | tojson }}
+}

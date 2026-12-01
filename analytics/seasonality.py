@@ -134,13 +134,10 @@ class SeasonEngine:
         """Season prewarn/start/end notifications, once per occurrence."""
         day = day or datetime.now(UTC).date()
         events: list[NotificationEvent] = []
-        # P1-6: tag by the year the season STARTS, not the current date - a
-        # winter season (Dec..Feb) used to refire its start event every January.
+        year_tag = day.strftime("%Y")
 
         for season in self.registry.upcoming(day, self.prewarn_days):
-            key = (
-                f"season:prewarn:{season.name}:{season.current_start(day).strftime('%Y')}"
-            )
+            key = f"season:prewarn:{season.name}:{year_tag}"
             if await store.get(key) is None:
                 await store.set(key, day.isoformat())
                 events.append(
@@ -159,8 +156,8 @@ class SeasonEngine:
 
         active_names = {s.name for s in self.registry.active_at(day)}
         for season in self.registry.all():
-            start_year = season.current_start(day).strftime("%Y")
-            start_key = f"season:start:{season.name}:{start_year}"
+            start_key = f"season:start:{season.name}:{year_tag}"
+            end_key = f"season:end:{season.name}:{year_tag}"
             if season.name in active_names:
                 if await store.get(start_key) is None:
                     await store.set(start_key, day.isoformat())
@@ -178,27 +175,19 @@ class SeasonEngine:
                         )
                     )
             else:
-                # P1-6: a season may have started under an earlier year tag
-                # (winter: Dec 2026 start, Mar 2027 end). Close EVERY open
-                # start key instead of guessing the year from "today".
-                started_years = sorted(
-                    k.rsplit(":", 1)[1]
-                    for k in await store.keys_with_prefix(f"season:start:{season.name}:")
-                )
-                for started_year in started_years:
-                    end_key = f"season:end:{season.name}:{started_year}"
-                    if await store.get(end_key) is None:
-                        await store.set(end_key, day.isoformat())
-                        events.append(
-                            NotificationEvent(
-                                event_type=EventType.SEASON_END,
-                                item_id="",
-                                title=f"Сезон завершён: {season.name}",
-                                fields={
-                                    "season": season.name,
-                                    "items": list(season.item_ids),
-                                    "note": "стандартные правила восстановлены",
-                                },
-                            )
+                # season ended if it had started this year but is not active now
+                if await store.get(start_key) is not None and await store.get(end_key) is None:
+                    await store.set(end_key, day.isoformat())
+                    events.append(
+                        NotificationEvent(
+                            event_type=EventType.SEASON_END,
+                            item_id="",
+                            title=f"Сезон завершён: {season.name}",
+                            fields={
+                                "season": season.name,
+                                "items": list(season.item_ids),
+                                "note": "стандартные правила восстановлены",
+                            },
                         )
+                    )
         return events

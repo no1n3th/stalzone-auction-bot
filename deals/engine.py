@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, TypeVar
 
 from database.engine import Database
-from database.repositories.deals import DealsRepository
+from database.repositories.deals import DealConflictError, DealsRepository
 from database.repositories.history import HistoryRepository
+
+T = TypeVar("T")
 
 
 def deal_net_profit(buy_price: float, sell_price: float, amount: int, fee: float) -> float:
@@ -78,22 +82,51 @@ def summarize(
 
 
 class DealsEngine:
-    def __init__(self, db: Database, fee: float) -> None:
+    def __init__(self, db: Database, fee: float, retries: int = 3) -> None:
         self.db = db
         self.fee = fee
+        self.retries = retries
 
-    # P1-9(g): the retry-wrapper close_deal/update_deal were never used (the
-    # router talks to the repository directly) and retrying a stale-version
-    # optimistic lock is meaningless - removed.
+    async def _with_retry(self, fn: Callable[[], Awaitable[T]]) -> T:
+        last: Exception | None = None
+        for _ in range(self.retries):
+            try:
+                return await fn()
+            except DealConflictError as exc:
+                last = exc
+                await asyncio.sleep(0.05)
+        raise DealConflictError(str(last))
+
+    async def close_deal(self, deal_id: int, username: str, version: int, sell_price: float) -> Any:
+        async def _op() -> Any:
+            async with self.db.session() as session:
+                return await DealsRepository(session).close(deal_id, username, version, sell_price)
+
+        return await self._with_retry(_op)
+
+    async def update_deal(
+        self, deal_id: int, username: str, version: int, fields: dict[str, Any]
+    ) -> Any:
+        async def _op() -> Any:
+            async with self.db.session() as session:
+                return await DealsRepository(session).update_fields(
+                    deal_id, username, version, fields
+                )
+
+        return await self._with_retry(_op)
 
     async def summary(self, username: str, history_rows_per_item: int = 50) -> DealsSummary:
         async with self.db.session() as session:
             repo = DealsRepository(session)
-            # P1-9(v): totals must not silently truncate at the default 500
-            deals = await repo.list(username, limit=1_000_000)
+            deals = await repo.list(username)
             history = HistoryRepository(session, rows_per_item=history_rows_per_item)
-            open_keys = {
-                (deal.item_id, deal.rarity, deal.upgrade) for deal in deals if deal.status == "open"
-            }
-            avg_prices = await history.avg_for_keys(open_keys)  # one GROUP BY, no N+1
+            avg_prices: dict[tuple[str, int, int], float] = {}
+            for deal in deals:
+                if deal.status != "open":
+                    continue
+                key = (deal.item_id, deal.rarity, deal.upgrade)
+                if key not in avg_prices:
+                    avg = await history.get_avg(deal.item_id, deal.rarity, deal.upgrade)
+                    if avg is not None:
+                        avg_prices[key] = avg
         return summarize(deals, self.fee, avg_prices)

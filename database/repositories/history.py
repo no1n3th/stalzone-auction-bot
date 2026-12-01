@@ -2,22 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Sequence
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
-from datetime import date as date_type
 from typing import Any
 
-import sqlalchemy as sa
-from sqlalchemy import delete, func, select, tuple_
-from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database.orm import AuctionHistoryRow, DailyRollupRow
-
-# P0-4: every time window runs on the SALE time (sold_at), falling back to the
-# download time (created_at) only for legacy rows without a sale timestamp.
-EFFECTIVE_AT = func.coalesce(AuctionHistoryRow.sold_at, AuctionHistoryRow.created_at)
 
 
 class HistoryRepository:
@@ -59,74 +51,53 @@ class HistoryRepository:
     async def _enforce_cap(self, item_id: str, quality: int, upgrade: int) -> None:
         """Ring buffer: keep at most N rows per (item, quality, upgrade).
 
-        Single set-based DELETE (no COUNT + SELECT + DELETE chain).
-        FIFO eviction by default; in cheapest_only mode keep the cheapest rows.
+        FIFO eviction by default; in cheapest_only mode evict the priciest rows.
         """
-        keep_order = (
-            (AuctionHistoryRow.price.asc(), AuctionHistoryRow.id.asc())
+        count = await self.session.scalar(
+            select(func.count(AuctionHistoryRow.id)).where(
+                AuctionHistoryRow.item_id == item_id,
+                AuctionHistoryRow.quality == quality,
+                AuctionHistoryRow.upgrade == upgrade,
+            )
+        )
+        excess = (count or 0) - self.rows_per_item
+        if excess <= 0:
+            return
+        order = (
+            AuctionHistoryRow.price.desc()
             if self.cheapest_only
-            else (EFFECTIVE_AT.desc(), AuctionHistoryRow.id.desc())
+            else AuctionHistoryRow.created_at.asc()
         )
-        keep = (
-            select(AuctionHistoryRow.id)
-            .where(
-                AuctionHistoryRow.item_id == item_id,
-                AuctionHistoryRow.quality == quality,
-                AuctionHistoryRow.upgrade == upgrade,
+        stale_ids = (
+            await self.session.scalars(
+                select(AuctionHistoryRow.id)
+                .where(
+                    AuctionHistoryRow.item_id == item_id,
+                    AuctionHistoryRow.quality == quality,
+                    AuctionHistoryRow.upgrade == upgrade,
+                )
+                .order_by(order, AuctionHistoryRow.id.asc())
+                .limit(excess)
             )
-            .order_by(*keep_order)
-            .limit(self.rows_per_item)
-        )
-        await self.session.execute(
-            delete(AuctionHistoryRow).where(
-                AuctionHistoryRow.item_id == item_id,
-                AuctionHistoryRow.quality == quality,
-                AuctionHistoryRow.upgrade == upgrade,
-                AuctionHistoryRow.id.not_in(keep),
+        ).all()
+        if stale_ids:
+            await self.session.execute(
+                delete(AuctionHistoryRow).where(AuctionHistoryRow.id.in_(stale_ids))
             )
-        )
 
     async def bulk_insert(self, rows: Sequence[dict[str, Any]]) -> int:
-        """Mass insert + one set-based prune per touched group (no N+1)."""
-        if not rows:
-            return 0
-        groups: set[tuple[str, int, int]] = set()
-        values: list[dict[str, Any]] = []
+        inserted = 0
         for r in rows:
-            item_id = str(r["item_id"])
-            quality = int(r.get("quality", 0))
-            upgrade = int(r.get("upgrade", 0))
-            rec: dict[str, Any] = {
-                "item_id": item_id,
-                "quality": quality,
-                "upgrade": upgrade,
-                "price": float(r["price"]),
-                "amount": max(1, int(r.get("amount", 1))),
-                "source": str(r.get("source", "history")),
-                "sold_at": r.get("sold_at"),
-            }
-            if r.get("created_at") is not None:
-                rec["created_at"] = r["created_at"]
-            values.append(rec)
-            groups.add((item_id, quality, upgrade))
-        # AUDIT D1: idempotent re-sync — rows already present under the dedup
-        # unique index (item, quality, upgrade, sold_at, price, amount) are
-        # skipped instead of duplicated.
-        bind = self.session.bind
-        assert bind is not None  # repository always runs inside an open session
-        ins = pg_insert if bind.dialect.name == "postgresql" else sqlite_insert
-        result = await self.session.execute(
-            ins(AuctionHistoryRow)
-            .values(values)
-            .on_conflict_do_nothing(
-                index_elements=["item_id", "quality", "upgrade", "sold_at", "price", "amount"]
+            await self.add_sale(
+                item_id=str(r["item_id"]),
+                quality=int(r.get("quality", 0)),
+                upgrade=int(r.get("upgrade", 0)),
+                price=float(r["price"]),
+                amount=int(r.get("amount", 1)),
+                source=str(r.get("source", "history")),
+                created_at=r.get("created_at"),
             )
-        )
-        await self.session.flush()
-        rc = result.rowcount  # type: ignore[attr-defined]
-        inserted = rc if rc is not None else len(values)
-        for item_id, quality, upgrade in groups:
-            await self._enforce_cap(item_id, quality, upgrade)
+            inserted += 1
         return inserted
 
     async def get_avg(
@@ -145,9 +116,7 @@ class HistoryRepository:
         )
         if window_days:
             since = datetime.now(UTC) - timedelta(days=window_days)
-            stmt = stmt.where(since <= EFFECTIVE_AT)
-        # P0-4: deterministic order — rows[-recent_n:] used to be arbitrary
-        stmt = stmt.order_by(EFFECTIVE_AT.asc(), AuctionHistoryRow.id.asc())
+            stmt = stmt.where(AuctionHistoryRow.created_at >= since)
         rows = (await self.session.execute(stmt)).all()
         if not rows:
             return None
@@ -175,53 +144,6 @@ class HistoryRepository:
             or 0
         )
 
-    async def sample_sizes(self, item_id: str) -> dict[tuple[int, int], int]:
-        """All (quality, upgrade) sample counts for an item in one GROUP BY query."""
-        stmt = (
-            select(
-                AuctionHistoryRow.quality,
-                AuctionHistoryRow.upgrade,
-                func.count(AuctionHistoryRow.id),
-            )
-            .where(AuctionHistoryRow.item_id == item_id)
-            .group_by(AuctionHistoryRow.quality, AuctionHistoryRow.upgrade)
-        )
-        rows = (await self.session.execute(stmt)).all()
-        return {(int(q), int(u)): int(c) for q, u, c in rows}
-
-    async def avg_for_keys(
-        self, keys: Collection[tuple[str, int, int]]
-    ) -> dict[tuple[str, int, int], float]:
-        """Weighted average for many (item, quality, upgrade) keys in one query."""
-        unique = list(set(keys))
-        if not unique:
-            return {}
-        stmt = (
-            select(
-                AuctionHistoryRow.item_id,
-                AuctionHistoryRow.quality,
-                AuctionHistoryRow.upgrade,
-                func.sum(AuctionHistoryRow.price * AuctionHistoryRow.amount),
-                func.sum(AuctionHistoryRow.amount),
-            )
-            .where(
-                tuple_(
-                    AuctionHistoryRow.item_id,
-                    AuctionHistoryRow.quality,
-                    AuctionHistoryRow.upgrade,
-                ).in_(unique)
-            )
-            .group_by(
-                AuctionHistoryRow.item_id, AuctionHistoryRow.quality, AuctionHistoryRow.upgrade
-            )
-        )
-        rows = (await self.session.execute(stmt)).all()
-        return {
-            (str(i), int(q), int(u)): float(total) / float(amount)
-            for i, q, u, total, amount in rows
-            if amount
-        }
-
     async def get_price_cache(
         self, item_id: str, window_days: int | None = None, fast_adapt_weight: float = 1.0
     ) -> dict[tuple[int, int], float]:
@@ -234,7 +156,7 @@ class HistoryRepository:
         ).where(AuctionHistoryRow.item_id == item_id)
         if window_days:
             since = datetime.now(UTC) - timedelta(days=window_days)
-            stmt = stmt.where(since <= EFFECTIVE_AT)
+            stmt = stmt.where(AuctionHistoryRow.created_at >= since)
         stmt = stmt.group_by(AuctionHistoryRow.quality, AuctionHistoryRow.upgrade)
         rows = (await self.session.execute(stmt)).all()
         cache: dict[tuple[int, int], float] = {}
@@ -260,8 +182,8 @@ class HistoryRepository:
                 AuctionHistoryRow.item_id == item_id,
                 AuctionHistoryRow.quality == quality,
                 AuctionHistoryRow.upgrade == upgrade,
-                start <= EFFECTIVE_AT,
-                end > EFFECTIVE_AT,
+                AuctionHistoryRow.created_at >= start,
+                AuctionHistoryRow.created_at < end,
             )
         )
         return float(value) if value is not None else None
@@ -278,27 +200,19 @@ class HistoryRepository:
                     AuctionHistoryRow.item_id == item_id,
                     AuctionHistoryRow.quality == quality,
                     AuctionHistoryRow.upgrade == upgrade,
-                    start <= EFFECTIVE_AT,
-                    end > EFFECTIVE_AT,
+                    AuctionHistoryRow.created_at >= start,
+                    AuctionHistoryRow.created_at < end,
                 )
             )
             or 0
         )
 
     async def window_spread_pct(
-        self,
-        item_id: str,
-        quality: int,
-        upgrade: int,
-        hours: int,
-        since: datetime | None = None,
+        self, item_id: str, quality: int, upgrade: int, hours: int
     ) -> float | None:
-        """(max-min)/avg * 100 — stabilization check. `since` (P1-7) narrows the
-        window to sales after invalidation, ignoring the pre-dump volatility."""
+        """(max-min)/avg * 100 over the last `hours` — stabilization check."""
         now = datetime.now(UTC)
         start = now - timedelta(hours=hours)
-        if since is not None and since > start:
-            start = since
         row = (
             await self.session.execute(
                 select(
@@ -309,7 +223,7 @@ class HistoryRepository:
                     AuctionHistoryRow.item_id == item_id,
                     AuctionHistoryRow.quality == quality,
                     AuctionHistoryRow.upgrade == upgrade,
-                    start <= EFFECTIVE_AT,
+                    AuctionHistoryRow.created_at >= start,
                 )
             )
         ).one()
@@ -323,14 +237,7 @@ class HistoryRepository:
     ) -> list[tuple[str, float, int]]:
         """(day, avg_price, volume) series, oldest first."""
         since = datetime.now(UTC) - timedelta(days=days)
-        # AUDIT B2: func.date() follows the session TZ on PostgreSQL — pin UTC
-        # explicitly there; SQLite stores naive UTC already.
-        bind = self.session.bind
-        assert bind is not None
-        if bind.dialect.name == "postgresql":
-            day_col = func.date(sa.func.timezone("UTC", EFFECTIVE_AT))
-        else:
-            day_col = func.date(EFFECTIVE_AT)
+        day_col = func.date(AuctionHistoryRow.created_at)
         stmt = (
             select(
                 day_col.label("day"),
@@ -342,7 +249,7 @@ class HistoryRepository:
                 AuctionHistoryRow.item_id == item_id,
                 AuctionHistoryRow.quality == quality,
                 AuctionHistoryRow.upgrade == upgrade,
-                since <= EFFECTIVE_AT,
+                AuctionHistoryRow.created_at >= since,
             )
             .group_by(day_col)
             .order_by(day_col)
@@ -354,16 +261,7 @@ class HistoryRepository:
         """Aggregate raw rows into daily_rollup for the given UTC day (default: yesterday)."""
         if day is None:
             day = (datetime.now(UTC) - timedelta(days=1)).strftime("%Y-%m-%d")
-        # AUDIT B2: func.date() follows the session TZ on PostgreSQL — pin UTC
-        # explicitly there; SQLite stores naive UTC already.
-        bind = self.session.bind
-        assert bind is not None
-        if bind.dialect.name == "postgresql":
-            day_col = func.date(sa.func.timezone("UTC", EFFECTIVE_AT))
-        else:
-            day_col = func.date(EFFECTIVE_AT)
-        # bind a real date object: asyncpg rejects `date = varchar` comparisons
-        day_value = date_type.fromisoformat(day)
+        day_col = func.date(AuctionHistoryRow.created_at)
         stmt = (
             select(
                 AuctionHistoryRow.item_id,
@@ -374,7 +272,7 @@ class HistoryRepository:
                 func.max(AuctionHistoryRow.price),
                 func.sum(AuctionHistoryRow.amount),
             )
-            .where(day_col == day_value)
+            .where(day_col == day)
             .group_by(
                 AuctionHistoryRow.item_id, AuctionHistoryRow.quality, AuctionHistoryRow.upgrade
             )
@@ -429,7 +327,7 @@ class HistoryRepository:
     async def prune_older_than(self, days: int) -> int:
         cutoff = datetime.now(UTC) - timedelta(days=days)
         result = await self.session.execute(
-            delete(AuctionHistoryRow).where(cutoff > EFFECTIVE_AT)
+            delete(AuctionHistoryRow).where(AuctionHistoryRow.created_at < cutoff)
         )
         return int(getattr(result, "rowcount", 0) or 0)
 

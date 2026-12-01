@@ -3,7 +3,7 @@
 seasons:
   - name: winter
     start: "12-01"
-    end: "02-29"
+    end: "02-28"
     active: true
     item_ids:
       - "rn1z"   # Опал

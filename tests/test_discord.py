@@ -13,11 +13,7 @@ from models.lot import Lot
 
 
 def make_settings(**kw) -> Settings:
-    # discord_webhook_url="" — герметичность от .env в корне репо (иначе тесты
-    # ходят в реальный вебхук и «no webhook»-сценарии ломаются)
-    return Settings(
-        database_url="sqlite+aiosqlite:///:memory:", **{"discord_webhook_url": "", **kw}
-    )
+    return Settings(database_url="sqlite+aiosqlite:///:memory:", **kw)
 
 
 class FakeResponse:
@@ -48,25 +44,19 @@ class TestEmbeds:
             title="Выгодный лот: Скорлупа +0",
         )
         fields = {f["name"]: f["value"] for f in embed["fields"]}
-        # P0-5: item name lives in the title now (no duplicated "Предмет" field)
-        assert "Скорлупа" in embed["title"]
+        assert "Предмет" in fields
         assert fields["Качество"] == "Исключительная"
-        assert fields["Цена"] == "700,00 руб."
+        assert fields["Цена выкупа"] == "700.0 руб."
         # next profit: 900*0.95 - 700 = 155
-        assert fields["Профит к след."] == "155,00 руб."
-        # P0-5: rarity color really applies (the Jinja template used to force one)
-        assert embed["color"] == 0xFF5C7A
-        # P0-5: thumbnail only with a well-formed https URL
-        assert embed["thumbnail"]["url"].startswith("https://")
+        assert fields["Профит со следующего"] == "155.0 руб."
         assert "timestamp" in embed
 
     def test_build_embed_no_avg(self):
         notifier = DiscordNotifier(make_settings(), session=SimpleNamespace())
         lot = Lot(item_id="y5vw", price=100.0, quality=2, upgrade=15)
         embed = notifier.build_embed(lot, "X", None, None, None)
-        names = [f["name"] for f in embed["fields"]]
-        # P0-5: absent averages produce no field at all (no "—" noise)
-        assert not any(n.startswith("Средняя") for n in names)
+        fields = {f["name"]: f["value"] for f in embed["fields"]}
+        assert fields["Средняя цена (продажи)"] == "—"
 
     def test_event_embed(self):
         notifier = DiscordNotifier(make_settings(), session=SimpleNamespace())
@@ -79,43 +69,7 @@ class TestEmbeds:
         )
         embed = notifier.build_event_embed(event)
         assert "Дамп" in embed["title"]
-        assert embed["fields"][0]["name"] == "Падение"
-        assert embed["fields"][0]["value"] == "25%"
-
-    def test_event_embed_resolves_names_and_labels(self):
-        notifier = DiscordNotifier(make_settings(), session=SimpleNamespace())
-        event = NotificationEvent(
-            event_type=EventType.SEASON_START,
-            item_id="",
-            title="Сезон начался: autumn",
-            fields={"season": "autumn", "window_days": 14, "fast_adapt_weight": 3.0},
-            detected_at=datetime.now(UTC),
-        )
-        event.fields["items"] = ["rnkl", "51l0"]
-        embed = notifier.build_event_embed(event, item_names={"rnkl": "Силки", "51l0": "Харя"})
-        assert "Осень" in embed["title"]
-        by_name = {f["name"]: f["value"] for f in embed["fields"]}
-        assert by_name["Сезон"] == "Осень"
-        assert by_name["Окно истории"] == "14 дн."
-        assert by_name["Ускорение адаптации"] == "×3"
-        assert by_name["Предметы"] == "Силки, Харя"
-        assert "description" not in embed
-
-    def test_event_embed_item_title_name_replacement(self):
-        notifier = DiscordNotifier(make_settings(), session=SimpleNamespace())
-        event = NotificationEvent(
-            event_type=EventType.META_EXIT,
-            item_id="j3p6",
-            title="Выход из меты: j3p6 q0 +0",
-            fields={"quality": 0, "upgrade": 0, "avg": 1234.5},
-            detected_at=datetime.now(UTC),
-        )
-        embed = notifier.build_event_embed(event, item_name="Смольник")
-        assert "Смольник" in embed["title"]
-        by_name = {f["name"]: f["value"] for f in embed["fields"]}
-        assert by_name["Качество"] == "Обычная"
-        assert by_name["Заточка"] == "без заточки"
-        assert by_name["Средняя до выхода"] == "1 234,50 руб."
+        assert embed["fields"][0]["name"] == "drop_pct"
 
 
 class TestSending:

@@ -1,17 +1,15 @@
-"""Compact analytics: daily digest, trends, simple forecast (pure stdlib)."""
+"""Compact analytics: daily digest, trends, simple forecast (numpy in a thread)."""
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import numpy as np
 from sqlalchemy import func, select
-from sqlalchemy import func as _func
 
 from database.orm import AuctionHistoryRow
-
-# P0-4: windows by sale time, not download time.
-_EFFECTIVE = _func.coalesce(AuctionHistoryRow.sold_at, AuctionHistoryRow.created_at)
 
 
 class AnalyticsEngine:
@@ -27,7 +25,7 @@ class AnalyticsEngine:
                 func.avg(AuctionHistoryRow.price),
                 func.min(AuctionHistoryRow.price),
                 func.max(AuctionHistoryRow.price),
-            ).where(since <= _EFFECTIVE)
+            ).where(AuctionHistoryRow.created_at >= since)
             if item_id:
                 stmt = stmt.where(AuctionHistoryRow.item_id == item_id)
             stmt = stmt.group_by(AuctionHistoryRow.item_id)
@@ -54,14 +52,14 @@ class AnalyticsEngine:
             cur = await session.scalar(
                 select(func.avg(AuctionHistoryRow.price)).where(
                     AuctionHistoryRow.item_id == item_id,
-                    cur_since <= _EFFECTIVE,
+                    AuctionHistoryRow.created_at >= cur_since,
                 )
             )
             prev = await session.scalar(
                 select(func.avg(AuctionHistoryRow.price)).where(
                     AuctionHistoryRow.item_id == item_id,
-                    prev_since <= _EFFECTIVE,
-                    cur_since > _EFFECTIVE,
+                    AuctionHistoryRow.created_at >= prev_since,
+                    AuctionHistoryRow.created_at < cur_since,
                 )
             )
             change = None
@@ -76,18 +74,14 @@ class AnalyticsEngine:
             }
 
     async def forecast_price(self, prices: list[float], steps: int = 3) -> list[float]:
-        """Linear trend forecast — pure-python least squares (no numpy)."""
-        n = len(prices)
-        if n < 3:
+        """Linear trend forecast; numpy polyfit runs in a thread (blocking call)."""
+        if len(prices) < 3:
             return []
-        # closed-form OLS for y = a + b*x over x = 0..n-1
-        sx = n * (n - 1) / 2.0
-        sxx = (n - 1) * n * (2 * n - 1) / 6.0
-        sy = sum(prices)
-        sxy = sum(i * p for i, p in enumerate(prices))
-        denom = n * sxx - sx * sx
-        if denom == 0:
-            return []
-        b = (n * sxy - sx * sy) / denom
-        a = (sy - b * sx) / n
-        return [a + b * (n + k) for k in range(steps)]
+
+        def _fit() -> list[float]:
+            x = np.arange(len(prices), dtype=float)
+            coeffs = np.polyfit(x, np.asarray(prices, dtype=float), deg=1)
+            future_x = np.arange(len(prices), len(prices) + steps, dtype=float)
+            return [float(np.polyval(coeffs, fx)) for fx in future_x]
+
+        return await asyncio.to_thread(_fit)

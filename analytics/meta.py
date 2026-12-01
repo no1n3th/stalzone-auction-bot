@@ -4,14 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Set as ABSet
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from typing import Protocol
 
 from models.events import EventType, NotificationEvent
-
-# AUDIT R8: refire an alert only when the metric worsened by >= this margin
-ALERT_REFIRE_MARGIN_PCT = 5.0
-META_ENTER_REFIRE_MARGIN_PCT = 10.0
 
 
 class MetaDataProvider(Protocol):
@@ -24,12 +19,7 @@ class MetaDataProvider(Protocol):
     ) -> int: ...
 
     async def spread_pct(
-        self,
-        item_id: str,
-        quality: int,
-        upgrade: int,
-        hours: int,
-        since: datetime | None = None,
+        self, item_id: str, quality: int, upgrade: int, hours: int
     ) -> float | None: ...
 
     def cheap_lots_count(
@@ -72,7 +62,6 @@ def is_falling(current: float | None, previous: float | None, drop_pct: float) -
 
 async def check_dump(
     provider: MetaDataProvider,
-    store: MetaStateStore,
     thresholds: MetaThresholds,
     item_id: str,
     quality: int,
@@ -84,18 +73,9 @@ async def check_dump(
     previous = await provider.window_avg(
         item_id, quality, upgrade, hours=window, offset_hours=window
     )
-    # AUDIT R8: dedup alerts — refire only when the drop worsened by >= margin.
-    state_key = f"alert:dump:{group_key(item_id, quality, upgrade)}"
     if is_falling(current, previous, thresholds.dump_drop_pct):
         assert current is not None and previous is not None
         drop = (previous - current) / previous * 100.0
-        prev_raw = await store.get(state_key)
-        if prev_raw is not None:
-            prev = float(prev_raw)
-            if drop <= prev + ALERT_REFIRE_MARGIN_PCT:
-                await store.set(state_key, f"{max(prev, drop)}")
-                return None
-        await store.set(state_key, f"{drop}")
         return NotificationEvent(
             event_type=EventType.DUMP,
             item_id=item_id,
@@ -108,10 +88,6 @@ async def check_dump(
                 "drop_pct": round(drop, 1),
             },
         )
-    else:
-        prev_raw = await store.get(state_key)
-        if prev_raw is not None:
-            await store.delete(state_key)
     return None
 
 
@@ -145,7 +121,7 @@ async def check_meta_exit(
     )
     if current is None or previous is None or not (current < previous):
         return None
-    await store.set(key, f"{avg}|{datetime.now(UTC).isoformat()}")  # P1-7: stamp
+    await store.set(key, f"{avg}")
     return NotificationEvent(
         event_type=EventType.META_EXIT,
         item_id=item_id,
@@ -171,27 +147,10 @@ async def check_stabilization(
     """Re-validate an invalidated average: spread of new sales below the cap
     after STABILIZATION_HOURS -> average recomputed and trading resumes."""
     key = f"invalid:{group_key(item_id, quality, upgrade)}"
-    raw = await store.get(key)
-    if raw is None:
+    if await store.get(key) is None:
         return False
-    # P1-7: no sales in 48h is NORMAL for an illiquid item - a None spread
-    # must not pin the flag forever; re-validate by TTL (2x the window).
-    _avg_s, _, ts_s = raw.partition("|")
-    since = None
-    if ts_s:
-        from utils.helpers import parse_api_time
-
-        since = parse_api_time(ts_s)
-        if since is not None:
-            age_h = (datetime.now(UTC) - since).total_seconds() / 3600.0
-            if age_h >= 2 * thresholds.stabilization_hours:
-                await store.delete(key)
-                return True
-    # P1-7: the spread must describe sales AFTER the invalidation — sales from
-    # before the dump were exactly what got the group invalidated, so counting
-    # them kept the flag pinned forever even once the market calmed down.
     spread = await provider.spread_pct(
-        item_id, quality, upgrade, hours=thresholds.stabilization_hours, since=since
+        item_id, quality, upgrade, hours=thresholds.stabilization_hours
     )
     if spread is None:
         return False
@@ -203,7 +162,6 @@ async def check_stabilization(
 
 async def check_meta_enter(
     provider: MetaDataProvider,
-    store: MetaStateStore,
     thresholds: MetaThresholds,
     item_id: str,
     quality: int,
@@ -218,16 +176,7 @@ async def check_meta_enter(
     if previous <= 0 or current <= 0:
         return None
     surge = (current - previous) / previous * 100.0
-    # AUDIT R8: dedup — refire only when the surge grew by >= margin.
-    state_key = f"alert:enter:{group_key(item_id, quality, upgrade)}"
     if surge >= thresholds.meta_enter_surge_pct:
-        prev_raw = await store.get(state_key)
-        if prev_raw is not None:
-            prev = float(prev_raw)
-            if surge <= prev + META_ENTER_REFIRE_MARGIN_PCT:
-                await store.set(state_key, f"{max(prev, surge)}")
-                return None
-        await store.set(state_key, f"{surge}")
         return NotificationEvent(
             event_type=EventType.META_ENTER,
             item_id=item_id,
@@ -241,10 +190,6 @@ async def check_meta_enter(
                 "fast_adapt_weight": thresholds.fast_adapt_weight,
             },
         )
-    else:
-        prev_raw = await store.get(state_key)
-        if prev_raw is not None:
-            await store.delete(state_key)
     return None
 
 
@@ -264,14 +209,14 @@ async def evaluate_group(
     """
     events: list[NotificationEvent] = []
     if not suppress_meta:
-        dump = await check_dump(provider, store, thresholds, item_id, quality, upgrade)
+        dump = await check_dump(provider, thresholds, item_id, quality, upgrade)
         if dump is not None:
             events.append(dump)
         exit_event = await check_meta_exit(provider, store, thresholds, item_id, quality, upgrade)
         if exit_event is not None:
             events.append(exit_event)
     await check_stabilization(provider, store, thresholds, item_id, quality, upgrade)
-    enter = await check_meta_enter(provider, store, thresholds, item_id, quality, upgrade)
+    enter = await check_meta_enter(provider, thresholds, item_id, quality, upgrade)
     if enter is not None:
         events.append(enter)
     return events

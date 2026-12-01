@@ -3,13 +3,11 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Collection
+from collections.abc import Set as ABSet
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import and_, delete, func, or_, select
-from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database.orm import (
@@ -20,7 +18,6 @@ from database.orm import (
     MarketSnapshotRow,
     MetaStateRow,
     NotificationRow,
-    OutboxRow,
     SentLotRow,
 )
 
@@ -46,38 +43,15 @@ class SentLotsRepository:
             return False
         return _aware(row) > _utcnow() - timedelta(minutes=self.cooldown_min)
 
-    async def filter_sent(self, signatures: Collection[str]) -> set[str]:
-        """Batch variant of is_sent: one IN-query per 500 signatures."""
-        sigs = [s for s in signatures if s]
-        if not sigs:
-            return set()
-        cutoff = _utcnow() - timedelta(minutes=self.cooldown_min)
-        found: set[str] = set()
-        for i in range(0, len(sigs), 500):  # stay under the sqlite variable cap
-            rows = await self.session.scalars(
-                select(SentLotRow.signature).where(
-                    SentLotRow.signature.in_(sigs[i : i + 500]),
-                    SentLotRow.created_at > cutoff,
-                )
-            )
-            found.update(rows)
-        return found
-
     async def mark_sent(self, signature: str, item_id: str, price: float) -> None:
-        # AUDIT R9: upsert instead of select-then-insert — the old version
-        # raced on the UNIQUE(signature) index and surfaced IntegrityError
-        # in _on_profitable after the lot was already "sent".
-        bind = self.session.bind
-        assert bind is not None  # repository always runs inside an open session
-        ins = pg_insert if bind.dialect.name == "postgresql" else sqlite_insert
-        await self.session.execute(
-            ins(SentLotRow)
-            .values(signature=signature, item_id=item_id, price=price, created_at=_utcnow())
-            .on_conflict_do_update(
-                index_elements=["signature"],
-                set_={"price": price, "created_at": _utcnow()},
-            )
+        existing = await self.session.scalar(
+            select(SentLotRow).where(SentLotRow.signature == signature)
         )
+        if existing is None:
+            self.session.add(SentLotRow(signature=signature, item_id=item_id, price=price))
+        else:
+            existing.created_at = _utcnow()
+            existing.price = price
         await self.session.flush()
 
     async def cleanup(self, older_than_hours: int = 24) -> int:
@@ -125,14 +99,6 @@ class DLQRepository:
             await self.session.scalar(select(func.count(DLQRow.id)).where(DLQRow.done.is_(False)))
             or 0
         )
-
-    async def prune_done(self, older_than_days: int = 7) -> int:
-        """Remove replayed (done) rows older than the given age."""
-        cutoff = _utcnow() - timedelta(days=older_than_days)
-        result = await self.session.execute(
-            delete(DLQRow).where(DLQRow.done.is_(True), DLQRow.created_at < cutoff)
-        )
-        return int(getattr(result, "rowcount", 0) or 0)
 
 
 class ConfigRepository:
@@ -198,11 +164,11 @@ class MetaStateRepository:
     async def delete(self, key: str) -> None:
         await self.session.execute(delete(MetaStateRow).where(MetaStateRow.key == key))
 
-    async def invalidated_keys(self, prefix: str = "invalid:") -> list[str]:
+    async def invalidated_keys(self, prefix: str = "invalid:") -> ABSet[str]:
         rows = await self.session.scalars(
             select(MetaStateRow.key).where(MetaStateRow.key.like(f"{prefix}%"))
         )
-        return list(rows)
+        return set(rows)
 
 
 class MarketRepository:
@@ -282,14 +248,6 @@ class NotificationsRepository:
             or 0
         )
 
-    async def prune_older_than(self, days: int = 14) -> int:
-        """Retention for the feed table (grows unbounded otherwise)."""
-        cutoff = _utcnow() - timedelta(days=days)
-        result = await self.session.execute(
-            delete(NotificationRow).where(NotificationRow.created_at < cutoff)
-        )
-        return int(getattr(result, "rowcount", 0) or 0)
-
 
 class AuditRepository:
     def __init__(self, session: AsyncSession) -> None:
@@ -298,76 +256,3 @@ class AuditRepository:
     async def log(self, username: str, action: str, details: str = "") -> None:
         self.session.add(AuditLogRow(username=username, action=action, details=details))
         await self.session.flush()
-
-    async def list(self, limit: int = 200) -> list[AuditLogRow]:
-        """P1-10: the audit log was write-only — expose it (newest first)."""
-        stmt = select(AuditLogRow).order_by(AuditLogRow.id.desc()).limit(limit)
-        return list((await self.session.scalars(stmt)).all())
-
-
-class OutboxRepository:
-    """AUDIT R4-outbox: durable notification log."""
-
-    def __init__(self, session: AsyncSession) -> None:
-        self.session = session
-
-    async def add(self, payload: str) -> int:
-        row = OutboxRow(payload=payload)
-        self.session.add(row)
-        await self.session.flush()
-        return int(row.id)
-
-    async def pending(self, limit: int = 50, *, min_age_sec: float = 0.0) -> list[OutboxRow]:
-        """min_age_sec (P0-2.4): the sweep passes MIN_OUTBOX_AGE_SEC so rows that may
-        still sit in the in-memory queue are not re-enqueued (duplicate messages);
-        the default 0 keeps fresh rows visible — repository/tests semantics."""
-        now = _utcnow()
-        stmt = (
-            select(OutboxRow)
-            .where(
-                OutboxRow.sent_at.is_(None),
-                OutboxRow.attempts < MAX_OUTBOX_ATTEMPTS,
-                OutboxRow.created_at <= now - timedelta(seconds=min_age_sec),
-                # P0-2: mark_attempt schedules the next try (now + 5 min);
-                # without this filter the sweep re-enqueued the row every
-                # cycle regardless of the backoff, flooding the queue and
-                # exhausting attempts while delivery was still being retried.
-                or_(
-                    OutboxRow.next_attempt_at.is_(None),
-                    OutboxRow.next_attempt_at <= now,
-                ),
-            )
-            .order_by(OutboxRow.id)
-            .limit(limit)
-        )
-        return list((await self.session.scalars(stmt)).all())
-
-    async def mark_sent(self, row_id: int) -> None:
-        row = await self.session.get(OutboxRow, row_id)
-        if row is not None:
-            row.sent_at = datetime.now(UTC)
-            await self.session.flush()
-
-    async def mark_attempt(self, row_id: int, next_attempt_at: datetime | None = None) -> None:
-        row = await self.session.get(OutboxRow, row_id)
-        if row is not None:
-            row.attempts += 1
-            row.next_attempt_at = next_attempt_at
-            await self.session.flush()
-
-    async def prune(self, sent_older_than_days: int = 3) -> int:
-        """P0-2.7: drop delivered and exhausted rows — the table must not grow forever."""
-        cutoff = _utcnow() - timedelta(days=sent_older_than_days)
-        stmt = delete(OutboxRow).where(
-            or_(
-                OutboxRow.sent_at < cutoff,
-                and_(OutboxRow.sent_at.is_(None), OutboxRow.attempts >= MAX_OUTBOX_ATTEMPTS),
-            )
-        )
-        result = await self.session.execute(stmt)
-        await self.session.flush()
-        return int(getattr(result, "rowcount", 0) or 0)
-
-
-MAX_OUTBOX_ATTEMPTS = 10
-MIN_OUTBOX_AGE_SEC = 120.0

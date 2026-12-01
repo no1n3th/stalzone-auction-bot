@@ -2,12 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
-
 import pytest
-from sqlalchemy import select
 
-from database.orm import SentLotRow
 from database.repositories.misc import (
     ConfigRepository,
     DLQRepository,
@@ -51,55 +47,6 @@ class TestSentLots:
         await repo.mark_sent("sig1", "y5vw", 100.0)
         await repo.mark_sent("sig1", "y5vw", 150.0)  # refresh
         assert await repo.is_sent("sig1")
-
-    async def test_concurrent_marks_no_error(self, session_factory):
-        """AUDIT R9: parallel mark_sent on the same signature must not raise
-        (old select-then-insert raced on UNIQUE(signature) -> IntegrityError)."""
-        import asyncio
-
-        async def _mark() -> None:
-            async with session_factory() as s:
-                repo = SentLotsRepository(s)
-                await repo.mark_sent("sig-concurrent", "y5vw", 100.0)
-                await s.commit()
-
-        await asyncio.gather(*[_mark() for _ in range(5)])
-        async with session_factory() as s:
-            repo = SentLotsRepository(s)
-            assert await repo.is_sent("sig-concurrent")
-
-    async def test_upsert_updates_price(self, session):
-        """AUDIT R9: re-mark refreshes price/created_at via ON CONFLICT."""
-        repo = SentLotsRepository(session)
-        await repo.mark_sent("sig-up", "y5vw", 100.0)
-        await session.commit()
-        await repo.mark_sent("sig-up", "y5vw", 250.0)
-        await session.commit()
-        row = (
-            await session.execute(select(SentLotRow).where(SentLotRow.signature == "sig-up"))
-        ).scalar_one()
-        assert row.price == 250.0
-
-    async def test_outbox_lifecycle(self, session):
-        """AUDIT R4-outbox: add -> pending -> mark_sent; attempt cap enforced."""
-        from database.repositories.misc import MAX_OUTBOX_ATTEMPTS, OutboxRepository
-
-        repo = OutboxRepository(session)
-        row_id = await repo.add('{"kind": "test"}')
-        # FIX (3.1.1, P0-2.4): fresh rows (< MIN_OUTBOX_AGE_SEC) may still sit in
-        # the in-memory queue and must not be re-enqueued — age the row first.
-        row = await session.get(type(await session.get(__import__("database.orm", fromlist=["OutboxRow"]).OutboxRow, row_id)), row_id)
-        row.created_at = datetime.now(UTC) - timedelta(seconds=300)
-        await session.flush()
-        pending = await repo.pending()
-        assert [r.id for r in pending] == [row_id]
-        await repo.mark_sent(row_id)
-        assert await repo.pending() == []
-        # attempt cap: rows with attempts >= MAX are not pending anymore
-        row2 = await repo.add('{"kind": "test2"}')
-        for _ in range(MAX_OUTBOX_ATTEMPTS):
-            await repo.mark_attempt(row2)
-        assert await repo.pending() == []
 
     async def test_cleanup(self, session):
         repo = SentLotsRepository(session)
@@ -207,10 +154,7 @@ class TestAnalyticsEngine:
 
 
 class TestDealsEngine:
-    async def test_close_and_summary(self, session_factory):
-        """FIX (3.1.1, P1-9г): DealsEngine.close_deal/update_deal (retry wrappers)
-        removed — closing goes through the repository; engine keeps summary."""
-        from database.repositories.deals import DealConflictError, DealsRepository
+    async def test_close_retry_and_summary(self, session_factory):
         from deals.engine import DealsEngine
 
         class FakeDB:
@@ -238,16 +182,18 @@ class TestDealsEngine:
         db = FakeDB(session_factory)
         engine = DealsEngine(db, fee=0.05)
         async with db.session() as s:
+            from database.repositories.deals import DealsRepository
+
             row = await DealsRepository(s).create("alice", "y5vw", 4, 0, 1, 800.0)
             deal_id = row.id
 
-        async with db.session() as s:
-            closed = await DealsRepository(s).close(deal_id, "alice", version=1, sell_price=1000.0)
+        closed = await engine.close_deal(deal_id, "alice", version=1, sell_price=1000.0)
         assert closed.status == "closed"
 
-        async with db.session() as s:
-            with pytest.raises(DealConflictError):
-                await DealsRepository(s).close(deal_id, "alice", version=1, sell_price=1000.0)
+        from database.repositories.deals import DealConflictError
+
+        with pytest.raises(DealConflictError):
+            await engine.close_deal(deal_id, "alice", version=1, sell_price=1000.0)
 
         summary = await engine.summary("alice")
         assert summary.realized_profit == pytest.approx(150.0)

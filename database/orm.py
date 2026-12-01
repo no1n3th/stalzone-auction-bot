@@ -34,21 +34,7 @@ class TimestampMixin:
 
 class AuctionHistoryRow(Base, TimestampMixin):
     __tablename__ = "auction_history"
-    __table_args__ = (
-        Index("ix_history_item_q_u", "item_id", "quality", "upgrade", "created_at"),
-        # AUDIT D1: dedup key — a re-sync of the same sale must not insert twice.
-        # NULL sold_at (legacy rows) never conflicts (NULLs are distinct).
-        Index(
-            "ux_history_dedup",
-            "item_id",
-            "quality",
-            "upgrade",
-            "sold_at",
-            "price",
-            "amount",
-            unique=True,
-        ),
-    )
+    __table_args__ = (Index("ix_history_item_q_u", "item_id", "quality", "upgrade", "created_at"),)
 
     id: Mapped[int] = mapped_column(BigId, primary_key=True, autoincrement=True)
     item_id: Mapped[str] = mapped_column(String(32), index=True)
@@ -57,9 +43,6 @@ class AuctionHistoryRow(Base, TimestampMixin):
     price: Mapped[float] = mapped_column(Float)
     amount: Mapped[int] = mapped_column(Integer, default=1)
     source: Mapped[str] = mapped_column(String(16), default="history")  # history|sale
-    # AUDIT D1: real sale time from the API `time` field (was ignored — every
-    # row was dated by download time, corrupting every time window).
-    sold_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class DailyRollupRow(Base):
@@ -131,6 +114,17 @@ class UserRow(Base, TimestampMixin):
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
+class NoteRow(Base, TimestampMixin):
+    """Legacy free-form notes (source for the notes -> deals migration)."""
+
+    __tablename__ = "notes"
+
+    id: Mapped[int] = mapped_column(BigId, primary_key=True, autoincrement=True)
+    username: Mapped[str] = mapped_column(String(64), index=True)
+    text: Mapped[str] = mapped_column(Text, default="")
+    migrated: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
 class DealRow(Base, TimestampMixin):
     __tablename__ = "deals"
     __table_args__ = (Index("ix_deals_user_status", "username", "status"),)
@@ -181,52 +175,4 @@ class MetaStateRow(Base):
     value: Mapped[str] = mapped_column(Text, default="")
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow
-    )
-
-
-class SessionRow(Base):
-    """Web sessions persisted in the DB (survive restarts / OOM self-healing)."""
-
-    __tablename__ = "sessions"
-
-    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)  # sha256 hex
-    username: Mapped[str] = mapped_column(String(64), index=True)
-    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-
-
-class UserSettingsRow(Base):
-    """Per-user UI preferences (sound, theme, thresholds) as JSON."""
-
-    __tablename__ = "user_settings"
-
-    username: Mapped[str] = mapped_column(String(64), primary_key=True)
-    data: Mapped[str] = mapped_column(Text, default="{}")  # JSON
-
-
-class OutboxRow(Base, TimestampMixin):
-    """AUDIT R4-outbox: durable record of every Discord notification.
-
-    Written at enqueue time (best-effort), marked sent after delivery; a sweep
-    worker re-enqueues unsent rows so a restart (including OOM-kill) does not
-    lose events that only lived in the in-memory queue.
-    """
-
-    __tablename__ = "outbox"
-
-    id: Mapped[int] = mapped_column(BigId, primary_key=True, autoincrement=True)
-    payload: Mapped[str] = mapped_column(Text)  # JSON of NotificationEvent
-    attempts: Mapped[int] = mapped_column(Integer, default=0)
-    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    # P0-2: replay scheduling + stable priority/event_type (was read from a
-    # key embeds do not have, so every replay ran at the default priority).
-    next_attempt_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
-    event_type: Mapped[str] = mapped_column(String(32), default="")
-    priority: Mapped[int] = mapped_column(Integer, default=50)
-    # 004 создавал updated_at NOT NULL; ORM обязан его знать, иначе create_all
-    # (001) строит таблицу без колонки и миграция 005 падает с KeyError.
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=True
     )

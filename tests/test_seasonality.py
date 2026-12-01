@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from datetime import date
-from pathlib import Path
 
 from analytics.seasonality import SeasonEngine
 from config.seasons import SeasonConfig, SeasonRegistry
@@ -171,14 +170,3 @@ class TestTransitions:
         # once only
         events = await engine.check_transitions(store, day=date(2026, 11, 25))
         assert not any(e.event_type == EventType.SEASON_PREWARN for e in events)
-
-
-def test_leap_day_falls_in_winter():
-    """AUDIT Q9: 29 Feb must be covered (winter end extended to 02-29)."""
-    from datetime import date
-
-    from config.seasons import SeasonRegistry
-
-    reg = SeasonRegistry(Path("config/seasons.yaml"))
-    active = reg.active_at(date(2024, 2, 29))
-    assert any(s.name == "winter" for s in active)

@@ -12,20 +12,13 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from database.orm import Base
 
 config = context.config
-if config.config_file_name is not None and context.config.attributes.get("configure_logger", True):
-    # AUDIT R1: embedded runs pass configure_logger=False so alembic.ini's
-    # WARN root level does not silence the app's INFO logs.
-    fileConfig(config.config_file_name, disable_existing_loggers=False)
+if config.config_file_name is not None:
+    fileConfig(config.config_file_name)
 
 target_metadata = Base.metadata
 
 
 def _url() -> str:
-    # AUDIT B5: an explicit sqlalchemy.url (tests, CLI) wins over the env var
-    # and app settings — relative defaults must not silently target another DB.
-    explicit = context.config.get_main_option("sqlalchemy.url")
-    if explicit:
-        return explicit
     url = os.environ.get("DATABASE_URL")
     if url:
         return url

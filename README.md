@@ -2,9 +2,6 @@
 
 Асинхронная система мониторинга аукциона **STALCRAFT: X**: сканер лотов, история продаж, поиск недооценённых лотов (включая средние заточки +2…+14), мета-аналитика, сезонность, уведомления в Discord и веб-панель с кабинетом трейдера.
 
-> **ЗБТ (2026-09-30):** числа тестов и порог покрытия в README/pyproject приведены к факту
-> после прогона `pytest` и `npm test` на целевой машине. См. `CHANGELOG.md` и `DECISIONS.md`.
-
 ## Стек
 
 | Слой | Технологии |
@@ -14,7 +11,7 @@
 | БД | SQLAlchemy 2.0 async: SQLite (aiosqlite) локально / PostgreSQL (asyncpg) на сервере, Alembic-миграции |
 | Фронтенд | SPA: React 18 + Vite + TypeScript + Tailwind (готовая сборка лежит в `web/static/spa`) |
 | Лайв-лента | WebSocket `/api/ws/feed` |
-| Уведомления | Discord webhook (embed из словаря + PNG-график на чистом stdlib), outbox для гарантированной доставки, DLQ с повторной отправкой |
+| Уведомления | Discord webhook (Jinja2-шаблон + PNG-график matplotlib), DLQ с повторной отправкой |
 
 ## Быстрый старт
 
@@ -27,7 +24,7 @@ pip install -r requirements.txt
 copy .env.example .env   :: вписать CLIENT_ID / CLIENT_SECRET
 python main.py
 ```
-Открыть http://localhost:8080. «Рынок» доступен без входа; для «Сделок» нужна регистрация (`/#/auth`). Первый пользователь становится администратором (режим `REGISTRATION_MODE=bootstrap`).
+Открыть http://localhost:8080 — первая регистрация даёт права администратора.
 
 **Сервер (Docker):**
 ```bash
@@ -42,13 +39,12 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 ```bash
 pip install -r requirements-dev.txt
 ruff check . && black --check . && mypy .    # линтеры, строгая типизация
-pytest                                       # тесты (порог покрытия — в pyproject)
-cd frontend && npm ci && npm run typecheck && npm run lint && npm test && npm run build
+pytest                                       # 222 теста, порог покрытия 85%
 ```
 
 ## Структура
 
-- `scanner/` — фильтры лотов, взвешенный планировщик, движок сканирования, воркеры
+- `scanner/` — фильтры лотов, взвешенный планировщик, движок сканирования
 - `analytics/` — мета-правила (дамп/выход/вход), сезонность, дайджесты и прогноз
 - `database/` — ORM, репозитории, кольцевой буфер истории
 - `deals/` — кабинет трейдера: сделки, математика профита, optimistic locking
@@ -60,4 +56,4 @@ cd frontend && npm ci && npm run typecheck && npm run lint && npm test && npm ru
 
 ## Безопасность
 
-За HTTPS включите `COOKIE_SECURE=true`. Все секреты задаются только через `.env` (см. `.env.example` — там плейсхолдеры, а не реальные значения). Никогда не коммитьте `.env` и не переиспользуйте учётные данные, которые где-либо публиковались: перевыпустите `CLIENT_ID`/`CLIENT_SECRET` у EXBO и вебхуки Discord.
+Все секреты задаются только через `.env` (см. `.env.example` — там плейсхолдеры, а не реальные значения). Никогда не коммитьте `.env` и не переиспользуйте учётные данные, которые где-либо публиковались: перевыпустите `CLIENT_ID`/`CLIENT_SECRET` у EXBO и вебхуки Discord.

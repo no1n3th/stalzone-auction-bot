@@ -6,7 +6,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Response, status
 
-from database.repositories.deals import DealConflictError, DealNotFoundError, DealsRepository
+from database.repositories.deals import DealConflictError, DealsRepository
 from deals.engine import deal_net_profit, deal_roi_pct
 from web.deps import ContainerDep, SessionDep, UserDep
 from web.schemas import (
@@ -86,13 +86,12 @@ async def update_deal(
     fields = body.model_dump(exclude_none=True, exclude={"version"})
     try:
         row = await DealsRepository(session).update_fields(deal_id, username, body.version, fields)
-    except DealNotFoundError:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="deal not found") from None
-    except DealConflictError as exc:
-        detail = "version conflict — refresh the row"
-        if "is closed" in str(exc):
-            detail = "deal is closed"
-        raise HTTPException(status.HTTP_409_CONFLICT, detail=detail) from None
+    except DealConflictError:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, detail="version conflict — refresh the row"
+        ) from None
+    if row is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="deal not found")
     return _to_response(row, container.settings.fee)
 
 
@@ -106,13 +105,12 @@ async def close_deal(
 ) -> Any:
     try:
         row = await DealsRepository(session).close(deal_id, username, body.version, body.sell_price)
-    except DealNotFoundError:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="deal not found") from None
-    except DealConflictError as exc:
-        detail = "version conflict — refresh the row"
-        if "already closed" in str(exc):
-            detail = "already closed"
-        raise HTTPException(status.HTTP_409_CONFLICT, detail=detail) from None
+    except DealConflictError:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, detail="already closed or version conflict"
+        ) from None
+    if row is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="deal not found")
     return _to_response(row, container.settings.fee)
 
 
