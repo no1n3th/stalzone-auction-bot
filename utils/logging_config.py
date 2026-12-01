@@ -9,7 +9,7 @@ from typing import Any
 import structlog
 from structlog.contextvars import merge_contextvars
 
-from utils.security import mask_sensitive, mask_text
+from utils.secrets import mask_sensitive, mask_text
 
 
 def _collect_secrets(settings: Any) -> list[str]:
@@ -18,7 +18,8 @@ def _collect_secrets(settings: Any) -> list[str]:
         "client_secret",
         "client_id",
         "discord_webhook_url",
-        "alerting_webhook_url",
+        "telegram_bot_token",
+        "telegram_subscribe_secret",
         "database_url",
     ):
         candidates.append(getattr(settings, attr, None))
