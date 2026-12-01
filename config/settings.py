@@ -5,12 +5,13 @@ from __future__ import annotations
 import json
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-DEFAULT_BASE_API_URL = "https://eapi.stalcraft.net"
-DEMO_BASE_API_URL = "https://dapi.stalcraft.net"
+DEFAULT_BASE_API_URL = "https://eapi.stalzone.com"
+DEMO_BASE_API_URL = "https://dapi.stalzone.com"
 EXBO_TOKEN_URL = "https://exbo.net/oauth/token"
 
 QUALITY_NAMES: dict[int, str] = {
@@ -30,12 +31,19 @@ class Settings(BaseSettings):
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
-    # --- Stalcraft API ---
+    # --- Stalzone API ---
     base_api_url: str = DEFAULT_BASE_API_URL
+    demo_base_api_url: str = DEMO_BASE_API_URL
     region: str = "RU"  # RU | EU | NA | SEA
     client_id: str = ""
     client_secret: str = ""
-    exbo_url: str = EXBO_TOKEN_URL
+    # "secret": Secret Based Auth (Client-Id / Client-Secret headers, no token).
+    # "token": legacy OAuth2 client_credentials grant against exbo_url (scope="").
+    auth_method: Literal["secret", "token"] = "secret"
+    exbo_url: str = EXBO_TOKEN_URL  # only used when auth_method == "token"
+    api_compatibility: Literal["stalzone", "stalcraft"] = "stalzone"
+    auction_lots_path: str = "/auction/{item}/lots"
+    auction_history_path: str = "/auction/{item}/history"
     api_timeout_sec: float = 15.0
     api_max_retries: int = 3
     scan_max_pages: int = 3
@@ -88,17 +96,17 @@ class Settings(BaseSettings):
     notify_cooldown_min: int = 30
     notify_batch_size: int = 10
     notify_send_interval_sec: float = 2.0
+    notify_queue_size: int = 1000
     chart_enabled: bool = True
+
+    # --- Telegram bot (second notification channel) ---
+    telegram_bot_token: str = ""
+    telegram_chat_ids: str = ""  # comma-separated chat ids (subscribers)
+    telegram_subscribe_secret: str = ""  # /subscribe <secret> phrase
+    telegram_rate_per_sec: float = 30.0  # global Telegram throttle (~30 msg/sec)
 
     # --- Database ---
     database_url: str = "sqlite+aiosqlite:///./data/stalzone.db"
-
-    # --- Web ---
-    web_host: str = "0.0.0.0"
-    web_port: int = 8080
-    session_ttl_hours: int = 168
-    admin_usernames: str = "admin"
-    ws_feed_queue_size: int = 200
 
     # --- System / ops ---
     log_level: str = "INFO"
@@ -108,10 +116,10 @@ class Settings(BaseSettings):
     metrics_enabled: bool = True
     items_db_refresh_hours: int = 24
     items_db_path: str = "data/items_db.json"
+    items_db_sha_cache_path: str = "data/items_db_sha.json"
     artifacts_config_path: str = "config/artifacts.yaml"
     seasons_config_path: str = "config/seasons.yaml"
     config_reload_interval_sec: float = 30
-    alerting_webhook_url: str = ""  # ops alerts (401 token invalidation etc.)
 
     @field_validator("region")
     @classmethod
@@ -143,8 +151,33 @@ class Settings(BaseSettings):
         return hooks
 
     @property
-    def admin_list(self) -> list[str]:
-        return [u.strip() for u in self.admin_usernames.split(",") if u.strip()]
+    def telegram_chat_id_list(self) -> list[int]:
+        """Static chat ids from the env (merged with DB subscribers at runtime)."""
+        out: list[int] = []
+        for part in self.telegram_chat_ids.split(","):
+            part = part.strip()
+            if part:
+                try:
+                    out.append(int(part))
+                except ValueError:
+                    continue
+        return out
+
+    def validate_api_credentials(self) -> None:
+        """Fail fast when the API app credentials are missing.
+
+        Without a registered application (Client-Id / Client-Secret issued by
+        the Stalzone API Management Telegram bot via /newapp) the scanner
+        cannot fetch any auction data, so starting is pointless.
+        """
+        if not self.client_id or not self.client_secret:
+            raise SystemExit(
+                "CLIENT_ID / CLIENT_SECRET are not set: register an application "
+                "with the Stalzone API Management Telegram bot (/newapp, EXBO account), "
+                "put Client-Id and Client-Secret into .env. "
+                f"For a smoke test without registration use the demo API: "
+                f"BASE_API_URL={self.demo_base_api_url} with demo tokens."
+            )
 
     def resolve_path(self, p: str) -> Path:
         path = Path(p)
