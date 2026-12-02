@@ -257,6 +257,35 @@ class TestChart:
         assert render_price_chart("t", short, 800.0)[:4] == b"\x89PNG"
         assert render_price_chart("t", long, 800.0)[:4] == b"\x89PNG"
 
+    def test_aggregate_drops_overpay_outliers(self):
+        """A single 50M flip among ~100k sales must be dropped BEFORE
+        bucketing so it never spikes the chart line or its Y axis."""
+        from datetime import UTC, datetime, timedelta
+
+        from utils.chart import aggregate_price_buckets
+
+        base = datetime(2026, 11, 30, tzinfo=UTC)
+        pts = [(base + timedelta(minutes=10 * i), 100_000.0, 1) for i in range(7)]
+        pts.append((base + timedelta(minutes=80), 50_000_000.0, 1))
+        agg = aggregate_price_buckets(pts)
+        assert len(agg) == 7  # outlier bucket vanished entirely
+        assert all(price < 1_000_000 for _, price, _ in agg)
+        assert all(vol >= 1 and price > 0 for _, price, vol in agg)
+
+    def test_aggregate_keeps_series_when_all_flagged(self):
+        """Degenerate sample where every point exceeds 3x median (flat-ish
+        prices around a tiny median would be pathological) — if nothing
+        survives the filter the original rows are kept, no empty output."""
+        from datetime import UTC, datetime, timedelta
+
+        from utils.chart import aggregate_price_buckets
+
+        base = datetime(2026, 11, 30, tzinfo=UTC)
+        pts = [(base + timedelta(hours=i), 100.0, 1) for i in range(5)]
+        agg = aggregate_price_buckets(pts)
+        assert len(agg) == 5
+        assert [round(p) for _, p, _ in agg] == [100] * 5
+
 
 class TestSmallUtils:
     def test_helpers(self):

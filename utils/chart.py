@@ -84,6 +84,17 @@ def aggregate_price_buckets(
         step_s = 3600.0  # hour
     else:
         step_s = 86400.0  # day
+    # Drop explicit overpay outliers (price > 3 x median of the whole sample)
+    # BEFORE bucketing, once there are enough raw points to trust the median;
+    # a single 50M flip among ~100k sales must not spike the chart line nor
+    # its Y axis. If every point were flagged (degenerate sample) keep them
+    # all so the caller still gets a usable series instead of an empty one.
+    med = _median_of([p for _, p, _ in pts])
+    if len(pts) >= 4 and med > 0:
+        outlier_cap = 3.0 * med
+        kept_pts = [row for row in pts if row[1] <= outlier_cap]
+        if kept_pts:
+            pts = kept_pts
     buckets: dict[int, list[tuple[float, int]]] = {}
     order: list[int] = []
     for ts, price, vol in pts:
@@ -92,20 +103,12 @@ def aggregate_price_buckets(
             buckets[key] = []
             order.append(key)
         buckets[key].append((price, vol))
-    # Drop explicit overpay outliers (price > 3 x median of the whole sample)
-    # once there are enough raw points to trust the median; a single 50M flip
-    # among ~100k sales must not spike the chart line nor its Y axis. A bucket
-    # consisting only of outliers falls back to its own values (no empty gap).
-    med = _median_of([p for _, p, _ in pts])
-    outlier_cap = 3.0 * med if (len(pts) >= 4 and med > 0) else None
     out: list[tuple[datetime, float, int]] = []
     for key in sorted(order):
         rows = buckets[key]
-        if outlier_cap is not None:
-            kept_rows = [(p, v) for p, v in rows if p <= outlier_cap]
-            if kept_rows:
-                rows = kept_rows
-        total = sum(v for _, v in rows) or 1
+        total = sum(v for _, v in rows)
+        if total <= 0:  # defensive: never divide by zero on empty/zero-volume
+            continue
         avg = sum(p * v for p, v in rows) / total
         slot_start = key * step_s
         out.append(

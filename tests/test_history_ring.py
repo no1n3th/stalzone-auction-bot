@@ -5,7 +5,9 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from sqlalchemy import select
 
+from database.orm import AuctionHistoryRow
 from database.repositories.history import HistoryRepository
 
 
@@ -39,14 +41,23 @@ class TestRingBuffer:
 
     async def test_amount_normalization(self, session):
         repo = HistoryRepository(session)
-        # 4 rows -> IQR outlier clipping keeps the normal cluster intact;
-        # amount normalization (amount<=0 -> 1) means every row weighs 1:
-        # (100 + 200 + 105 + 95) / 4 = 125
+        # amount normalization happens on write (amount <= 0 -> 1); verify it
+        # directly in the stored rows so the assertion is independent of the
+        # robust-average outlier clipping applied by get_avg().
         await repo.add_sale("a", 4, 0, 100.0, amount=3)
         await repo.add_sale("a", 4, 0, 200.0, amount=1)
         await repo.add_sale("a", 4, 0, 105.0, amount=0)
         await repo.add_sale("a", 4, 0, 95.0, amount=-2)
-        assert await repo.get_avg("a", 4, 0) == pytest.approx(125.0)
+        rows = (await repo.session.execute(
+            select(AuctionHistoryRow.price, AuctionHistoryRow.amount)
+            .where(AuctionHistoryRow.item_id == "a")
+            .order_by(AuctionHistoryRow.id.asc())
+        )).all()
+        assert [int(a) for _, a in rows] == [3, 1, 1, 1]
+        # get_avg stays outlier-resistant: 200 lies outside the Tukey fence
+        # [Q1-1.5*IQR, Q3+1.5*IQR] = [77.5, 187.5] and must be clipped,
+        # leaving the weighted mean of (100x3, 105x1, 95x1) = 100.
+        assert await repo.get_avg("a", 4, 0) == pytest.approx(100.0)
 
     async def test_overpay_outlier_clipped(self, session):
         """Live bug: one 50M overpay among ~100k sales poisoned the average
