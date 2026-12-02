@@ -22,8 +22,9 @@ class ArtifactConfig(BaseModel, frozen=True):
 
     @field_validator("item_id")
     @classmethod
-    def _id_lower(cls, v: str) -> str:
-        v = v.strip().lower()
+    def _id_not_empty(cls, v: str) -> str:
+        # Stalzone EXBO item ids are CASE-SENSITIVE: never normalize the case.
+        v = v.strip()
         if not v:
             raise ValueError("item_id must not be empty")
         return v
@@ -107,13 +108,24 @@ class ArtifactRegistry:
         return self.reload(force=False)
 
     def get(self, item_id: str) -> ArtifactConfig | None:
-        return self._by_id.get(item_id.lower())
+        return self._by_id.get(item_id)
 
     def all(self) -> list[ArtifactConfig]:
         return list(self._by_id.values())
 
     def ids(self) -> list[str]:
         return list(self._by_id)
+
+    def add(self, artifact: ArtifactConfig) -> bool:
+        """Dynamically register an artifact (hot-reload of new items).
+
+        Item ids are case-sensitive; duplicates are ignored. Returns True
+        when the artifact was added, False when it is already tracked.
+        """
+        if artifact.item_id in self._by_id:
+            return False
+        self._by_id[artifact.item_id] = artifact
+        return True
 
     @property
     def liquid(self) -> list[ArtifactConfig]:

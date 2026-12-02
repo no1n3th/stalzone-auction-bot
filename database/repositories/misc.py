@@ -66,8 +66,9 @@ class DLQRepository:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
 
-    async def add(self, kind: str, payload: dict[str, Any]) -> DLQRow:
-        row = DLQRow(kind=kind, payload=json.dumps(payload, ensure_ascii=False))
+    async def add(self, channel: str, payload: dict[str, Any]) -> DLQRow:
+        """Store a failed payload; ``channel`` is the notifier id (discord/telegram)."""
+        row = DLQRow(channel=channel, payload=json.dumps(payload, ensure_ascii=False))
         self.session.add(row)
         await self.session.flush()
         return row

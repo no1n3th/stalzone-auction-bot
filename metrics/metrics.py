@@ -20,9 +20,8 @@ _METRICS = [
     "scheduler_deferred",
     "meta_events",
     "seasonal_events",
-    "ws_clients",
     "history_rows",
-    "deals_total",
+    "auth_errors",
     "notifications_sent",
     "notifications_failed",
 ]

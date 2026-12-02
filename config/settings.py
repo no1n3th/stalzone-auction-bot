@@ -14,6 +14,11 @@ DEFAULT_BASE_API_URL = "https://eapi.stalzone.com"
 DEMO_BASE_API_URL = "https://dapi.stalzone.com"
 EXBO_TOKEN_URL = "https://exbo.net/oauth/token"
 
+
+class ConfigurationError(RuntimeError):
+    """Raised when the runtime configuration is unusable (fail fast at startup)."""
+
+
 QUALITY_NAMES: dict[int, str] = {
     0: "Обычная",
     1: "Необычная",
@@ -42,8 +47,8 @@ class Settings(BaseSettings):
     auth_method: Literal["secret", "token"] = "secret"
     exbo_url: str = EXBO_TOKEN_URL  # only used when auth_method == "token"
     api_compatibility: Literal["stalzone", "stalcraft"] = "stalzone"
-    auction_lots_path: str = "/auction/{item}/lots"
-    auction_history_path: str = "/auction/{item}/history"
+    auction_lots_path_tpl: str = "/auction/{item}/lots"
+    auction_history_path_tpl: str = "/auction/{item}/history"
     api_timeout_sec: float = 15.0
     api_max_retries: int = 3
     scan_max_pages: int = 3
@@ -98,12 +103,29 @@ class Settings(BaseSettings):
     notify_send_interval_sec: float = 2.0
     notify_queue_size: int = 1000
     chart_enabled: bool = True
+    hot_poll_interval_sec: float = 2.0  # adaptive polling: items with active lots
+    cold_poll_interval_sec: float = 30.0  # adaptive polling: zero-lot items
+    items_sync_interval_sec: int = 300  # stalzone-database new-item check period
+    auto_track_new_items: bool = True  # hot-reload new items into the scanner
 
     # --- Telegram bot (second notification channel) ---
     telegram_bot_token: str = ""
     telegram_chat_ids: str = ""  # comma-separated chat ids (subscribers)
     telegram_subscribe_secret: str = ""  # /subscribe <secret> phrase
     telegram_rate_per_sec: float = 30.0  # global Telegram throttle (~30 msg/sec)
+
+    # --- Notification routing (split routing: notify via proxy, API direct) ---
+    # Stalzone API traffic is always direct (low ping from the host region);
+    # only Discord/Telegram notifications may go through a proxy.
+    notify_proxy_url: str = ""  # e.g. socks5://user:pass@host:1080 or http://host:8080
+    discord_proxy_url: str = ""  # per-channel override; falls back to notify_proxy_url
+    telegram_proxy_url: str = ""  # per-channel override; falls back to notify_proxy_url
+    telegram_api_base_url: str = ""  # optional reverse-proxy of https://api.telegram.org
+    # Comma-separated pools of proxy strategies (e.g. local byedpi/ciadpi SOCKS5
+    # instances on ports 1081..1085). The pool wins over the single *_proxy_url.
+    notify_proxy_urls: str = ""
+    discord_proxy_urls: str = ""
+    telegram_proxy_urls: str = ""
 
     # --- Database ---
     database_url: str = "sqlite+aiosqlite:///./data/stalzone.db"
@@ -163,25 +185,85 @@ class Settings(BaseSettings):
                     continue
         return out
 
+    # --- effective proxy per notification channel (split routing) ---
+    @staticmethod
+    def _split_csv(raw: str) -> list[str]:
+        return [p.strip() for p in raw.split(",") if p.strip()]
+
+    def get_discord_proxies(self) -> list[str]:
+        """Ordered proxy-strategy pool for Discord traffic.
+
+        Priority: discord_proxy_urls -> notify_proxy_urls ->
+        discord_proxy_url -> notify_proxy_url.
+        """
+        return (
+            self._split_csv(self.discord_proxy_urls)
+            or self._split_csv(self.notify_proxy_urls)
+            or self._split_csv(self.discord_proxy_url)
+            or self._split_csv(self.notify_proxy_url)
+        )
+
+    def get_telegram_proxies(self) -> list[str]:
+        """Ordered proxy-strategy pool for Telegram traffic.
+
+        Priority: telegram_proxy_urls -> notify_proxy_urls ->
+        telegram_proxy_url -> notify_proxy_url.
+        """
+        return (
+            self._split_csv(self.telegram_proxy_urls)
+            or self._split_csv(self.notify_proxy_urls)
+            or self._split_csv(self.telegram_proxy_url)
+            or self._split_csv(self.notify_proxy_url)
+        )
+
+    @property
+    def discord_effective_proxy(self) -> str:
+        """First (sticky) proxy URL for Discord traffic."""
+        proxies = self.get_discord_proxies()
+        return proxies[0] if proxies else ""
+
+    @property
+    def telegram_effective_proxy(self) -> str:
+        """First (sticky) proxy URL for Telegram traffic."""
+        proxies = self.get_telegram_proxies()
+        return proxies[0] if proxies else ""
+
+    @property
+    def is_demo_mode(self) -> bool:
+        """Public demo API access does not require registered app credentials."""
+        return self.base_api_url.rstrip("/").lower() == DEMO_BASE_API_URL.lower()
+
     def validate_api_credentials(self) -> None:
         """Fail fast when the API app credentials are missing.
 
         Without a registered application (Client-Id / Client-Secret issued by
         the Stalzone API Management Telegram bot via /newapp) the scanner
-        cannot fetch any auction data, so starting is pointless.
+        cannot fetch any auction data, so starting is pointless. The public
+        demo endpoint (``dapi.stalzone.com``) is exempt from this check.
         """
+        if self.is_demo_mode:
+            return
         if not self.client_id or not self.client_secret:
-            raise SystemExit(
+            raise ConfigurationError(
                 "CLIENT_ID / CLIENT_SECRET are not set: register an application "
                 "with the Stalzone API Management Telegram bot (/newapp, EXBO account), "
                 "put Client-Id and Client-Secret into .env. "
                 f"For a smoke test without registration use the demo API: "
-                f"BASE_API_URL={self.demo_base_api_url} with demo tokens."
+                f"BASE_API_URL={DEMO_BASE_API_URL} with public demo tokens."
             )
 
     def resolve_path(self, p: str) -> Path:
         path = Path(p)
         return path if path.is_absolute() else BASE_DIR / path
+
+    # --- auction endpoint paths (region-prefixed, item ids are case-sensitive) ---
+    def auction_lots_path(self, item_id: str) -> str:
+        """Relative API path for the active lots of an item."""
+        return f"/{self.region}" + self.auction_lots_path_tpl.format(item=item_id)
+
+    def auction_history_path(self, item_id: str) -> str:
+        """Relative API path for the sales history of an item."""
+        return f"/{self.region}" + self.auction_history_path_tpl.format(item=item_id)
 
 
 @lru_cache

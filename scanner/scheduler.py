@@ -21,11 +21,22 @@ class _ScheduledItem:
     item_id: str = field(compare=False)
 
 
-class WeightedScheduler:
-    """Liquid items scan every `base_interval`; illiquid ones are slower:
+# Fallback artifact used when an id is missing from the registry (defensive:
+# effective_interval() must never raise for unknown ids).
+_ZERO_ART = ArtifactConfig(item_id="_", name="_", category="illiquid")
 
-    interval = base * illiquid_mult * (threshold/30)  (30% -> x1, 50% -> x1.67, 200% -> x6.67)
-    illiquid without threshold -> base * illiquid_default_weight (x6.67).
+
+class WeightedScheduler:
+    """Weighted scan scheduler with adaptive hot/cold polling.
+
+    Base intervals follow the configured weights:
+    interval = base * illiquid_mult * (threshold/30)  (30% -> x1, 50% -> x1.67,
+    200% -> x6.67); illiquid without threshold -> base * default_weight (x6.67).
+
+    Adaptive overlay: items whose market snapshot is empty ("cold") are polled
+    no faster than ``cold_poll_interval_sec``; as soon as lots appear (or a
+    sale happened recently) the item becomes "hot" and is polled at
+    ``hot_poll_interval_sec`` for near-real-time updates of live inventory.
     """
 
     def __init__(
@@ -34,11 +45,26 @@ class WeightedScheduler:
         base_interval: float = 60.0,
         illiquid_mult: float = 10.0,
         illiquid_default_weight: float = 6.67,
+        hot_poll_interval_sec: float | None = None,
+        cold_poll_interval_sec: float | None = None,
+        activity_provider: Callable[[str], bool] | None = None,
     ) -> None:
         self.registry = registry
         self.base_interval = base_interval
         self.illiquid_mult = illiquid_mult
         self.illiquid_default_weight = illiquid_default_weight
+        # Adaptive hot/cold tiers are opt-in: only enabled when explicitly
+        # configured (e.g. from settings in AppContainer). When unset the
+        # scheduler keeps its classic pure-weighted behaviour.
+        self.hot_poll_interval_sec = (
+            max(0.5, hot_poll_interval_sec) if hot_poll_interval_sec is not None else None
+        )
+        self.cold_poll_interval_sec: float | None = None
+        if cold_poll_interval_sec is not None:
+            floor = self.hot_poll_interval_sec or 2.0
+            self.cold_poll_interval_sec = max(floor, cold_poll_interval_sec)
+        #: item_id -> True when the item currently has active lots / recent sales
+        self.activity_provider = activity_provider
         self._heap: list[_ScheduledItem] = []
         self._deferred: set[str] = set()
         self.rebuild()
@@ -52,11 +78,39 @@ class WeightedScheduler:
             weight = self.illiquid_default_weight
         return self.base_interval * self.illiquid_mult * weight
 
+    def _is_active(self, item_id: str) -> bool:
+        if self.activity_provider is None:
+            return False
+        try:
+            return bool(self.activity_provider(item_id))
+        except Exception:
+            return False
+
+    def effective_interval(self, item_id: str) -> float:
+        """Adaptive poll interval for one item (hot vs cold priority tiers).
+
+        When the adaptive tiers are disabled (constructor args left as None)
+        this simply returns the classic weighted ``interval_for`` value.
+        """
+        base = self.interval_for(self.registry.get(item_id) or _ZERO_ART)
+        if self.hot_poll_interval_sec is None and self.cold_poll_interval_sec is None:
+            return base
+        hot = self.hot_poll_interval_sec if self.hot_poll_interval_sec is not None else 2.0
+        cold = self.cold_poll_interval_sec if self.cold_poll_interval_sec is not None else base
+        if self._is_active(item_id):
+            # hot: most aggressive cadence allowed for this item's tier
+            return min(base, hot)
+        # cold: never faster than the configured floor, but keep heavy
+        # illiquid items on their long weighted interval
+        return max(min(base, cold), hot) if base <= cold else base
+
     def rebuild(self) -> None:
         self._heap = []
         now = time.monotonic()
         for art in self.registry.all():
-            heapq.heappush(self._heap, _ScheduledItem(now + self.interval_for(art), art.item_id))
+            heapq.heappush(
+                self._heap, _ScheduledItem(now + self.effective_interval(art.item_id), art.item_id)
+            )
         self._deferred.clear()
 
     def defer(self, item_id: str, delay: float) -> None:
@@ -75,7 +129,9 @@ class WeightedScheduler:
             art = self.registry.get(item.item_id)
             if art is not None:
                 out.append(item.item_id)
-                skipped.append(_ScheduledItem(now + self.interval_for(art), item.item_id))
+                skipped.append(
+                    _ScheduledItem(now + self.effective_interval(item.item_id), item.item_id)
+                )
         for item in skipped:
             heapq.heappush(self._heap, item)
         return out

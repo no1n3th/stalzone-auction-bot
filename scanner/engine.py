@@ -9,7 +9,6 @@ import structlog
 
 from analytics.seasonality import SeasonEngine
 from api.client import StalcraftClient
-from api.discord import DiscordNotifier
 from config.artifacts import ArtifactRegistry
 from config.settings import Settings
 from database.engine import Database
@@ -22,6 +21,8 @@ from database.repositories.misc import (
 from metrics.metrics import MetricsCollector
 from models.events import EventType, NotificationEvent
 from models.lot import Lot
+from notify.base import BaseNotifier
+from notify.discord import DiscordNotifier
 from notify.feed import NotificationBus
 from scanner.filters import ScanContext, default_chain
 from utils.chart import render_price_chart
@@ -38,8 +39,8 @@ class AuctionScanner:
         registry: ArtifactRegistry,
         seasons: SeasonEngine,
         bus: NotificationBus,
-        notifier: DiscordNotifier | None,
         metrics: MetricsCollector,
+        notifiers: list[BaseNotifier] | None = None,
         preseason_provider: Any = None,
     ) -> None:
         self.settings = settings
@@ -48,11 +49,18 @@ class AuctionScanner:
         self.registry = registry
         self.seasons = seasons
         self.bus = bus
-        self.notifier = notifier
+        #: every active notification channel (discord and/or telegram)
+        self.notifiers: list[BaseNotifier] = list(notifiers or [])
         self.metrics = metrics
         self.preseason_provider = preseason_provider
         self.filters = default_chain()
         self.market_lots: dict[str, list[Lot]] = {}  # shared with meta worker
+        #: item_id -> display name from the items DB cache (optional)
+        self.item_names: dict[str, str] = {}
+
+    def item_display_name(self, item_id: str) -> str:
+        """Human-readable item name from the synced items DB (falls back to id)."""
+        return self.item_names.get(item_id, "")
 
     async def scan_item(self, item_id: str) -> None:
         art = self.registry.get(item_id)
@@ -181,20 +189,27 @@ class AuctionScanner:
         self.metrics.inc("mid_level_hits" if is_mid else "lots_profitable")
         await self.bus.publish(event)
 
-        if self.notifier is not None:
+        if self.notifiers:
             chart_png: bytes | None = None
             if self.settings.chart_enabled:
                 chart_png = await self._render_chart(lot)
-            embed = self.notifier.build_embed(
-                lot,
-                item_name=ctx.artifact.name,
-                avg_price=avg,
-                next_price=next_price,
-                market_min=market_min,
-                title=f"{'Промежуточная заточка' if is_mid else 'Выгодный лот'}: "
-                f"{ctx.artifact.name} +{lot.upgrade}",
-            )
-            await self.notifier.enqueue(lot.signature, embed, event.detected_at, chart_png)
+            discord = next((n for n in self.notifiers if isinstance(n, DiscordNotifier)), None)
+            if discord is not None:
+                embed = discord.build_embed(
+                    lot,
+                    item_name=ctx.artifact.name,
+                    avg_price=avg,
+                    next_price=next_price,
+                    market_min=market_min,
+                    title=f"{'Промежуточная заточка' if is_mid else 'Выгодный лот'}: "
+                    f"{ctx.artifact.name} +{lot.upgrade}",
+                )
+                await discord.enqueue(lot.signature, embed, event.detected_at, chart_png)
+            for notifier in self.notifiers:
+                if notifier is discord:
+                    continue
+                renderable = notifier.render_event(event, item_name=ctx.artifact.name)
+                await notifier.enqueue(lot.signature, renderable, event.detected_at, chart_png)
 
     async def _render_chart(self, lot: Lot) -> bytes | None:
         try:
@@ -228,9 +243,8 @@ class AuctionScanner:
             if event is not None:
                 self.metrics.inc("seasonal_events")
                 await self.bus.publish(event)
-                if self.notifier is not None:
-                    await self.notifier.enqueue(
-                        event.lot_signature or f"dip:{item_id}:{quality}:{upgrade}",
-                        self.notifier.build_event_embed(event),
-                        event.detected_at,
-                    )
+                name = self.item_display_name(item_id)
+                for notifier in self.notifiers:
+                    enqueue_key = event.lot_signature or f"dip:{item_id}:{quality}:{upgrade}"
+                    renderable = notifier.render_event(event, item_name=name)
+                    await notifier.enqueue(enqueue_key, renderable, event.detected_at)

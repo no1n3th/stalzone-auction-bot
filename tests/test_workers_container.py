@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -88,7 +89,7 @@ class TestProviders:
         from config.settings import Settings
         from scanner.providers import thresholds_from_settings
 
-        s = Settings(database_url="sqlite+aiosqlite:///:memory:")
+        s = Settings(_env_file=None, database_url="sqlite+aiosqlite:///:memory:")
         t = thresholds_from_settings(s)
         assert t[0] == 10.0 and t[5] == 23.0
 
@@ -124,19 +125,18 @@ class TestSmallUtils:
         assert "1 000" in format_price(1000)
         assert safe_str(ValueError("x")) == "x"
 
-    def test_security(self):
-        from utils.security import constant_time_compare, generate_cid, mask_sensitive, mask_text
+    def test_mask_sensitive(self):
+        from utils.logging_config import mask_sensitive
 
         assert mask_sensitive({"password": "x", "nested": {"token": "y"}})["password"] == "***"
-        assert mask_text("token=abcdef123456", ["abcdef123456"]) == "token=***"
-        assert constant_time_compare("a", "a") and not constant_time_compare("a", "b")
-        assert len(generate_cid()) == 32
+        assert mask_sensitive([{"Client-Secret": "s"}])[0]["Client-Secret"] == "***"
 
     def test_logging_config(self):
         from config.settings import Settings
         from utils.logging_config import _collect_secrets, configure_logging
 
         s = Settings(
+            _env_file=None,
             database_url="sqlite+aiosqlite:///:memory:", client_secret="verysecretvalue123"
         )
         secrets = _collect_secrets(s)
@@ -200,6 +200,7 @@ class TestWorkers:
                 return _CM()
 
         settings = Settings(
+            _env_file=None,
             database_url="sqlite+aiosqlite:///:memory:",
             meta_check_interval_sec=0.01,
             meta_exit_min_lots=10,
@@ -235,7 +236,7 @@ class TestWorkers:
             seasons=SeasonEngine(seasons_registry),
             scanner=SimpleNamespace(market_lots={}),
             bus=FakeBus(),
-            notifier=None,
+            notifiers=[],
             metrics=SimpleNamespace(inc=lambda *a, **kw: None),
             item_names={},
         )
@@ -270,6 +271,7 @@ class TestWorkers:
                 return _CM()
 
         settings = Settings(
+            _env_file=None,
             database_url="sqlite+aiosqlite:///:memory:", season_check_interval_sec=0.01
         )
         seasons_registry = SeasonRegistry(pathlib.Path("config/seasons.yaml"))
@@ -278,7 +280,7 @@ class TestWorkers:
             db=FakeDB(),
             seasons=SeasonEngine(seasons_registry),
             bus=SimpleNamespace(publish=lambda e: _noop()),
-            notifier=None,
+            notifiers=[],
             metrics=SimpleNamespace(inc=lambda *a, **kw: None),
             item_names={},
         )
@@ -308,7 +310,7 @@ class TestWorkers:
 
                 return _CM()
 
-        settings = Settings(database_url="sqlite+aiosqlite:///:memory:", history_retention_days=90)
+        settings = Settings(_env_file=None, database_url="sqlite+aiosqlite:///:memory:", history_retention_days=90)
         container = SimpleNamespace(settings=settings, db=FakeDB())
         stop = asyncio.Event()
         task = asyncio.create_task(retention_worker(container, stop))
@@ -321,6 +323,7 @@ class TestWorkers:
         from scanner.workers import oom_monitor_worker
 
         settings = Settings(
+            _env_file=None,
             database_url="sqlite+aiosqlite:///:memory:", oom_check_interval_sec=0.01
         )
         container = SimpleNamespace(
@@ -343,22 +346,24 @@ class TestContainer:
         monkeypatch.chdir(tmp_path)
         import shutil
 
-        src = __import__("pathlib").Path("/mnt/agents/output/stalzone-bot")
+        src = Path(__file__).resolve().parent.parent
         shutil.copytree(src / "config", tmp_path / "config")
         shutil.copytree(src / "data", tmp_path / "data")
         shutil.copytree(src / "migrations", tmp_path / "migrations")
         shutil.copy(src / "alembic.ini", tmp_path / "alembic.ini")
-        (tmp_path / "web/static/spa").mkdir(parents=True)
 
         from config.settings import Settings
         from utils.container import AppContainer
 
         settings = Settings(
+            _env_file=None,
             database_url=f"sqlite+aiosqlite:///{tmp_path}/data/test.db",
             metrics_enabled=False,
+            discord_webhook_url="",
+            telegram_bot_token="",
         )
         container = AppContainer(settings)
-        await container.start(with_workers=False, with_web=False)
+        await container.start(with_workers=False)
         assert container.artifacts is not None
         assert len(container.artifacts) == 104
         assert container.scheduler is not None

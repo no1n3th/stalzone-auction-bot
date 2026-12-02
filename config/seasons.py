@@ -47,7 +47,7 @@ class SeasonConfig(BaseModel, frozen=True):
     @classmethod
     def _ids_tuple(cls, v: object) -> object:
         if isinstance(v, list):
-            return tuple(str(i).lower() for i in v)
+            return tuple(str(i) for i in v)
         return v
 
     def _dates(self, year: int) -> tuple[date, date]:
@@ -114,7 +114,6 @@ class SeasonRegistry:
         return [s for s in self._seasons if s.contains(day)]
 
     def seasons_for(self, item_id: str, day: date) -> list[SeasonConfig]:
-        item_id = item_id.lower()
         return [s for s in self.active_at(day) if item_id in s.item_ids]
 
     def seasonal_item_ids(self, day: date) -> set[str]:

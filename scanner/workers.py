@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 from collections.abc import Set as ABSet
 from typing import Any
 
@@ -110,17 +111,14 @@ class _ConfigSeasonStateStore:
 
 
 async def _publish_events(container: Any, events: list[NotificationEvent]) -> None:
+    """Persist to the bus, then fan out to every active notifier channel."""
     for event in events:
         await container.bus.publish(event)
-        if container.notifier is not None:
-            embed = container.notifier.build_event_embed(
-                event, item_name=container.item_names.get(event.item_id, event.item_id)
-            )
-            await container.notifier.enqueue(
-                event.lot_signature or f"{event.event_type.value}:{event.item_id}:{event.title}",
-                embed,
-                event.detected_at,
-            )
+        key = event.lot_signature or f"{event.event_type.value}:{event.item_id}:{event.title}"
+        name = container.item_names.get(event.item_id, event.item_id)
+        for notifier in container.notifiers:
+            renderable = notifier.render_event(event, item_name=name)
+            await notifier.enqueue(key, renderable, event.detected_at)
 
 
 async def meta_monitor_worker(container: Any, stop: asyncio.Event) -> None:
@@ -249,40 +247,78 @@ async def oom_monitor_worker(container: Any, stop: asyncio.Event) -> None:
         await interruptible_sleep(settings.oom_check_interval_sec, stop)
 
 
-async def alerting_worker(container: Any, stop: asyncio.Event) -> None:
-    """Ops alerts (e.g. 401 token invalidation) to a separate webhook."""
-    while not stop.is_set():
-        await interruptible_sleep(60.0, stop)
-
-
 async def items_db_worker(container: Any, stop: asyncio.Event) -> None:
-    """Daily refresh of the item names cache from stalcraft-database."""
+    """Periodic stalzone-database refresh + hot-reload of new items.
+
+    Runs every ``items_sync_interval_sec`` seconds. Uses ETag/If-None-Match so
+    an unchanged repository short-circuits with HTTP 304 (zero downloads).
+    When brand-new item ids appear and ``auto_track_new_items`` is enabled,
+    they are injected into the live ArtifactRegistry / scheduler / scanner
+    without restarting the app. On any GitHub failure it falls back to the
+    existing local ``data/items_db.json`` cache.
+    """
     settings = container.settings
     path = settings.resolve_path(settings.items_db_path)
     while not stop.is_set():
         try:
-            count = await container.client.sync_items_db(path)
+            result = await container.client.sync_items_db(path)
+            if isinstance(result, tuple):
+                count, new_ids = result
+            else:  # defensive: legacy int return
+                count, new_ids = int(result), []
             from api.client import load_items_db_cache
 
             container.item_names = load_items_db_cache(path)
-            log.info("items_db_refreshed", count=count)
+            log.info("items_db_refreshed", count=count, new=len(new_ids))
+            if new_ids and settings.auto_track_new_items:
+                _hot_register_new_items(container, new_ids)
         except Exception as exc:
             log.warning("items_db_refresh_failed", error=str(exc))
-        await interruptible_sleep(settings.items_db_refresh_hours * 3600, stop)
+        await interruptible_sleep(max(60, settings.items_sync_interval_sec), stop)
+
+
+def _hot_register_new_items(container: Any, new_ids: list[str]) -> None:
+    """Dynamically add newly discovered items to the running scanner."""
+    registry = getattr(container, "artifacts", None)
+    if registry is None:
+        return
+    from config.artifacts import ArtifactConfig
+
+    added: list[str] = []
+    for item_id in new_ids:
+        name = container.item_names.get(item_id, {}).get("name", item_id) if container.item_names else item_id
+        art = ArtifactConfig(item_id=item_id, name=str(name), category="illiquid")
+        if registry.add(art):
+            added.append(item_id)
+    if not added:
+        return
+    scheduler = getattr(container, "scheduler", None)
+    if scheduler is not None:
+        for art in registry.all():
+            if art.item_id in set(added):
+                with contextlib.suppress(Exception):
+                    scheduler.add(art)
+    scanner = getattr(container, "scanner", None)
+    if scanner is not None:
+        scanner.invalidate_caches()
+    log.info("new_items_hot_tracked", count=len(added), items=added[:20])
 
 
 async def dlq_replay_worker(container: Any, stop: asyncio.Event) -> None:
     while not stop.is_set():
         try:
-            if container.notifier is not None:
+            if container.notifiers:
                 async with container.db.session() as session:
                     repo = DLQRepository(session)
                     due = await repo.due(limit=10)
                 for row in due:
                     payload = row.payload
-                    import json
-
-                    sent, _failed = await container.notifier.replay_dlq([json.loads(payload)])
+                    notifier = next(
+                        (n for n in container.notifiers if n.channel == row.channel), None
+                    )
+                    if notifier is None:
+                        continue
+                    sent, _failed = await notifier.replay_dlq([json.loads(payload)])
                     async with container.db.session() as session:
                         repo = DLQRepository(session)
                         if sent:

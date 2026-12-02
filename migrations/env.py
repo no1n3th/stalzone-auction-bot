@@ -44,19 +44,7 @@ def run_migrations_offline() -> None:
         context.run_migrations()
 
 
-def _known_revisions() -> set[str]:
-    from alembic.script import ScriptDirectory
-
-    script = ScriptDirectory.from_config(config)
-    return {rev.revision for rev in script.walk_revisions()}
-
-
 def do_run_migrations(connection) -> None:  # type: ignore[no-untyped-def]
-    # Pre-v3 databases carry an unknown alembic chain (e.g. revision 005):
-    # rename their tables to legacy_* before running the consolidated baseline.
-    from database.legacy import adopt_legacy_schema
-
-    adopt_legacy_schema(connection, _known_revisions())
     context.configure(
         connection=connection,
         target_metadata=target_metadata,
