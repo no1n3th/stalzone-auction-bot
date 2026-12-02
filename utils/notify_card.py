@@ -22,17 +22,18 @@ from datetime import UTC, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
-#: GitHub raw base for the EXBO stalcraft-database icons tree
-EXBO_ICONS_BASE = (
-    "https://raw.githubusercontent.com/EXBO-Studio/stalcraft-database/main/ru/icons"
-)
+#: GitHub raw base for the EXBO stalzone-database icons tree
+#: (repo EXBO-Studio/stalzone-database, branch main).
+EXBO_REPO = "EXBO-Studio/stalzone-database"
+EXBO_REF = "main"
+EXBO_ICONS_BASE = f"https://raw.githubusercontent.com/{EXBO_REPO}/{EXBO_REF}/ru/icons"
 
 #: Canonical card timezone — live runs showed UTC times (13:06) instead of
 #: Moscow time (16:06); every footer now renders in MSK unless overridden.
 DEFAULT_DISPLAY_TZ = "Europe/Moscow"
 
 #: Artefact icon sub-categories inside ``ru/icons/artefact/`` of the EXBO
-#: stalcraft-database repo (folder name is singular: ``artefact``, not
+#: stalzone-database repo (folder name is singular: ``artefact``, not
 #: ``artefacts`` — using the wrong one made every artefact icon URL 404).
 ARTEFACT_SUBCATEGORIES: tuple[str, ...] = (
     "biochemical",
@@ -41,6 +42,10 @@ ARTEFACT_SUBCATEGORIES: tuple[str, ...] = (
     "other_arts",
     "thermal",
 )
+
+#: Repo-relative prefix for artefact icons: full paths look like
+#: ``ru/icons/artefact/{sub_category}/{item_id}.png``.
+ARTEFACT_ICON_PREFIX = "artefact"
 
 RARITY_MAP: dict[int, dict[str, Any]] = {
     0: {"name": "Обычный", "color": 0x95A5A6, "hex": "#95A5A6"},
@@ -149,15 +154,51 @@ def icon_path_for(item_id: str, category_path: str = "amulet") -> str:
 
 
 def icon_url_for(item_id: str, category_path: str = "amulet") -> str:
-    """Icon URL in the EXBO stalcraft-database GitHub repo (case-sensitive id).
+    """Icon URL in the EXBO stalzone-database GitHub repo (case-sensitive id).
 
     Always a valid ``raw.githubusercontent.com`` URL built from the full
     relative path — for artefacts exactly
-    ``.../stalcraft-database/main/ru/icons/artefact/{sub_category}/{item_id}.png``
+    ``.../stalzone-database/main/ru/icons/artefact/{sub_category}/{item_id}.png``
     with ``sub_category`` one of biochemical / electrophysical / gravity /
     other_arts / thermal.
     """
-    return f"https://raw.githubusercontent.com/EXBO-Studio/stalcraft-database/main/{icon_path_for(item_id, category_path)}"
+    return f"https://raw.githubusercontent.com/{EXBO_REPO}/{EXBO_REF}/{icon_path_for(item_id, category_path)}"
+
+
+def artifact_icon_path(item_id: str, sub_category: str) -> str:
+    """Full repo-relative artefact icon path for one sub-category.
+
+    ``artifact_icon_path("y5vw", "gravity")`` ->
+    ``"ru/icons/artefact/gravity/y5vw.png"``
+    """
+    return icon_path_for(item_id, f"{ARTEFACT_ICON_PREFIX}/{sub_category}")
+
+
+def resolve_artifact_icon_path(
+    item_id: str, tree_paths: list[str] | set[str] | None = None
+) -> str:
+    """Locate the artefact icon path inside a GitHub tree blob listing.
+
+    Scans all blob paths under ``ru/icons/artefact/`` for
+    ``/{item_id}.png`` and returns the exact repo-relative path found
+    (e.g. ``ru/icons/artefact/gravity/y5vw.png``). Falls back to probing
+    the five canonical sub-categories when the tree is unavailable or the
+    file was not matched.
+    """
+    suffix = f"/{item_id}.png"
+    prefix = f"ru/icons/{ARTEFACT_ICON_PREFIX}/"
+    for path in tree_paths or []:
+        text = str(path)
+        if text.startswith(prefix) and text.endswith(suffix):
+            middle = text[len(prefix) : -len(suffix)]
+            # exactly one sub-category directory between artefact/ and file
+            if middle and "/" not in middle:
+                return text
+    for sub in ARTEFACT_SUBCATEGORIES:
+        candidate = f"{prefix}{sub}{suffix}"
+        if tree_paths is None or candidate in tree_paths:
+            return candidate
+    return artifact_icon_path(item_id, ARTEFACT_SUBCATEGORIES[0])
 
 
 def normalize_icon_url(url: str | None, item_id: str = "") -> str:
