@@ -190,6 +190,28 @@ class TestProfitFilter:
         )
         assert ProfitFilter().check(lot(upgrade=5, price=500.0), ctx2)
 
+    def test_solntse_plus10_negative_profit_rejected(self):
+        # live regression: "Солнце (+10)" за 495 000 руб. прошёл уведомление,
+        # хотя следующий лот той же заточки стоил 495 555 руб. (-4.9 % чистого
+        # профита после комиссии) и собственной статистики продаж не было.
+        # Such a lot must be rejected outright (no stock-avg fallback).
+        ctx = make_ctx(
+            avg_cache={(2, 0): 3_000_000.0, (2, 15): 5000.0},
+            samples={(2, 0): 10, (2, 15): 10},
+            market_group={(2, 10): [495_000.0, 495_555.0]},
+        )
+        assert not ProfitFilter().check(lot(upgrade=10, price=495_000.0), ctx)
+
+    def test_solntse_plus10_profitable_competitor_passes(self):
+        # same lot, but the next competitor of the very same (q, +10) clears
+        # the raised x1.6 tier threshold -> allowed via the competitor path
+        ctx = make_ctx(
+            avg_cache={(2, 0): 3_000_000.0, (2, 15): 5000.0},
+            samples={(2, 0): 10, (2, 15): 10},
+            market_group={(2, 10): [495_000.0, 800_000.0]},
+        )
+        assert ProfitFilter().check(lot(upgrade=10, price=495_000.0), ctx)
+
     def test_liquid_threshold_table(self):
         ctx = make_ctx(avg_cache={(0, 0): 1000.0}, samples={(0, 0): 10}, market_min={(0, 0): 800.0})
         ctx.artifact = ArtifactConfig(

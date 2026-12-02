@@ -195,6 +195,38 @@ class TestEmbeds:
         text = str(embed)
         assert "Быстрая адаптация" not in text and "fast_adapt_weight" not in text
 
+    def test_season_start_resolves_ids_without_item_names(self):
+        """Live bug: SEASON_START fired before the items DB hydrated, so the
+        card leaked raw ids (rn1z, wgwz, ...). Even with item_names={} every
+        tracked artifact must resolve to its Russian name via the offline
+        config/artifacts.yaml fallback from the very first millisecond."""
+        notifier = DiscordNotifier(make_settings(), session=SimpleNamespace())
+        notifier.item_names = {}
+        event = NotificationEvent(
+            event_type=EventType.SEASON_START,
+            item_id="",
+            title="Сезонный сдвиг рынка: Зима",
+            fields={
+                "season": "Зима",
+                "period_days": "14 дн.",
+                "items": ["rn1z", "wgwz", "y5k0", "5rzo", "jkml", "qo94", "zyqk", "gyln"],
+            },
+            detected_at=datetime.now(UTC),
+        )
+        embed = notifier.build_event_embed(event, item_names=None)
+        values = {f["name"]: f["value"] for f in embed["fields"]}
+        resolved = values["Актуальные артефакты"]
+        assert resolved == "Опал, Фаренгейт, Вихрь, Корка, Глаз бури, Куриный бог, Хрусталь, Иней"
+        for raw in ("rn1z", "wgwz", "y5k0", "5rzo", "jkml", "qo94", "zyqk", "gyln"):
+            assert raw not in resolved
+
+    def test_fallback_artifact_names_cover_all_104(self):
+        from notify.discord import _fallback_artifact_names
+
+        names = _fallback_artifact_names()
+        assert len(names) == 104
+        assert names["rn1z"] == "Опал"
+
 
 class TestSending:
     async def test_no_webhook_ok(self):

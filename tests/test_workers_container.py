@@ -116,6 +116,49 @@ class TestChart:
         png = render_price_chart("item", daily, current_price=90.0)
         assert png[:4] == b"\x89PNG"
 
+    def test_volume_bar_width_capped(self):
+        """Volume bars must never be wider than 0.45 of the grid step (live
+        bug: clustered points merged into one screen-wide grey rectangle)."""
+        from unittest.mock import patch
+
+        import matplotlib.pyplot as plt
+
+        from utils.chart import MAX_BAR_WIDTH_DAYS, render_price_chart
+
+        daily = [
+            ("2026-11-27 10:00:00", 900.0, 4),
+            ("2026-11-28 10:00:00", 1000.0, 6),
+            ("2026-11-29 10:00:00", 1100.0, 3),
+            ("2026-11-30 10:00:00", 1050.0, 2),
+        ]
+        captured: dict = {}
+        original_subplots = plt.subplots
+
+        def spy_subplots(*a, **kw):
+            fig, ax = original_subplots(*a, **kw)
+            captured.setdefault("fig", fig)
+            captured.setdefault("ax", ax)
+            return fig, ax
+
+        with patch("utils.chart.plt.subplots", side_effect=spy_subplots):
+            render_price_chart("t", daily, current_price=950.0)
+        fig = captured["fig"]
+        try:
+            ax = captured["ax"]
+            twin = next(a for a in fig.axes if a is not ax)
+            bars = twin.patches
+            assert bars, "volume bars must be rendered"
+            # day step between hourly/daily buckets -> width <= 0.45 & cap
+            for rect in bars:
+                assert rect.get_width() <= min(0.45, MAX_BAR_WIDTH_DAYS) + 1e-9
+            lo, hi = ax.get_xlim()
+            xs_lo = min(r.get_x() for r in bars)
+            xs_hi = max(r.get_x() + r.get_width() for r in bars)
+            # explicit xlim with edge padding: data never touches the borders
+            assert lo < xs_lo and hi > xs_hi
+        finally:
+            plt.close(fig)
+
     def test_render_empty(self):
         """Empty history carries no signal -> None (chart must not attach)."""
         from utils.chart import render_price_chart
