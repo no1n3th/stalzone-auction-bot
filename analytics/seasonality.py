@@ -9,6 +9,20 @@ from typing import Protocol
 from config.seasons import SeasonConfig, SeasonRegistry
 from models.events import EventType, NotificationEvent
 
+#: Human-readable (Russian) season names — live notifications used to leak
+#: the raw English keys ("winter", "spring") into the channel feed.
+SEASON_RU: dict[str, str] = {
+    "winter": "Зима",
+    "spring": "Весна",
+    "summer": "Лето",
+    "autumn": "Осень",
+}
+
+
+def season_name_ru(name: str) -> str:
+    """``winter`` -> ``Зима``; unknown names are returned unchanged."""
+    return SEASON_RU.get(str(name).strip().lower(), str(name))
+
 
 class SeasonStateStore(Protocol):
     async def get(self, key: str) -> str | None: ...

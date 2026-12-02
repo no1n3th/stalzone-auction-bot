@@ -28,6 +28,9 @@ class ScanContext:
     avg_cache: dict[tuple[int, int], float] = field(default_factory=dict)
     samples: dict[tuple[int, int], int] = field(default_factory=dict)
     market_min: dict[tuple[int, int], float] = field(default_factory=dict)
+    #: all live buyout prices per (quality, upgrade) — used by ProfitFilter to
+    #: judge mid upgrades against the next competitor of the very same level
+    market_group: dict[tuple[int, int], list[float]] = field(default_factory=dict)
     invalidated: set[tuple[int, int]] = field(default_factory=set)
     min_sample_size: int = 5
     mid_low_mult: float = 1.01

@@ -193,6 +193,7 @@ class DiscordNotifier(BaseNotifier):
             fee_pct=self.settings.fee_pct,
             db_records_count=db_records_count,
             has_own_avg=has_own_avg,
+            base_avg_price=base_avg_price,
         )
         payload = {
             "title": title or LOT_CARD_TITLE,
