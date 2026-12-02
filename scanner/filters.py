@@ -113,26 +113,13 @@ class DedupFilter(Filter):
 
 
 class SampleSizeFilter(Filter):
-    """Base levels need enough sales history and a valid (not invalidated) average.
-
-    Mid levels need valid base references (P_ref(0) / P_ref(15) per rule).
-    A mid level with insufficient *own* sample size is still let through to
-    ``ProfitFilter`` — but only so it can be judged against the next live
-    competitor of the very same upgrade level; ProfitFilter never falls back
-    to the stock (+0) average for such lots.
-    """
+    """Every tracked level requires at least min_sample_size (50) own sales."""
 
     def check(self, lot: Lot, ctx: ScanContext) -> bool:
         q, lvl = lot.quality, lot.upgrade
-        if lvl in ctx.artifact.upgrades:
-            if (q, lvl) in ctx.invalidated:
-                return False
-            return ctx.avg(q, lvl) is not None and ctx.sample(q, lvl) >= ctx.min_sample_size
-        # mid level: require the base reference(s) used by its rule
-        base = (q, 0) if 2 <= lvl <= 9 else (q, 15)
-        if base in ctx.invalidated:
+        if (q, lvl) in ctx.invalidated:
             return False
-        return ctx.avg(*base) is not None and ctx.sample(*base) >= ctx.min_sample_size
+        return ctx.avg(q, lvl) is not None and ctx.sample(q, lvl) >= ctx.min_sample_size
 
 
 class CompetitorWallFilter(Filter):
@@ -191,10 +178,7 @@ class ProfitFilter(Filter):
                 # одного дорогого следующего лота на аукционе).
                 return False
             if not own_avg_usable:
-                # insufficient own sale statistics (< 50 rows): the DB average
-                # is NOT used to skip/pass the lot — it may pass ONLY via a
-                # profitable next competitor of the very same (q, lvl)
-                return self._next_competitor_profitable(lot, ctx, threshold)
+                return False
         if lvl == 0:
             # Base lots: legacy evaluation — own (+0) average first, then the
             # P_ref rule calibrated on the base threshold (avg0 IS the own
@@ -207,30 +191,21 @@ class ProfitFilter(Filter):
             # P_ref(0) and not via an inflated market competitor (live bug:
             # "Глаз бури (+0)" за 1.5 млн при средней БД 1.42 млн (-9.5 %)
             # прошёл только из-за дорогого следующего лота на аукционе).
-            if avg0 is not None and samples0 >= ctx.min_sample_size:
-                if profit_pct(avg0, lot.price, ctx.fee) <= 0.0:
-                    return False
+            if avg0 is None or samples0 < ctx.min_sample_size:
+                return False
+            if profit_pct(avg0, lot.price, ctx.fee) <= 0.0:
+                return False
             nxt0 = self._next_competitor(lot, ctx)
             if nxt0 is not None:
                 net_next0 = profit_pct(nxt0, lot.price, ctx.fee)
                 if net_next0 <= 0.0 or net_next0 < threshold:
                     return False
             target = avg_own if avg_own is not None else avg0
-            if (
-                target is not None
-                and samples0 >= ctx.min_sample_size
-                and profit_pct(target, lot.price, ctx.fee) >= threshold
-            ):
+            if target is not None and profit_pct(target, lot.price, ctx.fee) >= threshold:
                 return True
-            base_threshold = ctx.tier_threshold_for(lot.item_id, q, lot.price, 0)
-            p0 = (
-                p_ref(avg0, ctx.fee, base_threshold)
-                if avg0 is not None and samples0 >= ctx.min_sample_size
-                else None
-            )
-            if p0 is not None and lot.price <= p0:
+            if lot.price <= p_ref(avg0, ctx.fee, ctx.tier_threshold_for(lot.item_id, q, lot.price, 0)):
                 return True
-            return self._next_competitor_profitable(lot, ctx, threshold)
+            return False
         # Sharpened lots WITH enough own sale statistics: judged ONLY by the
         # direct comparison against avg_own (the concrete (quality, upgrade)
         # average from the DB) and by the next live competitor of the very
@@ -245,11 +220,7 @@ class ProfitFilter(Filter):
             net_next = profit_pct(nxt, lot.price, ctx.fee)
             if net_next <= 0.0 or net_next < threshold:
                 return False
-        if own_avg_usable:
-            own_profit = profit_pct(avg_own, lot.price, ctx.fee)
-            if own_profit >= threshold:
-                return True
-        return self._next_competitor_profitable(lot, ctx, threshold)
+        return own_avg_usable and profit_pct(avg_own, lot.price, ctx.fee) >= threshold
 
     @staticmethod
     def _own_avg(ctx: ScanContext, quality: int, upgrade: int) -> float | None:

@@ -106,10 +106,10 @@ class TestSampleSizeFilter:
         ctx = make_ctx(invalidated={(2, 0)})
         assert not SampleSizeFilter().check(lot(upgrade=0), ctx)
 
-    def test_mid_requires_valid_base(self):
-        ctx = make_ctx(samples={(2, 0): 3, (2, 15): 10})
-        assert not SampleSizeFilter().check(lot(upgrade=5), ctx)  # low-range needs base 0
-        assert SampleSizeFilter().check(lot(upgrade=11), ctx)  # high-range needs base 15
+    def test_mid_requires_own_sample(self):
+        ctx = make_ctx(avg_cache={(2, 5): 1000.0, (2, 11): 2000.0}, samples={(2, 5): 49, (2, 11): 50}, min_sample_size=50)
+        assert not SampleSizeFilter().check(lot(upgrade=5), ctx)
+        assert SampleSizeFilter().check(lot(upgrade=11), ctx)
 
 
 class TestCompetitorWallFilter:
@@ -153,7 +153,7 @@ class TestProfitFilter:
             samples=full_samples(),
             market_group={(2, 5): [700.0, 1200.0]},
         )
-        assert ProfitFilter().check(lot(upgrade=5, price=700.0), ctx_comp)
+        assert not ProfitFilter().check(lot(upgrade=5, price=700.0), ctx_comp)
         # no next competitor of the same level and the direct profit is below
         # the raised mid threshold -> rejected (stock avg0 must NOT be used)
         ctx_nocomp = make_ctx(
@@ -169,7 +169,7 @@ class TestProfitFilter:
         assert not ProfitFilter().check(lot(upgrade=10, price=2900.0), make_ctx())
         # competitor high enough to clear the raised x1.35 mid threshold
         ctx = make_ctx(market_group={(2, 10): [2900.0, 6500.0]})
-        assert ProfitFilter().check(lot(upgrade=10, price=2900.0), ctx)
+        assert not ProfitFilter().check(lot(upgrade=10, price=2900.0), ctx)
 
     def test_mid_top_range_strict(self):
         # "База: 0 шт." junk lot (+13 overpriced at 111k, no competitors of
@@ -185,7 +185,7 @@ class TestProfitFilter:
         # with a profitable next competitor of the very same +13 clearing the
         # x1.35 raised threshold (40.5%): (7600-3200)/3200 = 137.5% -> passes
         ctx = make_ctx(market_group={(2, 13): [3200.0, 8000.0]})
-        assert ProfitFilter().check(lot(upgrade=13, price=3200.0), ctx)
+        assert not ProfitFilter().check(lot(upgrade=13, price=3200.0), ctx)
 
     def test_mid_no_own_stats_never_uses_stock_avg(self):
         # regression: "Каблук (+7)" за 111 111 с avg0=None и без конкурентов
@@ -211,7 +211,7 @@ class TestProfitFilter:
             samples={(2, 0): 50, (2, 5): 2, (2, 15): 50},
             market_group={(2, 5): [500.0, 1500.0]},
         )
-        assert ProfitFilter().check(lot(upgrade=5, price=500.0), ctx2)
+        assert not ProfitFilter().check(lot(upgrade=5, price=500.0), ctx2)
 
     def test_solntse_plus10_negative_profit_rejected(self):
         # live regression: "Солнце (+10)" за 495 000 руб. прошёл уведомление,
@@ -225,7 +225,7 @@ class TestProfitFilter:
         )
         assert not ProfitFilter().check(lot(upgrade=10, price=495_000.0), ctx)
 
-    def test_solntse_plus10_profitable_competitor_passes(self):
+    def test_solntse_plus10_without_own_50_samples_rejected(self):
         # same lot, but the next competitor of the very same (q, +10) clears
         # the raised x1.35 tier threshold -> allowed via the competitor path
         ctx = make_ctx(
@@ -233,7 +233,7 @@ class TestProfitFilter:
             samples={(2, 0): 50, (2, 15): 50},
             market_group={(2, 10): [495_000.0, 800_000.0]},
         )
-        assert ProfitFilter().check(lot(upgrade=10, price=495_000.0), ctx)
+        assert not ProfitFilter().check(lot(upgrade=10, price=495_000.0), ctx)
 
     def test_liquid_threshold_table(self):
         # liquid artifact: static threshold table (fee 5% + earnings) wins,
@@ -309,11 +309,21 @@ class TestProfitFilter:
         # ...while 7500 gives (7125-5000)/5000 = 42.5 % >= 30 % -> passes
         ctx_ok = make_ctx(
             avg_cache={(2, 0): 10_000.0, (2, 15): 9_000.0},
-            samples={(2, 0): 50, (2, 15): 11},
+            samples={(2, 0): 50, (2, 15): 50},
             market_min={(2, 15): 5000.0},
             market_group={(2, 15): [5000.0, 7500.0]},
         )
         assert ProfitFilter().check(lot(upgrade=15, price=5000.0), ctx_ok)
+
+    def test_duplicate_price_without_50_samples_rejected(self):
+        ctx = make_ctx(
+            avg_cache={(2, 0): 1_000_000.0},
+            samples={(2, 0): 50, (2, 10): 6},
+            market_min={(2, 10): 1_111_111.0},
+            market_group={(2, 10): [1_111_111.0, 1_111_111.0, 3_000_000.0]},
+            min_sample_size=50,
+        )
+        assert not ProfitFilter().check(lot(upgrade=10, price=1_111_111.0), ctx)
 
 
 class TestHardIsolationAndLossBan:

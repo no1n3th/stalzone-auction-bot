@@ -110,6 +110,7 @@ class AppContainer:
                 bot=None,
                 dlq_factory=dlq_factory,
                 subscribers_provider=self._telegram_subscribers,
+                bot_provider=lambda: self.telegram_bot.bot if self.telegram_bot is not None else None,
             )
             self.notifiers.append(notifier)
         else:

@@ -129,9 +129,11 @@ class TelegramNotifier(BaseNotifier):
         dlq_factory: DLQFactory | None = None,
         subscribers_provider: Callable[[], Awaitable[list[int]]] | None = None,
         rotator: ProxyRotator | None = None,
+        bot_provider: Callable[[], Any] | None = None,
     ) -> None:
         self.settings = settings
         self.bot = bot
+        self.bot_provider = bot_provider
         self.dlq_factory = dlq_factory
         self.subscribers_provider = subscribers_provider
         #: proxy-strategy rotator shared with TelegramBot (split routing);
@@ -264,6 +266,8 @@ class TelegramNotifier(BaseNotifier):
                 log.error("telegram_session_rebuild_failed", error=str(exc))
 
     async def _send_one(self, payload: dict[str, Any]) -> bool:
+        if self.bot is None and self.bot_provider is not None:
+            self.bot = self.bot_provider()
         if self.bot is None:
             log.info("telegram_no_bot_skip")
             return True
@@ -459,7 +463,7 @@ def build_dispatcher(
             "🤖 <b>Статус</b>",
             f"Uptime: {_uptime()}",
             f"Лотов получено: {int(mget('lots_fetched'))}",
-            f"Профитных лотов: {int(mget('lots_profitable'))}",
+            f"Профитных лотов: {int(mget('lots_profitable') + mget('mid_level_hits'))}",
             f"Мета-событий: {int(mget('meta_events'))}",
             f"Сезонных событий: {int(mget('seasonal_events'))}",
             f"Ошибки авторизации API: {int(mget('auth_errors'))}",
@@ -617,6 +621,10 @@ class TelegramBot:
         except Exception as exc:  # invalid token format must not kill the app
             log.error("telegram_bot_init_failed", error=str(exc))
             return
+        tg_n = next((n for n in getattr(self.container_ref, 'notifiers', []) if isinstance(n, TelegramNotifier)), None)
+        if tg_n is not None:
+            tg_n.bot = self._bot
+            tg_n.rotator = self.rotator
         try:
             await self._poll_until_stopped(stop)
         except Exception as exc:
