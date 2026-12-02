@@ -67,12 +67,13 @@ TIER_SPEC_DEFAULTS: dict[str, TierSpec] = {
 class ArtifactConfig(BaseModel, frozen=True):
     item_id: str
     name: str
-    category: Literal["liquid", "illiquid"] = _CATEGORY_DEFAULT
+    #: liquidity tier S/A/B/C/D (unknown items default to D at registration)
+    tier: str = DEFAULT_TIER
+    #: optional explicit override; derived from the tier table when omitted
+    category: Literal["liquid", "illiquid"] | None = None
     min_quality: int | None = None  # None -> любая редкость (напр. Регалий)
     upgrades: tuple[int, ...] = (0, 15)
     profit_threshold_pct: float | None = None
-    #: liquidity tier S/A/B/C/D (unknown items default to D at registration)
-    tier: str = DEFAULT_TIER
 
     @field_validator("tier", mode="before")
     @classmethod
@@ -122,6 +123,16 @@ class ArtifactConfig(BaseModel, frozen=True):
     def effective_min_quality(self) -> int:
         return self.min_quality if self.min_quality is not None else 0
 
+    def effective_category(
+        self, tiers: dict[str, TierSpec] | None = None
+    ) -> Literal["liquid", "illiquid"]:
+        """Explicit category override or the one defined by its liquidity tier."""
+        if self.category is not None:
+            return self.category
+        table = tiers if tiers is not None else TIER_SPEC_DEFAULTS
+        spec = table.get(self.tier, table.get(DEFAULT_TIER))
+        return spec.category if spec is not None else _CATEGORY_DEFAULT
+
 
 class ArtifactsFile(BaseModel):
     artifacts: list[ArtifactConfig]
@@ -137,11 +148,11 @@ class ArtifactsFile(BaseModel):
 
     @property
     def liquid(self) -> list[ArtifactConfig]:
-        return [a for a in self.artifacts if a.category == "liquid"]
+        return [a for a in self.artifacts if a.effective_category() == "liquid"]
 
     @property
     def illiquid(self) -> list[ArtifactConfig]:
-        return [a for a in self.artifacts if a.category == "illiquid"]
+        return [a for a in self.artifacts if a.effective_category() == "illiquid"]
 
 
 class ArtifactRegistry:
@@ -235,11 +246,11 @@ class ArtifactRegistry:
 
     @property
     def liquid(self) -> list[ArtifactConfig]:
-        return [a for a in self._by_id.values() if a.category == "liquid"]
+        return [a for a in self._by_id.values() if a.effective_category(self._tiers) == "liquid"]
 
     @property
     def illiquid(self) -> list[ArtifactConfig]:
-        return [a for a in self._by_id.values() if a.category == "illiquid"]
+        return [a for a in self._by_id.values() if a.effective_category(self._tiers) == "illiquid"]
 
     def __len__(self) -> int:
         return len(self._by_id)

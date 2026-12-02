@@ -93,7 +93,7 @@ class WeightedScheduler:
         if weight is not None:
             return self.base_interval * self.illiquid_mult / max(1, int(weight))
         # legacy fallback: threshold-derived weighting (no tier table wired)
-        if artifact.category == "liquid":
+        if artifact.effective_category() == "liquid":
             return self.base_interval
         if artifact.profit_threshold_pct:
             weight_f = artifact.profit_threshold_pct / 30.0
