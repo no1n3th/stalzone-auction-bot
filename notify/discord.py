@@ -19,6 +19,7 @@ from models.events import EventType, NotificationEvent
 from models.lot import Lot
 from notify.base import BaseNotifier
 from notify.proxy_pool import ProxyRotator
+from utils.format import format_pct, format_price
 
 log = structlog.get_logger(__name__)
 
@@ -154,59 +155,134 @@ class DiscordNotifier(BaseNotifier):
         market_min: float | None,
         title: str | None = None,
         icon_url: str | None = None,
+        base_avg_price: float | None = None,
     ) -> dict[str, Any]:
+        """Build a clean Russian Discord embed card for a profitable lot.
+
+        ``avg_price`` is the average sale price of *this exact* upgrade tier;
+        ``base_avg_price`` is the +0 (stock) average used only to show the
+        markup of a upgraded lot ("Наценка к стоку (+0)") instead of a bogus
+        negative "profit from average".
+        """
         fee = self.settings.fee
         quality = max(0, min(lot.quality, 5))
         style = RARITY_STYLE[quality]
+        rarity = QUALITY_NAMES.get(quality, str(quality))
+        upgrade_label = f"+{lot.upgrade}"
+        clean_name = item_name or lot.item_id
+        item_label = f"{clean_name} {upgrade_label}"
+
         profit_next = (
             round(next_price * (1 - fee) - lot.price, 2) if next_price is not None else None
         )
-        profit_avg_pct = (
-            round((avg_price * (1 - fee) - lot.price) / lot.price * 100.0, 1)
-            if avg_price is not None and lot.price > 0
+        profit_next_pct = (
+            round(profit_next / lot.price * 100.0, 1)
+            if profit_next is not None and lot.price > 0
             else None
         )
-        upgrade_suffix = f" +{lot.upgrade}" if lot.upgrade else ""
+        has_own_avg = avg_price is not None and lot.upgrade == 0
+        profit_avg_pct: float | None = None
+        if has_own_avg and avg_price is not None and lot.price > 0:
+            profit_avg_pct = round((avg_price * (1 - fee) - lot.price) / lot.price * 100.0, 1)
+        markup_pct: float | None = None
+        if lot.upgrade > 0:
+            reference = base_avg_price if base_avg_price is not None else avg_price
+            if reference is not None and lot.price > 0:
+                markup_pct = round((lot.price / reference - 1.0) * 100.0, 1)
+
+        if lot.upgrade > 0:
+            if markup_pct is not None:
+                avg_field_name = "🏷️ Наценка к стоку (+0)"
+                avg_field_value = f"{format_pct(markup_pct)} к базе (+0)"
+            else:
+                avg_field_name = "🏷️ Наценка к стоку (+0)"
+                avg_field_value = f"Н/Д (нет продаж +{lot.upgrade})"
+        else:
+            avg_field_name = f"Профит от средней (-{self.settings.fee_pct:g}%)"
+            avg_field_value = format_pct(profit_avg_pct)
+
         payload = {
-            "title": title or f"{item_name}{upgrade_suffix}",
-            "quality": QUALITY_NAMES.get(quality, str(quality)),
-            "buyout_price": round(lot.price, 2),
-            "next_price": round(next_price, 2) if next_price is not None else None,
-            "profit_next": profit_next,
-            "market_min": round(market_min, 2) if market_min is not None else None,
-            "avg_price": round(avg_price, 2) if avg_price is not None else None,
-            "profit_avg_pct": profit_avg_pct,
-            "fee_pct": self.settings.fee_pct,
+            "title": title or f"Выгодный лот: {item_label}",
+            "color": style["color"],
             "icon_url": icon_url or "",
+            "item_label": item_label,
+            "rarity": rarity,
+            "upgrade": upgrade_label,
+            "buyout_price": format_price(lot.price),
+            "next_price": format_price(next_price) if next_price is not None else "Нет конкурентов",
+            "profit_next": (
+                f"{format_price(profit_next)} ({format_pct(profit_next_pct)})"
+                if profit_next is not None
+                else "Нет конкурентов"
+            ),
+            "market_min": format_price(market_min) if market_min is not None else "—",
+            "avg_price": (
+                format_price(avg_price)
+                if avg_price is not None
+                else f"Н/Д (нет продаж {upgrade_label})"
+            ),
+            "avg_field_name": avg_field_name,
+            "avg_field_value": avg_field_value,
+            "fee_pct": self.settings.fee_pct,
             "timestamp": datetime.now(UTC).isoformat(),
         }
         raw = self.template.render(**payload)
         embed: dict[str, Any] = json.loads(raw)
+        if icon_url:
+            embed["thumbnail"] = {"url": icon_url}
         embed.setdefault("color", style["color"])
         return embed
 
     def render_event(self, event: NotificationEvent, item_name: str = "") -> dict[str, Any]:
         """BaseNotifier hook: Discord renders events as rich embeds."""
-        return self.build_event_embed(event, item_name=item_name)
+        icon_url = event.fields.get("icon_url") if isinstance(event.fields, dict) else None
+        return self.build_event_embed(
+            event, item_name=item_name, icon_url=str(icon_url) if icon_url else None
+        )
 
-    def build_event_embed(self, event: NotificationEvent, item_name: str = "") -> dict[str, Any]:
+    def build_event_embed(
+        self,
+        event: NotificationEvent,
+        item_name: str = "",
+        icon_url: str | None = None,
+    ) -> dict[str, Any]:
         style = EVENT_STYLE.get(event.event_type, {"emoji": "🔔", "color": 0x7289DA})
-        fields = [
-            {"name": str(k), "value": str(v), "inline": True}
-            for k, v in event.fields.items()
-            if k not in {"items"}
-        ]
+        fields = [_discord_field(str(k), v) for k, v in event.fields.items() if k != "items"]
         if "items" in event.fields:
             fields.append(
-                {"name": "Предметы", "value": ", ".join(map(str, event.fields["items"]))[:1024]}
+                {
+                    "name": "📦 Предметы",
+                    "value": ", ".join(map(str, event.fields["items"]))[:1024],
+                }
             )
-        return {
+        embed: dict[str, Any] = {
             "title": f"{style['emoji']} {event.title}",
             "description": item_name or event.item_id,
             "color": style["color"],
             "fields": fields,
             "timestamp": event.detected_at.isoformat(),
         }
+        if icon_url:
+            embed["thumbnail"] = {"url": icon_url}
+        return embed
+
+
+def _discord_field(name: str, value: Any) -> dict[str, Any]:
+    """One embed field with prices/percentages rendered in the clean format."""
+    lowered = name.lower()
+    text: Any
+    if "pct" in lowered or "процент" in lowered:
+        try:
+            text = format_pct(float(value))
+        except (TypeError, ValueError):
+            text = str(value)
+    elif any(
+        key in lowered for key in ("price", "avg", "min", "buyout", "выкуп", "цена")
+    ) and isinstance(value, (int, float)):
+        text = format_price(value)
+    else:
+        text = str(value)
+    return {"name": name, "value": text[:1024], "inline": True}
 
     # ---------- queue / sending ----------
     async def enqueue(
