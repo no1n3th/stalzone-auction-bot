@@ -32,7 +32,7 @@ import structlog
 
 from config.settings import Settings
 from utils.circuit_breaker import CircuitBreaker
-from utils.notify_card import ARTEFACT_ICON_PREFIX
+from utils.notify_card import ARTEFACT_ICON_DIR, ARTEFACT_ICON_PREFIX
 from utils.notify_card import icon_url_for as _notify_icon_url_for
 from utils.rate_limiter import TokenBucket
 
@@ -209,16 +209,17 @@ class StalcraftClient:
         return list(data or [])
 
     # ---------- items db (EXBO-Studio/stalzone-database) ----------
-    #: artefact icons live under ru/icons/artefact/<sub_category>/<id>.png
-    #: (folder is singular "artefact"; exactly 5 sub-categories).
-    ARTEFACT_ICON_PREFIX = "ru/icons/artefact/"
+    #: artefact icons live under global/icons/artefact/<sub_category>/<id>.png
+    #: (verified live tree: icons are NOT language-scoped — a "ru/icons/..."
+    #: path 404s; folder is singular "artefact"; exactly 5 sub-categories).
+    ARTEFACT_ICON_PREFIX = ARTEFACT_ICON_DIR + "/"
     ARTEFACT_SUBCATEGORIES = ("biochemical", "electrophysical", "gravity", "other_arts", "thermal")
 
     @classmethod
     def build_artefact_icon_map(cls, entries: list[dict[str, Any]]) -> dict[str, str]:
-        """Map ``item_id -> "ru/icons/artefact/<sub_category>/<item_id>.png"``.
+        """Map ``item_id -> "global/icons/artefact/<sub_category>/<item_id>.png"``.
 
-        Scans every blob path of the GitHub tree inside ``ru/icons/artefact/``
+        Scans every blob path of the GitHub tree inside ``global/icons/artefact/``
         (all five sub-category folders) and keeps the full relative icon path
         per item id so cards get a valid raw.githubusercontent URL instead of
         the previously guessed (and 404-ing) ``artefacts`` plural path.
@@ -259,13 +260,14 @@ class StalcraftClient:
 
         Artefacts always resolve to the precise tree location
         ``artefact/<sub_category>`` (singular folder, five sub-categories),
-        so items_db stores ``ru/icons/artefact/{sub}/{id}.png`` verbatim;
+        so items_db stores ``global/icons/artefact/{sub}/{id}.png`` verbatim;
         other categories keep their own ``ru/items`` layout path.
         """
         artefact_path = artefact_icons.get(item_id)
         if artefact_path:
+            # exact tree location: "<prefix><sub>/<id>.png" -> "<prefix><sub>"
             rel = artefact_path[len(cls.ARTEFACT_ICON_PREFIX):]
-            return f"{ARTEFACT_ICON_PREFIX}/{rel.split('/')[0]}"
+            return cls.ARTEFACT_ICON_PREFIX + rel.split("/")[0]
         cat = (category_path or "").strip("/")
         if cat == ARTEFACT_ICON_PREFIX or cat.startswith(f"{ARTEFACT_ICON_PREFIX}/"):
             # items live under ru/items/artefact/... but icons need the real
@@ -284,7 +286,7 @@ class StalcraftClient:
         Used on cold start so thousands of item files arrive with a single
         HTTP request instead of one raw.githubusercontent call per file.
         ``artefact_icons`` (from the GitHub tree) maps ids to their exact
-        ``ru/icons/artefact/<sub>/<id>.png`` path — it is applied here too so
+        ``global/icons/artefact/<sub>/<id>.png`` path — it is applied here too so
         even cold-started items never receive a guessed ``amulet`` icon URL.
         Returns the number of items added/updated.
         """
@@ -426,7 +428,7 @@ class StalcraftClient:
 
         prev_ids = set(cached_db)
         # Full artefact icon paths from the tree: item_id ->
-        # "ru/icons/artefact/<sub_category>/<item_id>.png" (5 sub-categories).
+        # "global/icons/artefact/<sub_category>/<item_id>.png" (5 sub-categories).
         artefact_icons = self.build_artefact_icon_map(entries)
         new_sha: dict[str, str] = {}
         downloads: list[tuple[str, str, str]] = []  # (item_id, category_path, url)
@@ -473,7 +475,7 @@ class StalcraftClient:
             )
 
         dest.parent.mkdir(parents=True, exist_ok=True)
-        # Persist the exact artefact icon path (ru/icons/artefact/<sub>/<id>.png)
+        # Persist the exact artefact icon path (global/icons/artefact/<sub>/<id>.png)
         # in items_db so Discord thumbnails / Telegram photos never 404.
         for item_id, icon_path in artefact_icons.items():
             entry = cached_db.get(item_id)
@@ -545,10 +547,10 @@ def load_items_db_full(path: Path) -> dict[str, dict[str, Any]]:
 
 
 def icon_url_for(item_id: str, category_path: str = "") -> str:
-    """Icon URL for an item: ``ru/icons/<category>/<subcat>/<id>.png`` (case-sensitive).
+    """Icon URL: ``global/icons/<category>/<subcat>/<id>.png`` (case-sensitive id).
 
     No default ``amulet`` folder — artefact icons live under
-    ``ru/icons/artefact/{sub_category}/{item_id}.png`` and the exact path is
+    ``global/icons/artefact/{sub_category}/{item_id}.png`` and the exact path is
     taken from the synced GitHub tree (see ``utils.notify_card.icon_url_for``).
     """
     return _notify_icon_url_for(item_id, category_path)
