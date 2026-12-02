@@ -33,6 +33,46 @@ def format_period_days(days: int | float | None) -> str:
     return f"{n} дн."
 
 
+def _artifact_names_fallback() -> dict[str, str]:
+    """``item_id -> RU name`` from ``config/artifacts.yaml`` (cached).
+
+    Reuses the notifier loader so season events resolve names even when the
+    items DB has not been hydrated yet (first seconds after startup).
+    """
+    from notify.discord import _fallback_artifact_names
+
+    return _fallback_artifact_names()
+
+
+def resolve_season_item_names(
+    ids: list[object], item_names: dict[str, str] | None = None
+) -> list[str]:
+    """Season artifact ids -> Russian names via items DB + artifacts config.
+
+    Falls back to ``config/artifacts.yaml`` for every id missing from the
+    live ``item_names`` map, so raw codes like ``rn1z`` never reach the card.
+    """
+    live = item_names or {}
+    fallback = _artifact_names_fallback()
+    out: list[str] = []
+    for raw in ids:
+        text = str(raw or "")
+        if not text:
+            continue
+        out.append(str(live.get(text) or fallback.get(text) or text))
+    return out
+
+
+def _live_item_names() -> dict[str, str]:
+    """Best-effort live items-DB name map (empty before startup hydration)."""
+    try:  # local import: keep analytics decoupled from the app container
+        from main import app
+
+        return dict(getattr(app.state.container, "item_names", {}) or {})
+    except Exception:
+        return {}
+
+
 class SeasonStateStore(Protocol):
     async def get(self, key: str) -> str | None: ...
 
@@ -154,10 +194,17 @@ class SeasonEngine:
     async def check_transitions(
         self, store: SeasonStateStore, day: date | None = None
     ) -> list[NotificationEvent]:
-        """Season prewarn/start/end notifications, once per occurrence."""
+        """Season prewarn/start/end notifications, once per occurrence.
+
+        ``items`` are resolved to Russian names right here (live items DB map
+        plus the offline ``config/artifacts.yaml`` fallback), so even a
+        ``SEASON_START`` fired before hydration never leaks raw ids like
+        ``rn1z, wgwz`` into the channel cards.
+        """
         day = day or datetime.now(UTC).date()
         events: list[NotificationEvent] = []
         year_tag = day.strftime("%Y")
+        live_names = _live_item_names()
 
         for season in self.registry.upcoming(day, self.prewarn_days):
             key = f"season:prewarn:{season.name}:{year_tag}"
@@ -171,7 +218,9 @@ class SeasonEngine:
                         fields={
                             "season": season_name_ru(season.name),
                             "starts": season.start,
-                            "items": list(season.item_ids),
+                            "items": resolve_season_item_names(
+                                list(season.item_ids), live_names
+                            ),
                             "prewarn_days": self.prewarn_days,
                         },
                     )
@@ -187,9 +236,11 @@ class SeasonEngine:
                     # Clean, human-readable card: title "Сезонный сдвиг рынка:
                     # {Сезон}" + exactly 3 useful RU fields.  The internal
                     # ``fast_adapt_weight`` coefficient is NOT exposed any more
-                    # (it only cluttered live notifications), and item ids are
-                    # rendered as-is here — the notifiers resolve them to the
-                    # Russian names from the items DB ("rn1z" -> "Опал").
+                    # (it only cluttered live notifications). Item ids are
+                    # resolved to Russian names right here via the live items
+                    # DB plus the offline config/artifacts.yaml fallback, so
+                    # even a SEASON_START fired before hydration never leaks
+                    # raw codes like "rn1z, wgwz" into the cards.
                     events.append(
                         NotificationEvent(
                             event_type=EventType.SEASON_START,
@@ -200,7 +251,9 @@ class SeasonEngine:
                                 "period_days": format_period_days(
                                     self.seasonal_window_days
                                 ),
-                                "items": list(season.item_ids),
+                                "items": resolve_season_item_names(
+                                    list(season.item_ids), live_names
+                                ),
                             },
                         )
                     )
@@ -215,7 +268,9 @@ class SeasonEngine:
                             title=f"Сезон завершён: {season_name_ru(season.name)}",
                             fields={
                                 "season": season_name_ru(season.name),
-                                "items": list(season.item_ids),
+                                "items": resolve_season_item_names(
+                                    list(season.item_ids), live_names
+                                ),
                                 "note": "стандартные правила восстановлены",
                             },
                         )

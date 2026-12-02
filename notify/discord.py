@@ -380,12 +380,53 @@ class DiscordNotifier(BaseNotifier):
 _HIDDEN_EVENT_FIELDS = frozenset({"card", "icon_url", "chart_attached"})
 
 
+def _fallback_artifact_names() -> dict[str, str]:
+    """``item_id -> RU name`` straight from ``config/artifacts.yaml``.
+
+    Cached forever (the tracked set is static): live bug — ``SEASON_START``
+    fired before the items DB finished loading, so the season card leaked raw
+    ids (``rn1z, wgwz, ...``). This fallback guarantees Russian names from the
+    very first millisecond of the run.
+    """
+    global _FALLBACK_ARTIFACT_NAMES
+    if _FALLBACK_ARTIFACT_NAMES is not None:
+        return _FALLBACK_ARTIFACT_NAMES
+    names: dict[str, str] = {}
+    try:
+        import yaml
+
+        path = Path(__file__).resolve().parent.parent / "config" / "artifacts.yaml"
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        for art in data.get("artifacts") or []:
+            if isinstance(art, dict) and art.get("item_id") and art.get("name"):
+                names[str(art["item_id"])] = str(art["name"])
+    except Exception as exc:  # pragma: no cover - config missing / broken yaml
+        log.debug("artifact_names_fallback_unavailable", error=str(exc))
+    _FALLBACK_ARTIFACT_NAMES = names
+    return names
+
+
+#: populated lazily by :func:`_fallback_artifact_names`
+_FALLBACK_ARTIFACT_NAMES: dict[str, str] | None = None
+
+
 def resolve_item_name(item_id: Any, item_names: dict[str, str] | None) -> str:
-    """``rn1z`` -> ``Опал`` when the items DB is loaded; raw id otherwise."""
+    """``rn1z`` -> ``Опал`` via the items DB, then ``config/artifacts.yaml``.
+
+    Resolution order: caller-supplied ``item_names`` (live items DB), the
+    cached artifacts-config fallback (always available offline) and only then
+    the raw id itself — season cards must never leak machine codes.
+    """
     text = str(item_id or "")
     if not text:
         return ""
-    return (item_names or {}).get(text, text)
+    name = (item_names or {}).get(text)
+    if name:
+        return str(name)
+    name = _fallback_artifact_names().get(text)
+    if name:
+        return str(name)
+    return text
 
 
 def resolve_item_names(ids: list[Any], item_names: dict[str, str] | None) -> str:

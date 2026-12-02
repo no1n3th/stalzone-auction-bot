@@ -272,15 +272,16 @@ def render_price_chart(
                     label="Мин. цена продажи",
                 )
 
-            # Volume bar width: median gap between points x0.6, hard-capped so
-            # a handful of clustered points never turns into one giant grey
-            # rectangle spanning the whole plot (live bug: single-day dumps).
+            # Volume bar width: median gap between points x0.45, floored at one
+            # minute and hard-capped so a handful of clustered points never
+            # turns into one giant grey rectangle spanning the whole plot
+            # (live bug: single-day dumps rendered one screen-wide bar).
             if len(xs) > 1:
                 gaps = sorted(b - a for a, b in zip(xs, xs[1:], strict=False) if b > a)
                 step = gaps[len(gaps) // 2] if gaps else (xs[-1] - xs[0]) or 1.0
             else:
                 step = 1.0
-            width = min(max(step * 0.6, 1.0 / 1440.0), MAX_BAR_WIDTH_DAYS)
+            width = min(max(step * 0.45, 1.0 / 1440.0), MAX_BAR_WIDTH_DAYS)
             ax2 = ax.twinx()
             ax2.bar(
                 xs,
@@ -352,22 +353,37 @@ def render_price_chart(
         ax.yaxis.set_major_formatter(
             mticker.FuncFormatter(lambda v, _pos: f"{round(v):,}".replace(",", " "))
         )
+        # Y axis must NEVER start at zero (live bug: prices around 30M were
+        # flattened against a 0 baseline). Scale it to the real data range
+        # with ~10 % padding so price wiggles stay visible.
+        all_vals = [p[1] for p in pts]
+        if current_price is not None:
+            all_vals.append(float(current_price))
+        if all_vals:
+            lo, hi = min(all_vals), max(all_vals)
+            pad = max((hi - lo) * Y_AXIS_PAD_RATIO, max(hi * 0.03, 1.0))
+            ax.set_ylim(max(0.0, lo - pad), hi + pad)
         if ax2 is not None:
             ax.xaxis_date()
-            # Day-fraction span: < 24 h -> "%H:%M", otherwise unique "%d.%m".
+            # Day-fraction span: < 48 h -> "%H:%M", otherwise unique "%d.%m".
             # A custom locator/formatter pair guarantees no duplicated tick
             # labels (live bug: "01.12 01.12 02.12 02.12 02.12").
             data_span = (xs[-1] - xs[0]) if len(xs) > 1 else 0.0
-            fmt = "%H:%M" if 0 < data_span < 1.0 else "%d.%m"
+            fmt = "%H:%M" if 0 < data_span < 2.0 else "%d.%m"
             ticks = _unique_tick_positions(xs, fmt)
             ax.xaxis.set_major_locator(mticker.FixedLocator(ticks))
             ax.xaxis.set_major_formatter(_UniqueDateFormatter(fmt))
             ax.xaxis.set_minor_locator(mticker.NullLocator())
+            # Explicit xlim with ~8 % edge padding keeps markers/badges from
+            # being clipped while guaranteeing first/last X labels render.
+            if len(xs) > 1:
+                margin = (xs[-1] - xs[0]) * 0.08
+                ax.set_xlim(xs[0] - margin, xs[-1] + margin)
+            else:
+                ax.set_xlim(xs[0] - 0.5, xs[0] + 0.5)
         ax.tick_params(labelsize=7)
         ax.grid(True, which="major", linestyle="--", linewidth=0.5, color=GRID_COLOR, alpha=0.9)
         ax.set_axisbelow(True)
-        if pts or current_price is not None:
-            ax.margins(x=0.1, y=0.15)
         _apply_dark_theme(fig, ax, ax2)
         handles, labels = ax.get_legend_handles_labels()
         if ax2 is not None:

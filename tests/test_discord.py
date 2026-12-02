@@ -99,31 +99,33 @@ class TestEmbeds:
         lot = Lot(item_id="y5vw", price=100.0, quality=2, upgrade=15)
         embed = notifier.build_embed(lot, "X", None, None, None, db_records_count=7)
         fields = {f["name"]: f["value"] for f in embed["fields"]}
-        assert fields["Средняя цена (БД)"] == "Н/Д"
-        # заточенный лот без какой-либо статистики — понятный текст, не "+0"
-        assert fields["Профит от средней (-5%)"] == "Н/Д (цена к стоку +0)"
+        # заточка без своей статистики: вместо чужой цены стока +0 — явный маркер
+        assert fields["Средняя цена (БД)"] == "Н/Д (нет продаж)"
+        assert fields["Профит от средней (-5%)"] == "Н/Д"
         assert fields["Следующий лот"] == "Нет конкурентов"
         assert fields["Профит со следующего (-5%)"] == "—"
         assert notifier.build_embed(lot, "X", None, None)["title"] == "Выгодный лот обнаружен"
 
     def test_upgraded_lot_inherited_stock_avg(self):
-        """Заточка +1..+14 без своей истории: средняя взята от стока (+0) —
-        в поле «Профит от средней» должен быть понятный текст, а не обрезанное
-        или вводящее в заблуждение значение (например \"+0\")."""
+        """Заточка +1..+14 без своей истории: средняя стока (+0) НИКОГДА не
+        подставляется в карточку как собственная — только «Н/Д (нет продаж)» и
+        «Н/Д» (живой баг: misleading \"Н/Д (цена к стоку +0)\")."""
         notifier = DiscordNotifier(make_settings(), session=SimpleNamespace())
         lot = Lot(item_id="y5vw", price=950.0, quality=2, upgrade=5)
         embed = notifier.build_embed(lot, "X", avg_price=1000.0, next_price=None)
         fields = {f["name"]: f["value"] for f in embed["fields"]}
-        # без базы +0 — явный маркер Н/Д (никогда "+-0"/обрезанное "+0")
-        assert fields["Профит от средней (-5%)"] == "Н/Д (цена к стоку +0)"
+        # унаследованная средняя стока не показывается как своя
+        assert fields["Средняя цена (БД)"] == "Н/Д (нет продаж)"
+        assert fields["Профит от средней (-5%)"] == "Н/Д"
         assert "+-" not in fields["Профит от средней (-5%)"]
-        # с известной базой +0 — понятная наценка к базе
+        assert "стоку" not in fields["Профит от средней (-5%)"]
+        # с известной базой +0 — всё равно Н/Д (чужая цена не своя статистика)
         embed2 = notifier.build_embed(
             lot, "X", avg_price=1000.0, next_price=None, base_avg_price=900.0
         )
         fields2 = {f["name"]: f["value"] for f in embed2["fields"]}
-        assert fields2["Профит от средней (-5%)"].startswith("Нет своей статистики")
-        assert "(цена к базе +0" in fields2["Профит от средней (-5%)"]
+        assert fields2["Профит от средней (-5%)"] == "Н/Д"
+        assert "Нет своей статистики" not in fields2["Профит от средней (-5%)"]
 
     def test_signed_helpers_no_plus_minus(self):
         from utils.notify_card import signed_money, signed_pct
