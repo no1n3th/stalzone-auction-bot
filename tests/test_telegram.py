@@ -62,10 +62,44 @@ class TestHtmlRendering:
             fields={"price": "100<b>"},
         )
         html = notifier.render_event(event, item_name="Amulet <Kun>")
-        assert "<b>" in html  # own markup present
-        assert "&lt;b&gt;Dump&lt;/b&gt;" in html  # user text escaped
-        assert "script" in html and "<script>" not in html
+        assert "<b>&lt;b&gt;Dump&lt;/b&gt;" in html  # own markup + escaped user text
+        assert "&amp; alert" in html
+        assert "&lt;script&gt;" in html and "<script>" not in html
         assert "Amulet &lt;Kun&gt;" in html
+        assert "price: <code>100&lt;b&gt;</code>" in html
+
+    def test_render_lot_card_compact(self) -> None:
+        """Lot events carry the canonical card payload — rendered without emoji walls."""
+        import json as _json
+
+        s = make_settings()
+        notifier = TelegramNotifier(s, bot=None)
+        card = {
+            "card": True,
+            "title": "Выгодный лот обнаружен",
+            "icon_url": "https://raw.githubusercontent.com/EXBO-Studio/stalcraft-database/main/ru/icons/amulet/y5vw.png",
+            "fields": [
+                {"name": "Предмет", "value": "`Скорлупа (+0)`", "inline": False},
+                {"name": "Цена выкупа", "value": "**700 руб.**", "inline": False},
+            ],
+            "footer": "Мониторинг аукциона • База: 42 шт. • 2.12.2026 15:30",
+        }
+        event = NotificationEvent(
+            event_type=EventType.LOT,
+            item_id="y5vw",
+            title="Выгодный лот обнаружен",
+            fields={"card": card},
+        )
+        renderable = notifier.render_event(event)
+        payload = _json.loads(renderable)
+        assert payload["card"] is True
+        assert payload["icon_url"].endswith("amulet/y5vw.png")
+        html = render_event_html(renderable)
+        assert html.startswith("<b>Выгодный лот обнаружен</b>")
+        assert "Предмет: Скорлупа (+0)" in html  # markdown stripped, no emoji
+        assert "Цена выкупа: 700 руб." in html
+        assert "Мониторинг аукциона • База: 42 шт." in html
+        assert "💰" not in html and "✨" not in html
 
     def test_render_payload_dict(self) -> None:
         payload = {"title": "T<i>", "description": "d & e", "fields": [{"name": "n", "value": "v"}]}
@@ -81,7 +115,12 @@ class TestHtmlRendering:
 class TestSending:
     async def test_send_message_to_all_negative_and_positive_chats(self) -> None:
         s = make_settings()
-        bot = RecordingBot()
+
+        class TextOnlyBot(RecordingBot):
+            async def send_photo(self, chat_id: int, photo: Any = None, caption: str = "", **kw: Any) -> None:
+                raise RuntimeError("photo upload failed")
+
+        bot = TextOnlyBot()
         notifier = TelegramNotifier(s, bot=bot)
         await notifier.enqueue("k1", {"title": "Hello"}, datetime.now(UTC))
         stop = asyncio.Event()
@@ -94,6 +133,58 @@ class TestSending:
         await asyncio.wait_for(task, timeout=5)
         chats = {chat for chat, _ in bot.messages}
         assert chats == {-1001234567890, 42}  # negative group ids supported
+
+    async def test_icon_url_sends_photo_when_no_chart(self) -> None:
+        """Without a chart the item icon (EXBO URL) goes as the photo."""
+        s = make_settings()
+        bot = RecordingBot()
+        notifier = TelegramNotifier(s, bot=bot)
+        card = {
+            "card": True,
+            "title": "Выгодный лот обнаружен",
+            "icon_url": "https://raw.githubusercontent.com/EXBO-Studio/stalcraft-database/main/ru/icons/amulet/y5vw.png",
+            "fields": [{"name": "Предмет", "value": "`Скорлупа (+0)`"}],
+            "footer": "Мониторинг аукциона • База: 5 шт. • 2.12.2026 15:30",
+        }
+        await notifier.enqueue("ki", card, datetime.now(UTC), chart_png=None)
+        stop = asyncio.Event()
+        task = asyncio.create_task(notifier.run_sender(stop))
+        for _ in range(50):
+            if bot.photos:
+                break
+            await asyncio.sleep(0.05)
+        stop.set()
+        await asyncio.wait_for(task, timeout=5)
+        assert bot.photos
+        chats = {chat for chat, _, _ in bot.photos}
+        assert chats == {-1001234567890, 42}
+        _, photo, caption = bot.photos[0]
+        assert photo == card["icon_url"]  # remote URL passed straight to TG
+        assert caption.startswith("<b>Выгодный лот обнаружен</b>")
+
+    async def test_icon_photo_failure_falls_back_to_message(self) -> None:
+        s = make_settings()
+
+        class BrokenPhotoBot(RecordingBot):
+            async def send_photo(self, chat_id: int, photo: Any = None, caption: str = "", **kw: Any) -> None:
+                raise RuntimeError("telegram cannot fetch url")
+
+        bot = BrokenPhotoBot()
+        notifier = TelegramNotifier(s, bot=bot)
+        card = {
+            "card": True,
+            "title": "Выгодный лот обнаружен",
+            "icon_url": "https://example.invalid/icon.png",
+            "fields": [],
+            "footer": "f",
+        }
+        await notifier.enqueue("kf", card, datetime.now(UTC), chart_png=None)
+        ok = await notifier._send_one(
+            {"key": "kf", "renderable": card, "detected_at": None, "chart_png": None}
+        )
+        assert ok is True  # graceful degradation, not a failure
+        assert len(bot.messages) == 2  # both chats got plain text instead
+        assert not bot.photos
 
     async def test_chart_png_uses_send_photo_with_caption(self) -> None:
         s = make_settings()

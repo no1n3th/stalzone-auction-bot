@@ -14,22 +14,26 @@ import aiohttp
 import structlog
 from jinja2 import Template
 
-from config.settings import QUALITY_NAMES, Settings
+from config.settings import Settings
 from models.events import EventType, NotificationEvent
 from models.lot import Lot
 from notify.base import BaseNotifier
 from notify.proxy_pool import ProxyRotator
 from utils.format import format_pct, format_price
+from utils.notify_card import (
+    LOT_CARD_TITLE,
+    RARITY_MAP,
+    build_lot_card_fields,
+    clamp_quality,
+    footer_text,
+)
 
 log = structlog.get_logger(__name__)
 
+#: Canonical rarity map (name + Discord int colour) — quality 0..5.
+#: ``2`` is Особый (blue), ``3`` is Редкий (purple-pink); see utils.notify_card.
 RARITY_STYLE: dict[int, dict[str, Any]] = {
-    0: {"name": "Обычная", "color": 0x9D9D9D},
-    1: {"name": "Необычная", "color": 0x1EFF00},
-    2: {"name": "Редкая", "color": 0x0070DD},
-    3: {"name": "Особая", "color": 0xA335EE},
-    4: {"name": "Исключительная", "color": 0xFF8000},
-    5: {"name": "Легендарная", "color": 0xE5CC80},
+    q: {"name": info["name"], "color": int(info["color"])} for q, info in RARITY_MAP.items()
 }
 
 EVENT_STYLE: dict[EventType, dict[str, Any]] = {
@@ -81,7 +85,7 @@ class DiscordNotifier(BaseNotifier):
             maxsize=settings.notify_queue_size
         )
         template_file = template_path or (
-            Path(__file__).resolve().parent.parent / "templates" / "discord_embed.json.j2"
+            Path(__file__).resolve().parent.parent / "templates" / "discord_lot.json.j2"
         )
         self.template = Template(template_file.read_text(encoding="utf-8"))
         self._sent = 0
@@ -152,85 +156,55 @@ class DiscordNotifier(BaseNotifier):
         item_name: str,
         avg_price: float | None,
         next_price: float | None,
-        market_min: float | None,
+        market_min: float | None = None,
         title: str | None = None,
         icon_url: str | None = None,
         base_avg_price: float | None = None,
+        db_records_count: int | None = None,
+        has_chart: bool = False,
+        detected_at: datetime | None = None,
     ) -> dict[str, Any]:
-        """Build a clean Russian Discord embed card for a profitable lot.
+        """Build the reference Russian Discord embed card for a profitable lot.
 
-        ``avg_price`` is the average sale price of *this exact* upgrade tier;
-        ``base_avg_price`` is the +0 (stock) average used only to show the
-        markup of a upgraded lot ("Наценка к стоку (+0)") instead of a bogus
-        negative "profit from average".
+        Layout (see ``templates/discord_lot.json.j2``): rarity-coloured strip,
+        EXBO item icon as thumbnail, fixed title ``Выгодный лот обнаружен``,
+        strictly ordered fields and a single-line footer with the DB record
+        count and date (no native Discord ``timestamp`` field). When a price
+        chart is attached it renders *inside* the card via
+        ``attachment://chart.png``.
+
+        ``avg_price`` is the average sale price of *this exact* tier; for
+        upgraded lots without own sale statistics the "Профит от средней"
+        field degrades to the stock markup marker ``+0``.
         """
-        fee = self.settings.fee
-        quality = max(0, min(lot.quality, 5))
+        quality = clamp_quality(lot.quality)
         style = RARITY_STYLE[quality]
-        rarity = QUALITY_NAMES.get(quality, str(quality))
-        upgrade_label = f"+{lot.upgrade}"
         clean_name = item_name or lot.item_id
-        item_label = f"{clean_name} {upgrade_label}"
-
-        profit_next = (
-            round(next_price * (1 - fee) - lot.price, 2) if next_price is not None else None
-        )
-        profit_next_pct = (
-            round(profit_next / lot.price * 100.0, 1)
-            if profit_next is not None and lot.price > 0
-            else None
-        )
+        # +15-tier averages are shared across all upgrades by the pricing
+        # cache; only an exact-tier / +0 average counts as "own" statistics.
         has_own_avg = avg_price is not None and lot.upgrade == 0
-        profit_avg_pct: float | None = None
-        if has_own_avg and avg_price is not None and lot.price > 0:
-            profit_avg_pct = round((avg_price * (1 - fee) - lot.price) / lot.price * 100.0, 1)
-        markup_pct: float | None = None
-        if lot.upgrade > 0:
-            reference = base_avg_price if base_avg_price is not None else avg_price
-            if reference is not None and lot.price > 0:
-                markup_pct = round((lot.price / reference - 1.0) * 100.0, 1)
-
-        if lot.upgrade > 0:
-            if markup_pct is not None:
-                avg_field_name = "🏷️ Наценка к стоку (+0)"
-                avg_field_value = f"{format_pct(markup_pct)} к базе (+0)"
-            else:
-                avg_field_name = "🏷️ Наценка к стоку (+0)"
-                avg_field_value = f"Н/Д (нет продаж +{lot.upgrade})"
-        else:
-            avg_field_name = f"Профит от средней (-{self.settings.fee_pct:g}%)"
-            avg_field_value = format_pct(profit_avg_pct)
-
+        fields = build_lot_card_fields(
+            item_name=clean_name,
+            upgrade=lot.upgrade,
+            quality=quality,
+            price=lot.price,
+            next_price=next_price,
+            avg_price=avg_price,
+            fee_pct=self.settings.fee_pct,
+            db_records_count=db_records_count,
+            has_own_avg=has_own_avg,
+        )
         payload = {
-            "title": title or f"Выгодный лот: {item_label}",
+            "title": title or LOT_CARD_TITLE,
             "color": style["color"],
             "icon_url": icon_url or "",
-            "item_label": item_label,
-            "rarity": rarity,
-            "upgrade": upgrade_label,
-            "buyout_price": format_price(lot.price),
-            "next_price": format_price(next_price) if next_price is not None else "Нет конкурентов",
-            "profit_next": (
-                f"{format_price(profit_next)} ({format_pct(profit_next_pct)})"
-                if profit_next is not None
-                else "Нет конкурентов"
-            ),
-            "market_min": format_price(market_min) if market_min is not None else "—",
-            "avg_price": (
-                format_price(avg_price)
-                if avg_price is not None
-                else f"Н/Д (нет продаж {upgrade_label})"
-            ),
-            "avg_field_name": avg_field_name,
-            "avg_field_value": avg_field_value,
-            "fee_pct": self.settings.fee_pct,
-            "timestamp": datetime.now(UTC).isoformat(),
+            "fields": fields,
+            "footer": footer_text(db_records_count, detected_at),
+            "chart_attached": bool(has_chart),
         }
         raw = self.template.render(**payload)
         embed: dict[str, Any] = json.loads(raw)
-        if icon_url:
-            embed["thumbnail"] = {"url": icon_url}
-        embed.setdefault("color", style["color"])
+        embed.pop("_rendered", None)
         return embed
 
     def render_event(self, event: NotificationEvent, item_name: str = "") -> dict[str, Any]:

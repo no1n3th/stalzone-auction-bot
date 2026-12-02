@@ -19,13 +19,15 @@ class ConfigurationError(RuntimeError):
     """Raised when the runtime configuration is unusable (fail fast at startup)."""
 
 
+#: Canonical rarity names (quality 0..5). ``utils.notify_card.RARITY_MAP`` is
+#: the single source of truth for names *and* colours; this mapping mirrors it.
 QUALITY_NAMES: dict[int, str] = {
-    0: "Обычная",
-    1: "Необычная",
-    2: "Редкая",
-    3: "Особая",
-    4: "Исключительная",
-    5: "Легендарная",
+    0: "Обычный",
+    1: "Необычный",
+    2: "Особый",
+    3: "Редкий",
+    4: "Исключительный",
+    5: "Легендарный",
 }
 
 BASE_DIR = Path(__file__).resolve().parent.parent

@@ -12,7 +12,7 @@ import structlog
 
 from analytics.analytics import AnalyticsEngine
 from analytics.seasonality import SeasonEngine
-from api.client import StalcraftClient, load_items_db_cache
+from api.client import StalcraftClient, load_items_db_cache, load_items_db_full
 from config.artifacts import ArtifactRegistry
 from config.seasons import SeasonRegistry
 from config.settings import Settings
@@ -53,6 +53,8 @@ class AppContainer:
         self.seasons_registry: SeasonRegistry | None = None
         self.rate_limiter: TokenBucket | None = None
         self.item_names: dict[str, str] = {}
+        #: item_id -> EXBO icon URL (resolved from the local items DB tree)
+        self.item_icons: dict[str, str] = {}
         self.telegram_bot: TelegramBot | None = None
         self.worker_tasks: list[asyncio.Task[None]] = []
 
@@ -71,6 +73,12 @@ class AppContainer:
             fast_adapt_weight=s.fast_adapt_weight,
         )
         self.item_names = load_items_db_cache(s.resolve_path(s.items_db_path))
+        # icons come from the full items db (name/category/icon_url per id)
+        self.item_icons = {
+            iid: str(meta.get("icon_url") or "")
+            for iid, meta in load_items_db_full(s.resolve_path(s.items_db_path)).items()
+            if meta.get("icon_url")
+        }
 
         timeout = aiohttp.ClientTimeout(total=s.api_timeout_sec)
         self.session = aiohttp.ClientSession(timeout=timeout)
@@ -123,6 +131,7 @@ class AppContainer:
             preseason_provider=preseason,
         )
         self.scanner.item_names = self.item_names
+        self.scanner.item_icons = self.item_icons
         self.scheduler = WeightedScheduler(
             self.artifacts,
             base_interval=s.liquid_interval_sec,

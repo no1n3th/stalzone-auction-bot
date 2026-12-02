@@ -1,0 +1,17 @@
+{
+  "title": {{ title | tojson }},
+  "color": {{ color | default(9807270) }},
+{% if icon_url %}
+  "thumbnail": {"url": {{ icon_url | tojson }}},
+{% endif %}
+  "fields": [
+{% for f in fields %}
+    {"name": {{ f.name | tojson }}, "value": {{ f.value | tojson }}, "inline": {{ f.inline | tojson }}}{% if not loop.last %},{% endif %}
+{% endfor %}
+  ],
+  "footer": {"text": {{ footer | tojson }}},
+{% if chart_attached %}
+  "image": {"url": "attachment://chart.png"},
+{% endif %}
+  "_rendered": true
+}

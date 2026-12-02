@@ -266,9 +266,18 @@ async def items_db_worker(container: Any, stop: asyncio.Event) -> None:
                 count, new_ids = result
             else:  # defensive: legacy int return
                 count, new_ids = int(result), []
-            from api.client import load_items_db_cache
+            from api.client import load_items_db_cache, load_items_db_full
 
             container.item_names = load_items_db_cache(path)
+            container.item_icons = {
+                iid: str(meta.get("icon_url") or "")
+                for iid, meta in load_items_db_full(path).items()
+                if meta.get("icon_url")
+            }
+            scanner = getattr(container, "scanner", None)
+            if scanner is not None:
+                scanner.item_names = container.item_names
+                scanner.item_icons = container.item_icons
             log.info("items_db_refreshed", count=count, new=len(new_ids))
             if new_ids and settings.auto_track_new_items:
                 _hot_register_new_items(container, new_ids)

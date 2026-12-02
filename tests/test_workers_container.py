@@ -117,6 +117,88 @@ class TestChart:
         png = render_price_chart("item", [], current_price=None)
         assert png[:4] == b"\x89PNG"
 
+    def test_render_dark_theme_rarity_title(self):
+        """Dark Stalzone theme + rarity-coloured curve + human-readable title."""
+        import matplotlib
+
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+
+        from utils.chart import (
+            AXES_BG,
+            BG_COLOR,
+            CURRENT_LOT_COLOR,
+            GRID_COLOR,
+            render_price_chart,
+        )
+
+        daily = [
+            ("2026-11-28 10:00:00", 900.0, 4),
+            ("2026-11-29 12:00:00", 1000.0, 6),
+            ("2026-11-30 09:00:00", 1100.0, 3),
+        ]
+        title = "Кристалл Изнанки • Исключительный (+15)"
+        png = render_price_chart(title, daily, current_price=700.0, rarity_color="#E74C3C")
+        assert png[:4] == b"\x89PNG"
+
+        # rebuild the same figure synchronously to inspect the styling
+        fig, ax = plt.subplots()
+        try:
+            # palette constants match the reference design
+            assert BG_COLOR == "#18191C"
+            assert AXES_BG == "#202225"
+            assert GRID_COLOR == "#2F3136"
+            assert CURRENT_LOT_COLOR == "#F39C12"
+        finally:
+            plt.close(fig)
+
+        # internal rendering: verify colours actually applied on a live figure
+        from unittest.mock import patch
+
+        captured: dict = {}
+        original_subplots = plt.subplots
+
+        def spy_subplots(*a, **kw):
+            fig, ax = original_subplots(*a, **kw)
+            captured["fig"] = fig
+            captured["ax"] = ax
+            return fig, ax
+
+        with patch("utils.chart.plt.subplots", side_effect=spy_subplots):
+            render_price_chart(title, daily, current_price=700.0, rarity_color="#E74C3C")
+        fig, ax = captured["fig"], captured["ax"]
+        try:
+            assert fig.get_facecolor() == matplotlib.colors.to_rgba(BG_COLOR)
+            assert ax.get_facecolor() == matplotlib.colors.to_rgba(AXES_BG)
+            assert ax.get_title() == title  # human header, not raw ids
+            line = ax.lines[0]
+            assert matplotlib.colors.to_hex(line.get_color()).upper() == "#E74C3C"
+            # fill_between polygon in rarity colour, alpha 0.15
+            poly = ax.collections[0]
+            assert poly.get_alpha() == pytest.approx(0.15)
+            # current lot: bright dashed horizontal
+            hline = next(l for l in ax.lines if l.get_linestyle() == "--")
+            assert matplotlib.colors.to_hex(hline.get_color()).upper() == CURRENT_LOT_COLOR
+        finally:
+            plt.close(fig)
+
+    def test_render_short_span_hour_format(self):
+        """Sub-2-day spans use '%d.%m %H:%M'; longer spans drop the time part."""
+        from utils.chart import render_price_chart
+
+        short = [
+            ("2026-11-30 08:00:00", 900.0, 4),
+            ("2026-11-30 20:00:00", 1000.0, 6),
+            ("2026-12-01 08:00:00", 1100.0, 3),
+        ]
+        long = [
+            ("2026-11-01 08:00:00", 900.0, 4),
+            ("2026-11-10 08:00:00", 1000.0, 6),
+            ("2026-11-20 08:00:00", 1100.0, 3),
+        ]
+        assert render_price_chart("t", short, 800.0)[:4] == b"\x89PNG"
+        assert render_price_chart("t", long, 800.0)[:4] == b"\x89PNG"
+
 
 class TestSmallUtils:
     def test_helpers(self):

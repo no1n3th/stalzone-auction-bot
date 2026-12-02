@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime
 from typing import Any
 
 import structlog
@@ -26,8 +27,20 @@ from notify.discord import DiscordNotifier
 from notify.feed import NotificationBus
 from scanner.filters import ScanContext, default_chain
 from utils.chart import render_price_chart
+from utils.notify_card import (
+    LOT_CARD_TITLE,
+    build_lot_card_fields,
+    footer_text,
+    icon_url_for,
+    normalize_icon_url,
+    rarity_hex,
+    rarity_name,
+)
 
 log = structlog.get_logger(__name__)
+
+#: minimum sale-history records in the DB to attach a price chart to a card
+CHART_MIN_DB_RECORDS = 30
 
 
 class AuctionScanner:
@@ -57,10 +70,24 @@ class AuctionScanner:
         self.market_lots: dict[str, list[Lot]] = {}  # shared with meta worker
         #: item_id -> display name from the items DB cache (optional)
         self.item_names: dict[str, str] = {}
+        #: item_id -> icon URL (EXBO stalcraft-database), wired by the container
+        self.item_icons: dict[str, str] = {}
 
     def item_display_name(self, item_id: str) -> str:
         """Human-readable item name from the synced items DB (falls back to id)."""
         return self.item_names.get(item_id, "")
+
+    def resolve_icon_url(self, item_id: str, category: str = "amulet") -> str:
+        """Always-resolvable EXBO icon URL for an item.
+
+        Prefers the icon path already present in the local items DB / synced
+        tree (``item_icons``); otherwise builds the canonical GitHub raw URL
+        ``.../stalcraft-database/main/ru/icons/<category>/<id>.png``.
+        """
+        stored = self.item_icons.get(item_id) or ""
+        if stored:
+            return normalize_icon_url(stored, item_id) or stored
+        return icon_url_for(item_id, category or "amulet")
 
     async def scan_item(self, item_id: str) -> None:
         art = self.registry.get(item_id)
@@ -171,18 +198,59 @@ class AuctionScanner:
 
         async with self.db.session() as session:
             await SentLotsRepository(session).mark_sent(lot.signature, lot.item_id, lot.price)
+            # sale-history rows for this exact (item, quality, upgrade) tier:
+            # shown in the card footer and gates the chart attachment (>30).
+            history = HistoryRepository(
+                session,
+                rows_per_item=self.settings.history_rows_per_item,
+                cheapest_only=self.settings.history_cheapest_only,
+            )
+            db_records_count = await history.sample_size(lot.item_id, lot.quality, lot.upgrade)
+
+        icon_url = self.resolve_icon_url(lot.item_id, getattr(ctx.artifact, "category", "amulet"))
+        has_chart = self.settings.chart_enabled and db_records_count > CHART_MIN_DB_RECORDS
+        item_name = ctx.artifact.name or self.item_display_name(lot.item_id) or lot.item_id
 
         event_type = EventType.MID_LOT if is_mid else EventType.LOT
+        # canonical card payload shared by every channel: Discord renders the
+        # same structure through build_embed(), Telegram receives it verbatim
+        # via event.fields["card"] (title + ordered fields + single footer).
+        has_own_avg = avg is not None and (not is_mid) and lot.upgrade == 0
+        card = {
+            "card": True,
+            "title": LOT_CARD_TITLE,
+            "color": rarity_hex(lot.quality),
+            "icon_url": icon_url,
+            "fields": build_lot_card_fields(
+                item_name=item_name,
+                upgrade=lot.upgrade,
+                quality=lot.quality,
+                price=lot.price,
+                next_price=next_price,
+                avg_price=avg,
+                fee_pct=self.settings.fee_pct,
+                db_records_count=db_records_count,
+                has_own_avg=has_own_avg,
+            ),
+            "footer": footer_text(db_records_count, datetime.now(UTC)),
+        }
         event = NotificationEvent(
             event_type=event_type,
             item_id=lot.item_id,
-            title=f"{ctx.artifact.name} +{lot.upgrade} по {lot.price:.0f}",
+            title=f"{'Промежуточная заточка' if is_mid else LOT_CARD_TITLE}",
             fields={
+                "card": card,
+                "icon_url": icon_url,
+                "item_name": item_name,
                 "quality": lot.quality,
                 "upgrade": lot.upgrade,
                 "price": lot.price,
                 "avg": avg,
                 "market_min": market_min,
+                "next_price": next_price,
+                "fee_pct": self.settings.fee_pct,
+                "db_records_count": db_records_count,
+                "has_chart": has_chart,
             },
             lot_signature=lot.signature,
         )
@@ -191,38 +259,52 @@ class AuctionScanner:
 
         if self.notifiers:
             chart_png: bytes | None = None
-            if self.settings.chart_enabled:
-                chart_png = await self._render_chart(lot)
+            if has_chart:
+                chart_png = await self._render_chart(lot, item_name=item_name)
             discord = next((n for n in self.notifiers if isinstance(n, DiscordNotifier)), None)
             if discord is not None:
                 embed = discord.build_embed(
                     lot,
-                    item_name=ctx.artifact.name,
+                    item_name=item_name,
                     avg_price=avg,
                     next_price=next_price,
                     market_min=market_min,
-                    title=f"{'Промежуточная заточка' if is_mid else 'Выгодный лот'}: "
-                    f"{ctx.artifact.name} +{lot.upgrade}",
+                    icon_url=icon_url,
+                    db_records_count=db_records_count,
+                    has_chart=chart_png is not None,
+                    detected_at=event.detected_at,
                 )
                 await discord.enqueue(lot.signature, embed, event.detected_at, chart_png)
             for notifier in self.notifiers:
                 if notifier is discord:
                     continue
-                renderable = notifier.render_event(event, item_name=ctx.artifact.name)
+                renderable = notifier.render_event(event, item_name=item_name)
                 await notifier.enqueue(lot.signature, renderable, event.detected_at, chart_png)
 
-    async def _render_chart(self, lot: Lot) -> bytes | None:
+    def chart_title(self, item_name: str, quality: int, upgrade: int) -> str:
+        """Human-readable chart title: ``Кристалл Изнанки • Исключительный (+15)``."""
+        name = item_name or "?"
+        return f"{name} • {rarity_name(quality)} (+{upgrade})"
+
+    async def _render_chart(self, lot: Lot, item_name: str = "") -> bytes | None:
         try:
             async with self.db.session() as session:
                 history = HistoryRepository(
                     session, rows_per_item=self.settings.history_rows_per_item
                 )
                 daily = await history.daily_avg(lot.item_id, lot.quality, lot.upgrade, days=30)
+            title = self.chart_title(
+                item_name or self.item_display_name(lot.item_id) or lot.item_id,
+                lot.quality,
+                lot.upgrade,
+            )
             return await asyncio.to_thread(
                 render_price_chart,
-                f"{lot.item_id} q{lot.quality} +{lot.upgrade}",
+                title,
                 daily,
                 lot.price,
+                None,
+                rarity_hex(lot.quality),
             )
         except Exception as exc:
             log.warning("chart_render_failed", error=str(exc))
