@@ -14,35 +14,35 @@ tiers:
   C: {weight: 2, profit_threshold_pct: 30.0, category: illiquid}
   D: {weight: 1, profit_threshold_pct: 50.0, category: illiquid}
 artifacts:
-  - {item_id: "9n7z", name: "Рубик", tier: "S", icon_category: "other_arts", min_quality: 1, upgrades: [0, 15], profit_threshold_pct: 5.0}
-  - {item_id: "4lml", name: "Змеиный глаз", tier: "S", icon_category: "other_arts", min_quality: 3, upgrades: [0, 15], profit_threshold_pct: 5.0}
-  - {item_id: "wg53", name: "Атом", tier: "S", icon_category: "other_arts", min_quality: 3, upgrades: [0, 15], profit_threshold_pct: 5.0}
-  - {item_id: "y5w3", name: "Призма", tier: "S", icon_category: "other_arts", min_quality: 3, upgrades: [0, 15], profit_threshold_pct: 5.0}
-  - {item_id: "kqgy", name: "Браслет", tier: "S", icon_category: "other_arts", min_quality: 3, upgrades: [0, 15], profit_threshold_pct: 5.0}
-  - {item_id: "y5k0", name: "Вихрь", tier: "S", icon_category: "other_arts", min_quality: 3, upgrades: [0, 15], profit_threshold_pct: 5.0}
-  - {item_id: "wglp", name: "Ветка калины", tier: "S", icon_category: "other_arts", min_quality: 3, upgrades: [0, 15], profit_threshold_pct: 5.0}
-  - {item_id: "rn1z", name: "Опал", tier: "S", icon_category: "other_arts", min_quality: 1, upgrades: [0, 15], profit_threshold_pct: 5.0}
-  - {item_id: "j3p6", name: "Смольник", tier: "S", icon_category: "other_arts", min_quality: 3, upgrades: [0, 15], profit_threshold_pct: 5.0}
-  - {item_id: "qodk", name: "Бубльгум", tier: "S", icon_category: "other_arts", min_quality: 1, upgrades: [0, 15], profit_threshold_pct: 5.0}
-  - {item_id: "jkq7", name: "Магма", tier: "S", icon_category: "other_arts", min_quality: 0, upgrades: [0, 15], profit_threshold_pct: 5.0}
-  - {item_id: "ljn2", name: "Морозец", tier: "S", icon_category: "other_arts", min_quality: 0, upgrades: [0, 15], profit_threshold_pct: 5.0}
-  - {item_id: "5rd1", name: "Стальной ежик", tier: "A", icon_category: "other_arts", min_quality: 3, upgrades: [0, 15], profit_threshold_pct: 10.0}
-  - {item_id: "ljpq", name: "Многогранник", tier: "A", icon_category: "other_arts", min_quality: 3, upgrades: [0, 15], profit_threshold_pct: 10.0}
-  - {item_id: "g34p", name: "Юла", tier: "A", icon_category: "other_arts", min_quality: 3, upgrades: [0, 15], profit_threshold_pct: 10.0}
-  - {item_id: "5rwq", name: "Осколок", tier: "A", icon_category: "other_arts", min_quality: 3, upgrades: [0, 15], profit_threshold_pct: 10.0}
-  - {item_id: "gyq5", name: "Спираль", tier: "A", icon_category: "other_arts", min_quality: 3, upgrades: [0, 15], profit_threshold_pct: 10.0}
-  - {item_id: "kqr0", name: "Гелий", tier: "A", icon_category: "other_arts", min_quality: 3, upgrades: [0, 15], profit_threshold_pct: 10.0}
-  - {item_id: "qo06", name: "Трансформатор", tier: "A", icon_category: "other_arts", min_quality: 2, upgrades: [0, 15], profit_threshold_pct: 10.0}
-  - {item_id: "y5jk", name: "Жильник", tier: "A", icon_category: "other_arts", min_quality: 4, upgrades: [0, 15], profit_threshold_pct: 10.0}
-  - {item_id: "qoq6", name: "Солнце", tier: "A", icon_category: "other_arts", min_quality: 2, upgrades: [0, 15], profit_threshold_pct: 10.0}
-  - {item_id: "wgwz", name: "Фаренгейт", tier: "A", icon_category: "other_arts", min_quality: 2, upgrades: [0, 15], profit_threshold_pct: 10.0}
-  - {item_id: "7z77", name: "Желе", tier: "A", icon_category: "other_arts", min_quality: 3, upgrades: [0, 15], profit_threshold_pct: 10.0}
-  - {item_id: "k3rv", name: "Чертов еж", tier: "A", icon_category: "other_arts", min_quality: 3, upgrades: [0, 15], profit_threshold_pct: 10.0}
-  - {item_id: "q10k", name: "Звено", tier: "A", icon_category: "other_arts", min_quality: 3, upgrades: [0, 15], profit_threshold_pct: 10.0}
-  - {item_id: "6goy", name: "Петля", tier: "A", icon_category: "other_arts", min_quality: 3, upgrades: [0, 15], profit_threshold_pct: 10.0}
-  - {item_id: "49zn", name: "Нервяк", tier: "A", icon_category: "other_arts", min_quality: 3, upgrades: [0, 15], profit_threshold_pct: 10.0}
-  - {item_id: "jky6", name: "Изюм", tier: "A", icon_category: "other_arts", min_quality: 1, upgrades: [0, 15], profit_threshold_pct: 10.0}
-  - {item_id: "w4jo", name: "Черная дыра", tier: "A", icon_category: "other_arts", min_quality: 3, upgrades: [0, 15], profit_threshold_pct: 10.0}
+  - {item_id: "9n7z", name: "Рубик", tier: "S", icon_category: "biochemical", min_quality: 1, upgrades: [0, 15], profit_threshold_pct: 5.0}
+  - {item_id: "4lml", name: "Змеиный глаз", tier: "S", icon_category: "biochemical", min_quality: 3, upgrades: [0, 15], profit_threshold_pct: 5.0}
+  - {item_id: "wg53", name: "Атом", tier: "S", icon_category: "electrophysical", min_quality: 3, upgrades: [0, 15], profit_threshold_pct: 5.0}
+  - {item_id: "y5w3", name: "Призма", tier: "S", icon_category: "electrophysical", min_quality: 3, upgrades: [0, 15], profit_threshold_pct: 5.0}
+  - {item_id: "kqgy", name: "Браслет", tier: "S", icon_category: "gravity", min_quality: 3, upgrades: [0, 15], profit_threshold_pct: 5.0}
+  - {item_id: "y5k0", name: "Вихрь", tier: "S", icon_category: "gravity", min_quality: 3, upgrades: [0, 15], profit_threshold_pct: 5.0}
+  - {item_id: "wglp", name: "Ветка калины", tier: "S", icon_category: "biochemical", min_quality: 3, upgrades: [0, 15], profit_threshold_pct: 5.0}
+  - {item_id: "rn1z", name: "Опал", tier: "S", icon_category: "thermal", min_quality: 1, upgrades: [0, 15], profit_threshold_pct: 5.0}
+  - {item_id: "j3p6", name: "Смольник", tier: "S", icon_category: "thermal", min_quality: 3, upgrades: [0, 15], profit_threshold_pct: 5.0}
+  - {item_id: "qodk", name: "Бубльгум", tier: "S", icon_category: "biochemical", min_quality: 1, upgrades: [0, 15], profit_threshold_pct: 5.0}
+  - {item_id: "jkq7", name: "Магма", tier: "S", icon_category: "thermal", min_quality: 0, upgrades: [0, 15], profit_threshold_pct: 5.0}
+  - {item_id: "ljn2", name: "Морозец", tier: "S", icon_category: "thermal", min_quality: 0, upgrades: [0, 15], profit_threshold_pct: 5.0}
+  - {item_id: "5rd1", name: "Стальной ежик", tier: "A", icon_category: "electrophysical", min_quality: 3, upgrades: [0, 15], profit_threshold_pct: 10.0}
+  - {item_id: "ljpq", name: "Многогранник", tier: "A", icon_category: "biochemical", min_quality: 3, upgrades: [0, 15], profit_threshold_pct: 10.0}
+  - {item_id: "g34p", name: "Юла", tier: "A", icon_category: "gravity", min_quality: 3, upgrades: [0, 15], profit_threshold_pct: 10.0}
+  - {item_id: "5rwq", name: "Осколок", tier: "A", icon_category: "electrophysical", min_quality: 3, upgrades: [0, 15], profit_threshold_pct: 10.0}
+  - {item_id: "gyq5", name: "Спираль", tier: "A", icon_category: "electrophysical", min_quality: 3, upgrades: [0, 15], profit_threshold_pct: 10.0}
+  - {item_id: "kqr0", name: "Гелий", tier: "A", icon_category: "electrophysical", min_quality: 3, upgrades: [0, 15], profit_threshold_pct: 10.0}
+  - {item_id: "qo06", name: "Трансформатор", tier: "A", icon_category: "electrophysical", min_quality: 2, upgrades: [0, 15], profit_threshold_pct: 10.0}
+  - {item_id: "y5jk", name: "Жильник", tier: "A", icon_category: "biochemical", min_quality: 4, upgrades: [0, 15], profit_threshold_pct: 10.0}
+  - {item_id: "qoq6", name: "Солнце", tier: "A", icon_category: "thermal", min_quality: 2, upgrades: [0, 15], profit_threshold_pct: 10.0}
+  - {item_id: "wgwz", name: "Фаренгейт", tier: "A", icon_category: "thermal", min_quality: 2, upgrades: [0, 15], profit_threshold_pct: 10.0}
+  - {item_id: "7z77", name: "Желе", tier: "A", icon_category: "biochemical", min_quality: 3, upgrades: [0, 15], profit_threshold_pct: 10.0}
+  - {item_id: "k3rv", name: "Чертов еж", tier: "A", icon_category: "biochemical", min_quality: 3, upgrades: [0, 15], profit_threshold_pct: 10.0}
+  - {item_id: "q10k", name: "Звено", tier: "A", icon_category: "electrophysical", min_quality: 3, upgrades: [0, 15], profit_threshold_pct: 10.0}
+  - {item_id: "6goy", name: "Петля", tier: "A", icon_category: "electrophysical", min_quality: 3, upgrades: [0, 15], profit_threshold_pct: 10.0}
+  - {item_id: "49zn", name: "Нервяк", tier: "A", icon_category: "biochemical", min_quality: 3, upgrades: [0, 15], profit_threshold_pct: 10.0}
+  - {item_id: "jky6", name: "Изюм", tier: "A", icon_category: "electrophysical", min_quality: 1, upgrades: [0, 15], profit_threshold_pct: 10.0}
+  - {item_id: "w4jo", name: "Черная дыра", tier: "A", icon_category: "gravity", min_quality: 3, upgrades: [0, 15], profit_threshold_pct: 10.0}
   - {item_id: "wgko", name: "Роза изнанки", tier: "A", icon_category: "other_arts", min_quality: 2, upgrades: [0, 15], profit_threshold_pct: 10.0}
   - {item_id: "gy06", name: "Ершик", tier: "A", icon_category: "other_arts", min_quality: 0, upgrades: [0, 15], profit_threshold_pct: 10.0}
   - {item_id: "5r5g", name: "Ледяной ежик", tier: "A", icon_category: "other_arts", min_quality: 0, upgrades: [0, 15], profit_threshold_pct: 10.0}
@@ -64,7 +64,7 @@ artifacts:
   - {item_id: "y5yw", name: "Гантель", tier: "B", icon_category: "other_arts", min_quality: 2, upgrades: [0, 15], profit_threshold_pct: 18.0}
   - {item_id: "5rpq", name: "Янтарник", tier: "B", icon_category: "other_arts", min_quality: 3, upgrades: [0, 15], profit_threshold_pct: 18.0}
   - {item_id: "ljrj", name: "Радиатор", tier: "B", icon_category: "other_arts", min_quality: 3, upgrades: [0, 15], profit_threshold_pct: 18.0}
-  - {item_id: "4l7p", name: "Гребешок", tier: "B", icon_category: "other_arts", min_quality: 4, upgrades: [0, 15], profit_threshold_pct: 18.0}
+  - {item_id: "4l7p", name: "Гребешок", tier: "B", icon_category: "thermal", min_quality: 4, upgrades: [0, 15], profit_threshold_pct: 18.0}
   - {item_id: "jkml", name: "Глаз бури", tier: "B", icon_category: "other_arts", min_quality: 3, upgrades: [0, 15], profit_threshold_pct: 18.0}
   - {item_id: "j306", name: "Всполох", tier: "B", icon_category: "other_arts", min_quality: 2, upgrades: [0, 15], profit_threshold_pct: 18.0}
   - {item_id: "rnkl", name: "Силки", tier: "B", icon_category: "other_arts", min_quality: 2, upgrades: [0, 15], profit_threshold_pct: 18.0}
@@ -94,7 +94,7 @@ artifacts:
   - {item_id: "zymn", name: "Смалец", tier: "C", icon_category: "other_arts", min_quality: 4, upgrades: [0, 15], profit_threshold_pct: 30.0}
   - {item_id: "1kw1", name: "Кристалл изнанки", tier: "C", icon_category: "other_arts", min_quality: 2, upgrades: [0, 15], profit_threshold_pct: 30.0}
   - {item_id: "zyo9", name: "Болотный гнилец", tier: "C", icon_category: "other_arts", min_quality: 4, upgrades: [0, 15], profit_threshold_pct: 30.0}
-  - {item_id: "y5vw", name: "Скорлупа", tier: "D", icon_category: "biochemical", min_quality: 4, upgrades: [0, 15], profit_threshold_pct: 50.0}
+  - {item_id: "y5vw", name: "Скорлупа", tier: "D", icon_category: "thermal", min_quality: 4, upgrades: [0, 15], profit_threshold_pct: 50.0}
   - {item_id: "gyjg", name: "Кислотный кристалл", tier: "D", icon_category: "other_arts", min_quality: 4, upgrades: [0, 15], profit_threshold_pct: 50.0}
   - {item_id: "5r04", name: "Флегма", tier: "D", icon_category: "other_arts", min_quality: 4, upgrades: [0, 15], profit_threshold_pct: 50.0}
   - {item_id: "9nml", name: "Репях", tier: "D", icon_category: "other_arts", min_quality: 4, upgrades: [0, 15], profit_threshold_pct: 50.0}
