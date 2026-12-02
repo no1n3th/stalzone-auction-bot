@@ -21,6 +21,40 @@ def _parse_dt(value: Any) -> datetime | None:
         return None
 
 
+def parse_ptn(value: Any) -> int | None:
+    """Strict EXBO ``additional.ptn`` (sharpening level) parser.
+
+    Stock items either omit ``ptn`` entirely (``None``) or carry exactly
+    ``0`` — both mean "no sharpening" and parse to ``0``.  A present value
+    must be an integer in ``0..15``; anything non-numeric or out of range
+    returns ``None`` as an INVALID marker.  Callers must then DROP the
+    record (never silently coerce it to +0): foreign garbage must not
+    pollute the stock sale history (live bug: junk ``ptn`` values landed in
+    the (+0) ring buffer and skewed the baseline average).
+    """
+    if value is None:
+        return 0
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if 0 <= value <= 15 else None
+    text = str(value).strip()
+    if not text:
+        return 0
+    try:
+        num = int(text)
+    except (TypeError, ValueError):
+        # tolerate float-ish spellings like "3.0", reject everything else
+        try:
+            fl = float(text)
+        except (TypeError, ValueError):
+            return None
+        if not fl.is_integer():
+            return None
+        num = int(fl)
+    return num if 0 <= num <= 15 else None
+
+
 class Lot(BaseModel):
     item_id: str
     lot_id: str = ""
@@ -78,8 +112,18 @@ class Lot(BaseModel):
 
     @classmethod
     def from_api(cls, item_id: str, payload: dict[str, Any]) -> Lot:
-        """Parse one entry of GET /{region}/auction/{item}/lots."""
+        """Parse one entry of GET /{region}/auction/{item}/lots.
+
+        ``additional.ptn`` is parsed STRICTLY (:func:`parse_ptn`): missing or
+        ``0`` means stock; a non-numeric / out-of-range (not ``0..15``) value
+        raises :class:`ValueError` so the caller drops the lot entirely — it
+        must never be silently coerced to +0 and leak into the wrong group.
+        """
         extra = payload.get("additional") or {}
+        raw_ptn = extra["ptn"] if "ptn" in extra else payload.get("upgrade")
+        upgrade = parse_ptn(raw_ptn)
+        if upgrade is None:
+            raise ValueError(f"invalid ptn value: {raw_ptn!r}")
         return cls(
             item_id=item_id,
             lot_id=str(payload.get("id", payload.get("lotId", ""))),
@@ -87,6 +131,6 @@ class Lot(BaseModel):
             start_price=float(payload.get("startPrice", 0) or 0),
             amount=int(payload.get("amount", 1) or 1),
             quality=int(extra.get("qlt", payload.get("quality", 0)) or 0),
-            upgrade=int(extra.get("ptn", payload.get("upgrade", 0)) or 0),
+            upgrade=upgrade,
             end_time=_parse_dt(payload.get("endTime")),
         )

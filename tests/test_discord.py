@@ -99,8 +99,10 @@ class TestEmbeds:
         lot = Lot(item_id="y5vw", price=100.0, quality=2, upgrade=15)
         embed = notifier.build_embed(lot, "X", None, None, None, db_records_count=7)
         fields = {f["name"]: f["value"] for f in embed["fields"]}
-        # заточка без своей статистики: вместо чужой цены стока +0 — явный маркер
-        assert fields["Средняя цена (БД)"] == "Н/Д (нет продаж)"
+        # заточка без своей статистики: вместо чужой цены стока +0 — явный
+        # маркер. Ring buffer holds 7 of the required 50 sales, so the DB
+        # average is NOT used yet and the card shows the progress marker.
+        assert fields["Средняя цена (БД)"] == "Н/Д (база: 7/50)"
         assert fields["Профит от средней (-5%)"] == "Н/Д"
         assert fields["Следующий лот"] == "Нет конкурентов"
         assert fields["Профит со следующего (-5%)"] == "—"
@@ -126,6 +128,46 @@ class TestEmbeds:
         fields2 = {f["name"]: f["value"] for f in embed2["fields"]}
         assert fields2["Профит от средней (-5%)"] == "Н/Д"
         assert "Нет своей статистики" not in fields2["Профит от средней (-5%)"]
+
+    def test_partial_sample_marker_base_11_of_50(self):
+        """Регресс: частичная выборка < 50 (min_sample_size) — в карточке
+        прогресс-маркер «Н/Д (база: 11/50)», средняя БД не используется."""
+        from utils.notify_card import build_lot_card_fields
+
+        fields = {
+            f["name"]: f["value"]
+            for f in build_lot_card_fields(
+                item_name="X",
+                upgrade=7,
+                quality=2,
+                price=500.0,
+                next_price=None,
+                avg_price=1000.0,
+                fee_pct=5.0,
+                db_records_count=11,
+                min_sample_size=50,
+            )
+        }
+        assert fields["Средняя цена (БД)"] == "Н/Д (база: 11/50)"
+        assert fields["Профит от средней (-5%)"] == "Н/Д"
+        # full ring buffer (>= 50 sales): the average becomes a real baseline
+        ok = {
+            f["name"]: f["value"]
+            for f in build_lot_card_fields(
+                item_name="X",
+                upgrade=7,
+                quality=2,
+                price=500.0,
+                next_price=None,
+                avg_price=1000.0,
+                fee_pct=5.0,
+                db_records_count=50,
+                has_own_avg=True,
+                min_sample_size=50,
+            )
+        }
+        assert ok["Средняя цена (БД)"].startswith("1 000")
+        assert ok["Профит от средней (-5%)"] != "Н/Д"
 
     def test_signed_helpers_no_plus_minus(self):
         from utils.notify_card import signed_money, signed_pct

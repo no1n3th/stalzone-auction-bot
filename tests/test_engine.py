@@ -6,6 +6,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import pytest
+
 from analytics.seasonality import SeasonEngine
 from config.artifacts import ArtifactRegistry
 from config.seasons import SeasonRegistry
@@ -218,8 +220,98 @@ class TestScannerEngine:
             "https://raw.githubusercontent.com/EXBO-Studio/stalzone-database/main/global/icons/"
         )
         assert url2.endswith(".png")
-        # no stored path -> None (NO guessed "amulet" fallback: it 404s live)
-        assert scanner.resolve_icon_url("abcd", "amulet") is None
+        # no stored path -> direct raw URL built from the artefact's declared
+        # sub-category (registry icon_category / curated id map), NOT a guessed
+        # "amulet" folder and NOT None — icons resolve from millisecond zero.
+        url3 = scanner.resolve_icon_url("abcd", "amulet")
+        assert url3 == (
+            "https://raw.githubusercontent.com/EXBO-Studio/stalzone-database/"
+            "main/global/icons/artefact/other_arts/abcd.png"
+        )
+
+    async def test_resolve_icon_url_direct_from_registry_without_sync(
+        self, session_factory, tmp_path
+    ):
+        """Regression: empty item_icons must still yield the exact raw URL.
+
+        The artefact's declared ``icon_category`` (registry / curated map) is
+        used from the first millisecond of the run — no items-db sync needed:
+        ``y5vw`` + ``biochemical`` -> ``.../global/icons/artefact/biochemical/y5vw.png``.
+        """
+        settings = make_settings(tmp_path)
+        scanner, _b, _m = make_scanner(settings, session_factory, [], tmp_path)
+        scanner.item_icons = {}
+        art = scanner.registry.get("y5vw")
+        assert art is not None and art.icon_category == "biochemical"
+        url = scanner.resolve_icon_url("y5vw")
+        assert url == (
+            "https://raw.githubusercontent.com/EXBO-Studio/stalzone-database/"
+            "main/global/icons/artefact/biochemical/y5vw.png"
+        )
+        # case-insensitive registry lookup too
+        assert scanner.resolve_icon_url("Y5VW") == url
+        # electrophysical artefact resolves to its own folder as well
+        url_em = scanner.resolve_icon_url("y5m3")
+        assert url_em == (
+            "https://raw.githubusercontent.com/EXBO-Studio/stalzone-database/"
+            "main/global/icons/artefact/electrophysical/y5m3.png"
+        )
+        # generic 04yr-style id with an explicit biochemical category builds
+        # the direct URL straight from the category argument semantics used
+        # by artifact_icon_url: {category}/{item_id}.png
+        from utils.notify_card import artifact_icon_url
+
+        assert artifact_icon_url("04yr", "biochemical") == (
+            "https://raw.githubusercontent.com/EXBO-Studio/stalzone-database/"
+            "main/global/icons/artefact/biochemical/04yr.png"
+        )
+
+    async def test_batch_dedup_identical_lots_once(self, session, session_factory, tmp_path):
+        """Anti-duplicate: two identical lots at 379 999 in ONE scan batch.
+
+        Both lots share the same ``content_signature``; the signature must be
+        registered in the dedup cache the moment the FIRST lot passes the
+        filters (before it is queued), so the second copy never produces a
+        duplicate LOT event within the same scan.
+        """
+        settings = make_settings(tmp_path)
+        await seed_history(session, prices=[1_000_000.0] * 60)
+        lots = [
+            {
+                "id": "dup-1",
+                "buyoutPrice": 379_999,
+                "amount": 1,
+                "additional": {"qlt": 4, "ptn": 0},
+            },
+            {
+                "id": "dup-2",
+                "buyoutPrice": 379_999,
+                "amount": 1,
+                "additional": {"qlt": 4, "ptn": 0},
+            },
+            # invalid ptn ("abc") must be dropped by Lot.from_api entirely —
+            # never silently coerced to +0 (strict parse regression guard)
+            {
+                "id": "dup-bad",
+                "buyoutPrice": 379_999,
+                "amount": 1,
+                "additional": {"qlt": 4, "ptn": "abc"},
+            },
+        ]
+        from models.lot import Lot as _Lot
+
+        lot_a, lot_b = (_Lot.from_api("y5vw", p) for p in lots[:2])
+        assert lot_a.content_signature == lot_b.content_signature
+        with pytest.raises(ValueError):
+            _Lot.from_api("y5vw", lots[2])
+        scanner, bus, metrics = make_scanner(settings, session_factory, lots, tmp_path)
+        received: list = []
+        bus.subscribe(lambda e: received.append(e) or _noop())
+        await scanner.scan_item("y5vw")
+        lot_events = [e for e in received if e.event_type == EventType.LOT]
+        # only the FIRST identical lot is published — no in-batch duplicate
+        assert len(lot_events) == 1
+        assert metrics.get("lots_profitable") == 1
 
     async def test_resolve_icon_url_case_insensitive(self, session_factory, tmp_path):
         """Live bug: Stalzone API ids like ``Y5VW`` vs repo file ``y5vw.png``.

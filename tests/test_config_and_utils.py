@@ -9,9 +9,9 @@ from pathlib import Path
 
 import pytest
 
-from config.artifacts import ArtifactConfig, ArtifactRegistry
+from config.artifacts import ArtifactConfig, ArtifactRegistry, liquidity_multiplier
 from config.seasons import SeasonRegistry
-from models.lot import Lot
+from models.lot import Lot, parse_ptn
 from utils.circuit_breaker import CircuitBreaker, CircuitState
 from utils.rate_limiter import TokenBucket
 
@@ -32,13 +32,73 @@ class TestArtifactsConfig:
         assert reg.weight_for("zy7y") == 2 and reg.tier_for("zy7y") == "C"  # Ежик
         assert reg.weight_for("y5vw") == 1 and reg.tier_for("y5vw") == "D"  # Скорлупа
         assert reg.weight_for("zzzz") == 1 and reg.tier_for("zzzz") == "D"  # fallback
-        # base thresholds per tier (+0/+15 -> x1.0, +1..+14 -> x1.6)
-        assert reg.threshold_for("ljn2", 0, 1000.0, upgrade=0) == 8.0
-        assert reg.threshold_for("jky6", 0, 1000.0, upgrade=15) == 12.0
-        assert reg.threshold_for("jky6", 0, 1000.0, upgrade=5) == pytest.approx(19.2)
-        assert reg.threshold_for("qo59", 0, 1000.0, upgrade=10) == pytest.approx(32.0)
-        assert reg.threshold_for("zy7y", 0, 1000.0, upgrade=13) == pytest.approx(56.0)
-        assert reg.threshold_for("zzzz", 0, 1000.0, upgrade=7) == pytest.approx(96.0)
+        # NET profit thresholds per tier (already after the 5% auction fee):
+        # S=5.0, A=10.0, B=18.0, C=30.0, D/E=50.0
+        assert reg.base_threshold_pct("ljn2") == 5.0  # S
+        assert reg.base_threshold_pct("jky6") == 10.0  # A
+        assert reg.base_threshold_pct("qo59") == 18.0  # B
+        assert reg.base_threshold_pct("zy7y") == 30.0  # C
+        assert reg.base_threshold_pct("y5vw") == 50.0  # D
+        assert reg.base_threshold_pct("zzzz") == 50.0  # unknown -> D fallback
+        # effective threshold = tier base x liquidity matrix «Quality × Upgrade»
+        assert reg.threshold_for("ljn2", 4, 1000.0, upgrade=0) == pytest.approx(5.5)  # 5 x 1.1
+        assert reg.threshold_for("jky6", 3, 1000.0, upgrade=15) == pytest.approx(9.0)  # 10 x 0.9
+        assert reg.threshold_for("jky6", 2, 1000.0, upgrade=5) == pytest.approx(13.5)  # 10 x 1.35
+        assert reg.threshold_for("qo59", 0, 1000.0, upgrade=10) == pytest.approx(45.0)  # 18 x 2.5
+        assert reg.threshold_for("zy7y", 3, 1000.0, upgrade=13) == pytest.approx(40.5)  # 30 x 1.35
+        assert reg.threshold_for("zzzz", 4, 1000.0, upgrade=7) == pytest.approx(75.0)  # 50 x 1.5
+
+    def test_liquidity_matrix(self):
+        lm = liquidity_multiplier
+        # Обычный (0) / Необычный (1): dead stock at +10..+15 -> x2.5
+        for q in (0, 1):
+            for u in range(10, 16):
+                assert lm(q, u) == 2.5
+            assert lm(q, 9) == 1.0 and lm(q, 0) == 1.0
+        # Особый (2) / Редкий (3): golden middle x0.9 (+15), x1.35 (+5..+14)
+        for q in (2, 3):
+            assert lm(q, 15) == 0.9
+            for u in range(5, 15):
+                assert lm(q, u) == 1.35
+            assert lm(q, 4) == 1.0 and lm(q, 0) == 1.0
+        # Исключительный (4): x1.1 (+0/+15), x1.5 (+1..+14)
+        assert lm(4, 0) == 1.1 and lm(4, 15) == 1.1
+        for u in range(1, 15):
+            assert lm(4, u) == 1.5
+        # Легендарный (5): high ticket -> x1.4 to any level
+        for u in (0, 7, 15):
+            assert lm(5, u) == 1.4
+        # neutral elsewhere + defensive coercion
+        assert lm(9, 3) == 1.0
+        assert lm("bad", "input") == 1.0
+
+    def test_icon_category_field(self):
+        art = ArtifactConfig(item_id="x", name="X", icon_category="biochemical")
+        assert art.icon_category == "biochemical"
+        with pytest.raises(Exception):
+            ArtifactConfig(item_id="x", name="X", icon_category="amulets")
+
+
+class TestParsePtn:
+    """Strict additional.ptn parsing: never silently coerce junk to +0."""
+
+    def test_stock_values(self):
+        assert parse_ptn(None) == 0
+        assert parse_ptn(0) == 0
+        assert parse_ptn("0") == 0
+        assert parse_ptn("") == 0
+
+    def test_valid_range(self):
+        assert parse_ptn(15) == 15
+        assert parse_ptn("7") == 7
+        assert parse_ptn(3.0) == 3  # float-ish spellings tolerated
+
+    def test_invalid_markers(self):
+        assert parse_ptn(16) is None
+        assert parse_ptn(-1) is None
+        assert parse_ptn("abc") is None
+        assert parse_ptn(3.5) is None
+        assert parse_ptn(True) is None  # bools are not sharpening levels
 
     def test_validation(self, tmp_path):
         bad = tmp_path / "bad.yaml"

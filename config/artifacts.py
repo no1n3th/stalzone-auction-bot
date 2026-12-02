@@ -3,12 +3,16 @@
 Liquidity tier system (5 tiers: S, A, B, C, D + fallback):
 
 * every artifact carries an explicit ``tier`` and the tier table defines its
-  poll ``weight`` (S=5 ... D=1) and base ``profit_threshold_pct``;
+  poll ``weight`` (S=5 ... D=1) and base ``profit_threshold_pct`` — the
+  thresholds are NET profit percentages (already after the 5 % auction fee):
+  S=5.0, A=10.0, B=18.0, C=30.0, D/E=50.0;
 * unknown / newly discovered items fall back to Tier D (least liquid);
-* liquid upgrade levels are **+0** (stock) and **+15** (max) — they use the
-  base tier threshold (multiplier ``1.0``); intermediate upgrades **+1..+14**
-  are illiquid and get the penalty multiplier ``MID_UPGRADE_THRESHOLD_MULT``
-  (x1.6) applied on top of the tier threshold via ``threshold_for``.
+* on top of the tier base threshold the liquidity matrix «Quality × Upgrade»
+  (:func:`liquidity_multiplier`) scales the threshold per concrete
+  ``(quality, upgrade)`` pair — low rarities with +10..+15 sharpening are
+  illiquid (x2.5), Особый/Редкий +5..+15 are the demand "golden middle"
+  (x0.9/x1.35), Исключительный gets x1.1/x1.5 and Легендарный x1.4 (high
+  ticket / balance freeze).
 """
 
 from __future__ import annotations
@@ -28,16 +32,21 @@ _CATEGORY_DEFAULT: Literal["liquid", "illiquid"] = "illiquid"
 MID_UPGRADE_THRESHOLD_MULT: float = 1.6
 LIQUID_UPGRADES: frozenset[int] = frozenset({0, 15})
 
+#: Artefact icon sub-categories in EXBO-Studio/stalzone-database
+#: (``global/icons/artefact/{icon_category}/{item_id}.png``).
+IconCategory = Literal["biochemical", "electrophysical", "gravity", "other_arts", "thermal"]
+
 #: Default liquidity tier for any item not classified in S/A/B/C/D.
 DEFAULT_TIER: str = "D"
 
 #: Built-in tier table (used when artifacts.yaml has no explicit ``tiers:``).
+#: Thresholds are NET profit percentages — already after the 5 % auction fee.
 TIER_TABLE: dict[str, dict[str, object]] = {
-    "S": {"weight": 5, "profit_threshold_pct": 8.0, "category": "liquid"},
-    "A": {"weight": 4, "profit_threshold_pct": 12.0, "category": "liquid"},
-    "B": {"weight": 3, "profit_threshold_pct": 20.0, "category": "liquid"},
-    "C": {"weight": 2, "profit_threshold_pct": 35.0, "category": "illiquid"},
-    "D": {"weight": 1, "profit_threshold_pct": 60.0, "category": "illiquid"},
+    "S": {"weight": 5, "profit_threshold_pct": 5.0, "category": "liquid"},
+    "A": {"weight": 4, "profit_threshold_pct": 10.0, "category": "liquid"},
+    "B": {"weight": 3, "profit_threshold_pct": 18.0, "category": "liquid"},
+    "C": {"weight": 2, "profit_threshold_pct": 30.0, "category": "illiquid"},
+    "D": {"weight": 1, "profit_threshold_pct": 50.0, "category": "illiquid"},
 }
 
 
@@ -48,6 +57,36 @@ def upgrade_threshold_mult(upgrade: int) -> float:
     ``+1..+14`` (illiquid intermediates)  -> ``1.6`` penalty.
     """
     return 1.0 if upgrade in LIQUID_UPGRADES else MID_UPGRADE_THRESHOLD_MULT
+
+
+def liquidity_multiplier(quality: int, upgrade: int) -> float:
+    """Liquidity matrix «Quality × Upgrade»: threshold multiplier per pair.
+
+    * Обычный (0) / Необычный (1) with ``+10..+15``: dead stock — **x2.5**;
+    * Особый (2) / Редкий (3): demand "golden middle" — **x0.9** for ``+15``
+      and **x1.35** for ``+5..+14``;
+    * Исключительный (4): **x1.1** for ``+0``/``+15``, **x1.5`` for ``+1..+14``;
+    * Легендарный (5): high ticket / balance freeze — **x1.4** to the tier base;
+    * every other combination keeps the neutral **x1.0**.
+    """
+    try:
+        q = int(quality)
+        u = int(upgrade)
+    except (TypeError, ValueError):
+        return 1.0
+    if q in (0, 1):
+        return 2.5 if 10 <= u <= 15 else 1.0
+    if q in (2, 3):
+        if u == 15:
+            return 0.9
+        if 5 <= u <= 14:
+            return 1.35
+        return 1.0
+    if q == 4:
+        return 1.1 if u in (0, 15) else 1.5
+    if q == 5:
+        return 1.4
+    return 1.0
 
 
 class TierSpec(BaseModel, frozen=True):
@@ -71,6 +110,11 @@ class ArtifactConfig(BaseModel, frozen=True):
     tier: str = DEFAULT_TIER
     #: optional explicit override; derived from the tier table when omitted
     category: Literal["liquid", "illiquid"] | None = None
+    #: exact artefact icon sub-category folder in the stalzone-database repo
+    #: (``global/icons/artefact/{icon_category}/{item_id}.png``); lets the
+    #: card builder assemble the raw icon URL directly, without waiting for
+    #: the GitHub items-db sync to complete.
+    icon_category: IconCategory | None = None
     min_quality: int | None = None  # None -> любая редкость (напр. Регалий)
     upgrades: tuple[int, ...] = (0, 15)
     profit_threshold_pct: float | None = None
@@ -80,6 +124,19 @@ class ArtifactConfig(BaseModel, frozen=True):
     def _tier_upper(cls, v: object) -> str:
         text = str(v or DEFAULT_TIER).strip().upper()
         return text if text in TIER_TABLE else DEFAULT_TIER
+
+    @field_validator("icon_category", mode="before")
+    @classmethod
+    def _icon_category_known(cls, v: object) -> object:
+        text = str(v or "").strip().lower()
+        if not text:
+            return None
+        if text not in ("biochemical", "electrophysical", "gravity", "other_arts", "thermal"):
+            raise ValueError(
+                "icon_category must be one of biochemical/electrophysical/"
+                "gravity/other_arts/thermal"
+            )
+        return text
 
     @field_validator("item_id")
     @classmethod
@@ -211,15 +268,17 @@ class ArtifactRegistry:
         return float(spec.profit_threshold_pct)
 
     def threshold_for(self, item_id: str, quality: int, price: float, upgrade: int = 0) -> float:
-        """Effective profit threshold (%) for one (item, upgrade) combination.
+        """Effective NET profit threshold (%) for one (quality, upgrade) pair.
 
-        * ``+0`` / ``+15`` (liquid stock & max): tier base threshold x1.0;
-        * ``+1..+14`` (illiquid intermediates): tier base threshold x1.6, so
-          upgraded lots only notify on genuinely large discounts.
-        ``quality`` / ``price`` are accepted for filter-compatibility and do
-        not alter the tier-based value.
+        ``tier base threshold x liquidity_multiplier(quality, upgrade)`` —
+        the matrix «Quality × Upgrade» (:func:`liquidity_multiplier`) scales
+        the tier threshold per concrete rarity/sharpening combination: dead
+        stock (Обычный/Необычный +10..+15) gets x2.5, the demand "golden
+        middle" (Особый/Редкий +5..+15) gets x0.9/x1.35, Исключительный
+        x1.1/x1.5 and Легендарный x1.4.  ``price`` is accepted for
+        filter-compatibility and does not alter the value.
         """
-        return self.base_threshold_pct(item_id) * upgrade_threshold_mult(upgrade)
+        return self.base_threshold_pct(item_id) * liquidity_multiplier(quality, upgrade)
 
     def maybe_reload(self) -> bool:
         return self.reload(force=False)

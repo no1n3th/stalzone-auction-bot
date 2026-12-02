@@ -67,7 +67,7 @@ class Settings(BaseSettings):
     scan_batch_size: int = 8
     fee_pct: float = 5.0  # auction fee, %
     liquid_earnings_by_quality_json: str = '{"0": 10, "1": 12, "2": 16, "3": 14, "4": 18, "5": 23}'
-    min_sample_size: int = 5
+    min_sample_size: int = 50
     # mid-upgrade multipliers
     mid_low_multiplier: float = 1.01  # +2..+9  vs P_ref(0)
     mid_high_multiplier: float = 0.80  # +10..+11 vs P_ref(15)

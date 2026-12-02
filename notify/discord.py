@@ -163,6 +163,7 @@ class DiscordNotifier(BaseNotifier):
         db_records_count: int | None = None,
         has_chart: bool = False,
         detected_at: datetime | None = None,
+        min_sample_size: int | None = None,
     ) -> dict[str, Any]:
         """Build the reference Russian Discord embed card for a profitable lot.
 
@@ -194,6 +195,9 @@ class DiscordNotifier(BaseNotifier):
             db_records_count=db_records_count,
             has_own_avg=has_own_avg,
             base_avg_price=base_avg_price,
+            min_sample_size=(
+                self.settings.min_sample_size if min_sample_size is None else min_sample_size
+            ),
         )
         payload = {
             "title": title or LOT_CARD_TITLE,

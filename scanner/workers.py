@@ -43,6 +43,8 @@ async def config_reload_worker(container: Any, stop: asyncio.Event) -> None:
 async def history_sync_worker(container: Any, stop: asyncio.Event) -> None:
     """Periodically pull sales history for tracked items into the ring buffer."""
     settings = container.settings
+    from models.lot import parse_ptn
+
     while not stop.is_set():
         for item_id in container.artifacts.ids():
             if stop.is_set():
@@ -54,11 +56,24 @@ async def history_sync_worker(container: Any, stop: asyncio.Event) -> None:
                 rows = []
                 for entry in raw:
                     extra = entry.get("additional") or {}
+                    # STRICT ptn parsing: stock rows carry no ptn at all (or
+                    # exactly 0); a non-numeric / out-of-range value marks the
+                    # record as foreign garbage. Such rows are DROPPED here —
+                    # never silently coerced to +0, which used to pollute the
+                    # stock (+0) sale history with somebody else's prices.
+                    upgrade = parse_ptn(extra["ptn"] if "ptn" in extra else entry.get("upgrade"))
+                    if upgrade is None:
+                        log.debug(
+                            "history_row_ptn_invalid_dropped",
+                            item_id=item_id,
+                            ptn=extra.get("ptn", entry.get("upgrade")),
+                        )
+                        continue
                     rows.append(
                         {
                             "item_id": item_id,
                             "quality": int(extra.get("qlt", entry.get("quality", 0)) or 0),
-                            "upgrade": int(extra.get("ptn", entry.get("upgrade", 0)) or 0),
+                            "upgrade": upgrade,
                             "price": float(entry.get("price", 0) or 0),
                             "amount": int(entry.get("amount", 1) or 1),
                             "source": "history",
@@ -247,6 +262,67 @@ async def oom_monitor_worker(container: Any, stop: asyncio.Event) -> None:
         await interruptible_sleep(settings.oom_check_interval_sec, stop)
 
 
+def _artefact_sub_category(icon_path: str) -> str | None:
+    """Extract ``{sub}`` from a tree path ``global/icons/artefact/{sub}/{id}.png``."""
+    from utils.notify_card import ARTEFACT_ICON_DIR, ARTEFACT_SUBCATEGORIES
+
+    text = str(icon_path or "")
+    if not text:
+        return None
+    marker = f"{ARTEFACT_ICON_DIR}/"
+    idx = text.find(marker)
+    if idx < 0:
+        return None
+    rel = text[idx + len(marker) :]
+    parts = [p for p in rel.split("/") if p]
+    if len(parts) != 2 or not parts[1].lower().endswith(".png"):
+        return None
+    sub = parts[0].lower()
+    return sub if sub in ARTEFACT_SUBCATEGORIES else None
+
+
+def _hydrate_registry_icon_categories(container: Any, full_db: dict[str, Any]) -> None:
+    """Sync registry ``icon_category`` with the exact GitHub tree folders.
+
+    For every artefact whose items-db entry carries a real
+    ``global/icons/artefact/{sub}/{id}.png`` path (from the synced tree),
+    update its ``icon_category`` on the live ArtifactRegistry so all 104
+    tracked artefacts point at their precise icon folder — never the
+    default ``other_arts`` guess. Best-effort: any failure is swallowed and
+    the config-declared category stays in effect.
+    """
+    registry = getattr(container, "artifacts", None)
+    if registry is None or not full_db:
+        return
+    try:
+        by_lower = {str(iid).lower(): meta for iid, meta in full_db.items()}
+        updated = 0
+        for art in list(registry.all()):
+            meta = full_db.get(art.item_id) or by_lower.get(str(art.item_id).lower())
+            if not isinstance(meta, dict):
+                continue
+            sub = _artefact_sub_category(
+                str(meta.get("icon_path") or "") or str(meta.get("icon_url") or "")
+            )
+            if not sub or getattr(art, "icon_category", None) == sub:
+                continue
+            # ArtifactConfig is frozen: replace the entry in the registry map
+            new_art = art.model_copy(update={"icon_category": sub})
+            items = None
+            for attr in ("_by_id", "_items"):
+                candidate = getattr(registry, attr, None)
+                if isinstance(candidate, dict):
+                    items = candidate
+                    break
+            if items is not None and art.item_id in items:
+                items[art.item_id] = new_art
+                updated += 1
+        if updated:
+            log.info("registry_icon_categories_hydrated", count=updated)
+    except Exception as exc:
+        log.debug("icon_category_hydration_failed", error=str(exc))
+
+
 async def items_db_worker(container: Any, stop: asyncio.Event) -> None:
     """Periodic stalzone-database refresh + hot-reload of new items.
 
@@ -287,6 +363,12 @@ async def items_db_worker(container: Any, stop: asyncio.Event) -> None:
                 if meta.get("icon_path") or meta.get("icon_url")
             }
         )
+        # Hydrate icon_category on the registry from the GitHub tree paths
+        # (global/icons/artefact/{sub}/{id}.png): when the sync delivered an
+        # exact artefact icon path for an item, its real sub-category folder
+        # overrides the config default so all 104 artefacts resolve their
+        # precise icon URL even before/without a per-item tree match.
+        _hydrate_registry_icon_categories(container, full)
         scanner = getattr(container, "scanner", None)
         if scanner is not None:
             scanner.item_names = container.item_names
