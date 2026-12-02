@@ -126,8 +126,9 @@ class TestRingBuffer:
         repo = HistoryRepository(session)
         await repo.add_sale("b", 4, 0, 100.0)
         await repo.add_sale("b", 4, 0, 900.0)
-        # 2-row group: plain median (no anomaly between 100 and 900)
-        assert await repo.get_avg("b", 4, 0) == pytest.approx(500.0)
+        # 2-row group: the >2.5x anomaly (900 vs lower median 100) is clipped
+        # FIRST, leaving the honest price 100 — junk never sets the baseline.
+        assert await repo.get_avg("b", 4, 0) == pytest.approx(100.0)
         # 3rd row tips the median to 120: now 900 > 2.5 x 120 = a gross
         # overpay anomaly — clipped FIRST, leaving the honest mean 110
         await repo.add_sale("b", 4, 0, 120.0)

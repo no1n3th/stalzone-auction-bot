@@ -75,10 +75,19 @@ def _robust_avg(prices: list[float], amounts: list[int] | None = None) -> float 
     if n == 1:
         return pairs[0][0]
     vals = sorted(p for p, _ in pairs)
-    med = _percentile(vals, 0.5)
     # Anomaly-first clipping: gross median-deviants are cut before any of the
-    # other rules get a chance to weigh them in.
-    pairs = [pa for pa in pairs if not _is_outlier(pa[0], med)] or pairs
+    # other rules get a chance to weigh them in. The bounds use the LOWER
+    # median (element at index (n-1)//2): with an even count the interpolated
+    # midpoint would let a single gross overpay hide behind itself — e.g.
+    # [100, 900] has interp median 500 (900 <= 2.5*500), but against the
+    # lower median 100 the 900 sale is a clear >2.5x anomaly and must be
+    # clipped immediately, leaving the honest price 100.
+    med_lo = vals[(len(vals) - 1) // 2]
+    pairs = [pa for pa in pairs if not _is_outlier(pa[0], med_lo)] or pairs
+    if not pairs:
+        return med_lo
+    vals = sorted(p for p, _ in pairs)
+    med = _percentile(vals, 0.5)
     if n <= 3:
         return _median([p for p, _ in pairs])
     vals = sorted(p for p, _ in pairs)
