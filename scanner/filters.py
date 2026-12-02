@@ -31,7 +31,7 @@ class ScanContext:
     #: judge mid upgrades against the next competitor of the very same level
     market_group: dict[tuple[int, int], list[float]] = field(default_factory=dict)
     invalidated: set[tuple[int, int]] = field(default_factory=set)
-    min_sample_size: int = 5
+    min_sample_size: int = 50
     mid_low_mult: float = 1.01
     mid_high_mult: float = 0.80
     mid_top_mult: float = 0.90
@@ -210,6 +210,11 @@ class ProfitFilter(Filter):
             if avg0 is not None and samples0 >= ctx.min_sample_size:
                 if profit_pct(avg0, lot.price, ctx.fee) <= 0.0:
                     return False
+            nxt0 = self._next_competitor(lot, ctx)
+            if nxt0 is not None:
+                net_next0 = profit_pct(nxt0, lot.price, ctx.fee)
+                if net_next0 <= 0.0 or net_next0 < threshold:
+                    return False
             target = avg_own if avg_own is not None else avg0
             if (
                 target is not None
@@ -235,6 +240,11 @@ class ProfitFilter(Filter):
         # следующем лоте 495 555 руб. (-4.9% профита!) — such lots are now
         # rejected unless their own stats or a profitable same-level
         # competitor clear the raised liquidity-matrix threshold.
+        nxt = self._next_competitor(lot, ctx)
+        if nxt is not None:
+            net_next = profit_pct(nxt, lot.price, ctx.fee)
+            if net_next <= 0.0 or net_next < threshold:
+                return False
         if own_avg_usable:
             own_profit = profit_pct(avg_own, lot.price, ctx.fee)
             if own_profit >= threshold:
@@ -294,6 +304,11 @@ class ProfitFilter(Filter):
 
         ``None`` when no competitor above this lot exists on the auction.
         """
+        key = (lot.quality, lot.upgrade)
+        group_map = getattr(ctx, "market_group", None) or {}
+        engine_ctx = getattr(ctx, "engine_context", None)
+        if key not in group_map and engine_ctx is None:
+            return None
         group = sorted(ProfitFilter._own_level_prices(ctx, lot))
         others = [p for p in group if p > lot.price]
         return others[0] if others else None

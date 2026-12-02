@@ -350,7 +350,7 @@ class AuctionScanner:
             )
             db_records_count = await history.sample_size(lot.item_id, lot.quality, lot.upgrade)
 
-        icon_url = self.resolve_icon_url(lot.item_id, getattr(ctx.artifact, "category", None))
+        icon_url = self.resolve_icon_url(lot.item_id, getattr(ctx.artifact, "icon_category", None) or getattr(ctx.artifact, "category", None))
         item_name = ctx.artifact.name or self.item_display_name(lot.item_id) or lot.item_id
         # sharpened lot with zero sale rows for its exact (quality, upgrade)
         # tier in the DB: the card must not show a foreign (+0) average there
