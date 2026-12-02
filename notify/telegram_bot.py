@@ -202,8 +202,17 @@ class TelegramNotifier(BaseNotifier):
             if key in _HIDDEN_EVENT_FIELDS or value is None:
                 continue
             label = EVENT_FIELD_LABELS_RU.get(str(key).strip().lower(), str(key))
+            key_l = str(key).strip().lower()
             if isinstance(value, (list, tuple)):
                 text = escape(resolve_item_names(list(value), self.item_names))
+            elif "pct" in key_l or "процент" in key_l:
+                # signed percent without the broken "+-" prefix
+                from utils.notify_card import signed_pct
+
+                try:
+                    text = escape(signed_pct(float(value)))
+                except (TypeError, ValueError):
+                    text = escape(str(value))
             elif isinstance(value, float):
                 text = f"{value:,.0f}".replace(",", " ")
             else:

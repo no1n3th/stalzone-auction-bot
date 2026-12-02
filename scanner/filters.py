@@ -169,8 +169,12 @@ class ProfitFilter(Filter):
         avg_own = self._own_avg(ctx, q, lvl)
         avg0 = ctx.avg(q, 0)
         avg15 = ctx.avg(q, 15)
-        p0 = p_ref(avg0, ctx.fee, threshold) if avg0 is not None else None
-        p15 = p_ref(avg15, ctx.fee, threshold) if avg15 is not None else None
+        # legacy P_ref rules are calibrated for the *base* tier threshold;
+        # the x1.6 illiquid-upgrade penalty applies to the direct comparison
+        # against own/stock averages and next competitors only
+        base_threshold = ctx.tier_threshold_for(lot.item_id, q, lot.price, 0)
+        p0 = p_ref(avg0, ctx.fee, base_threshold) if avg0 is not None else None
+        p15 = p_ref(avg15, ctx.fee, base_threshold) if avg15 is not None else None
         min15 = ctx.market_min.get((q, 15))
         # own history for this exact sharpening first, otherwise the +0 base
         target = avg_own if avg_own is not None else avg0

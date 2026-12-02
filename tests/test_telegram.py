@@ -66,7 +66,8 @@ class TestHtmlRendering:
         assert "&amp; alert" in html
         assert "&lt;script&gt;" in html and "<script>" not in html
         assert "Amulet &lt;Kun&gt;" in html
-        assert "price: <code>100&lt;b&gt;</code>" in html
+        # RU human label for the technical key + signed pct without "+-"
+        assert "Цена выкупа: <code>100&lt;b&gt;</code>" in html
 
     def test_render_lot_card_compact(self) -> None:
         """Lot events carry the canonical card payload — rendered without emoji walls."""

@@ -221,8 +221,9 @@ class TestScannerEngine:
             return [
                 {
                     "id": f"lot-chart-{tag}",
-                # y5vw is illiquid with profit_threshold_pct=200: the lot must
-                # be cheap enough (300 vs avg 1000 -> ~216%) to pass ProfitFilter.
+                # y5vw is Tier D (illiquid) with profit_threshold_pct=60: the
+                # lot must be cheap enough (300 vs avg 1000 -> ~216%) to pass
+                # ProfitFilter.
                 "buyoutPrice": 300,
                 "amount": 1,
                     "additional": {"qlt": 4, "ptn": 0},

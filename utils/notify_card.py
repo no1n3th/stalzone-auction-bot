@@ -112,7 +112,8 @@ def signed_money(value: float | int | None) -> str:
         return f"+{money(num)} руб."
     if num < 0:
         return f"-{money(abs(num))} руб."
-    return "0 руб."
+    # zero profit renders as the compact "+0" marker — never "+-0"/"+0 руб."
+    return "+0"
 
 
 def signed_pct(value: float | int | None, decimals: int = 1) -> str:
@@ -124,10 +125,11 @@ def signed_pct(value: float | int | None, decimals: int = 1) -> str:
     num = _num(value)
     if num is None:
         return "0%"
+    if num < 0:
+        # sign comes from the number itself: "-2.7%", never "+-2.7%"
+        return f"-{abs(num):.{decimals}f}%"
     if num > 0:
         return f"+{num:.{decimals}f}%"
-    if num < 0:
-        return f"-{abs(num):.{decimals}f}%"
     return f"{num:.{decimals}f}%"
 
 
@@ -248,10 +250,15 @@ def build_lot_card_fields(
     # "+0"-styled profit was shown truncated/misleading on live cards, so
     # such lots get an explicit human-readable marker instead.
     profit_avg_value = "Н/Д"
-    if has_own_avg and avg_price is not None and price > 0:
+    if avg_price is not None and price > 0:
         net = round(avg_price * (1 - fee_pct / 100.0) - price, 2)
         pct = round(net / price * 100.0, 1)
-        profit_avg_value = f"{signed_money(net)} ({signed_pct(pct)})"
+        if has_own_avg:
+            profit_avg_value = f"{signed_money(net)} ({signed_pct(pct)})"
+        else:
+            # stock (+0) average inherited by a sharpened lot: compact "+0"
+            # marker without the misleading percentage of the stock price
+            profit_avg_value = signed_money(net)
     elif upgrade > 0:
         if base_avg_price is not None and price > 0:
             markup = round((price / base_avg_price - 1.0) * 100.0, 1)
