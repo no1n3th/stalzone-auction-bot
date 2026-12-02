@@ -18,6 +18,7 @@ import structlog
 
 from config.settings import Settings
 from notify.base import BaseNotifier
+from notify.proxy_pool import ProxyRotator
 
 log = structlog.get_logger(__name__)
 
@@ -81,11 +82,17 @@ class TelegramNotifier(BaseNotifier):
         bot: Any = None,
         dlq_factory: DLQFactory | None = None,
         subscribers_provider: Callable[[], Awaitable[list[int]]] | None = None,
+        rotator: ProxyRotator | None = None,
     ) -> None:
         self.settings = settings
         self.bot = bot
         self.dlq_factory = dlq_factory
         self.subscribers_provider = subscribers_provider
+        #: proxy-strategy rotator shared with TelegramBot (split routing);
+        #: network errors switch to the next byedpi strategy + reconnect.
+        self.rotator = rotator or ProxyRotator(
+            settings.get_telegram_proxies(), channel="telegram"
+        )
         #: in-memory TTL cache for DB subscriber chat ids (avoids a SELECT
         #: per notification batch); invalidated via invalidate_subscribers().
         self._subs_cache: list[int] | None = None
@@ -161,6 +168,28 @@ class TelegramNotifier(BaseNotifier):
             log.warning("telegram_queue_full_drop", key=key)
 
     # ---------- sending ----------
+    def _network_errors(self) -> tuple[type[BaseException], ...]:
+        """Exception types that indicate a broken proxy/DPI route."""
+        errors: list[type[BaseException]] = [TimeoutError, OSError]
+        try:
+            from aiogram.exceptions import TelegramNetworkError
+
+            errors.append(TelegramNetworkError)
+        except ImportError:  # pragma: no cover - aiogram is a hard dep
+            pass
+        return tuple(errors)
+
+    async def _rotate_proxy(self, reason: str) -> None:
+        """Switch DPI-bypass strategy and rebuild the Bot's aiohttp session."""
+        await self.rotator.rotate(reason)
+        if self.bot is not None:
+            with contextlib.suppress(Exception):
+                await self.bot.session.close()
+            try:
+                self.bot.session = build_telegram_session(self.settings, self.rotator)
+            except Exception as exc:
+                log.error("telegram_session_rebuild_failed", error=str(exc))
+
     async def _send_one(self, payload: dict[str, Any]) -> bool:
         if self.bot is None:
             log.info("telegram_no_bot_skip")
@@ -173,8 +202,10 @@ class TelegramNotifier(BaseNotifier):
 
             photo = BufferedInputFile(bytes(chart_png), filename="chart.png")
         ok = True
+        network_errors = self._network_errors()
         for chat_id in await self.targets():
             attempts_left = 3  # initial + retries on transient flood errors
+            net_attempts = max(1, len(self.rotator.proxies)) if self.rotator.enabled else 1
             while True:
                 await self.throttle.acquire()
                 try:
@@ -186,6 +217,18 @@ class TelegramNotifier(BaseNotifier):
                             chat_id, text, link_preview_options=None
                         )
                     self._sent += 1
+                    break
+                except network_errors as exc:
+                    # Network/proxy failure: rotate to the next byedpi strategy
+                    # and retry on the fresh connection (never on HTTP-level TG
+                    # errors like 4xx, handled below).
+                    message = f"{type(exc).__name__}: {exc}"
+                    net_attempts -= 1
+                    if self.rotator.enabled and net_attempts >= 0:
+                        await self._rotate_proxy(message)
+                        continue
+                    log.error("telegram_send_network_error", chat_id=chat_id, error=message)
+                    ok = False
                     break
                 except Exception as exc:  # aiogram raises many error types
                     attempts_left -= 1
@@ -369,6 +412,27 @@ def build_dispatcher(
     return dp
 
 
+def build_telegram_session(settings: Settings, rotator: ProxyRotator) -> Any:
+    """Create an aiogram AiohttpSession bound to the active proxy strategy.
+
+    Uses ``AiohttpSession(proxy=...)`` from aiohttp-socks when a proxy pool is
+    configured; optionally points the Bot API at a reverse-proxy base URL
+    (``telegram_api_base_url``). Returns ``None`` when aiogram is unavailable.
+    """
+    from aiogram.client.session.aiohttp import AiohttpSession
+
+    kwargs: dict[str, Any] = {}
+    api_base = settings.telegram_api_base_url.strip()
+    if api_base:
+        from aiogram.client.telegram import TelegramAPIServer
+
+        kwargs["api"] = TelegramAPIServer.from_base(api_base, is_local=True)
+    proxy = rotator.current_proxy
+    if proxy:
+        kwargs["proxy"] = proxy
+    return AiohttpSession(**kwargs)
+
+
 class TelegramBot:
     """Wrapper running the aiogram Dispatcher as a background asyncio task."""
 
@@ -377,6 +441,9 @@ class TelegramBot:
         self.container_ref = container_ref
         self._task: asyncio.Task[None] | None = None
         self._bot: Any = None
+        self.rotator = ProxyRotator(
+            settings.get_telegram_proxies(), channel="telegram"
+        )
 
     @property
     def bot(self) -> Any:
@@ -386,23 +453,43 @@ class TelegramBot:
         if not self.settings.telegram_bot_token:
             log.info("telegram_bot_disabled_no_token")
             return
+        if self.rotator.enabled:
+            from utils.logging_config import mask_url_credentials
+
+            log.info(
+                "telegram_proxy_enabled",
+                strategies=len(self.rotator.proxies),
+                proxy=mask_url_credentials(self.rotator.current_proxy or ""),
+            )
+        else:
+            log.info("telegram_direct_route")
         self._task = asyncio.create_task(
             self._run(), name="telegram_bot"
         )
 
-    async def _run(self) -> None:
+    def _make_bot(self) -> Any:
         from aiogram import Bot
         from aiogram.client.default import DefaultBotProperties
 
+        session = build_telegram_session(self.settings, self.rotator)
+        return Bot(
+            token=self.settings.telegram_bot_token,
+            session=session,
+            default=DefaultBotProperties(
+                parse_mode="HTML",
+                link_preview_is_disabled=True,
+            ),
+        )
+
+    async def _close_bot_session(self) -> None:
+        if self._bot is not None:
+            with contextlib.suppress(Exception):
+                await self._bot.session.close()
+
+    async def _run(self) -> None:
         stop: asyncio.Event = self.container_ref.stop_event
         try:
-            self._bot = Bot(
-                token=self.settings.telegram_bot_token,
-                default=DefaultBotProperties(
-                    parse_mode="HTML",
-                    link_preview_is_disabled=True,
-                ),
-            )
+            self._bot = self._make_bot()
         except Exception as exc:  # invalid token format must not kill the app
             log.error("telegram_bot_init_failed", error=str(exc))
             return
@@ -413,34 +500,75 @@ class TelegramBot:
             # API stops only the bot task, never AppContainer/scanner/Discord.
             log.error("telegram_bot_fatal", error=str(exc), error_type=type(exc).__name__)
         finally:
-            if self._bot is not None:
-                with contextlib.suppress(Exception):
-                    await self._bot.session.close()
+            await self._close_bot_session()
             self._bot = None
             log.info("telegram_bot_stopped")
 
+    def _is_network_error(self, exc: BaseException) -> bool:
+        network_errors: tuple[type[BaseException], ...] = (TimeoutError, OSError)
+        try:
+            from aiogram.exceptions import TelegramNetworkError
+
+            network_errors = network_errors + (TelegramNetworkError,)
+        except ImportError:  # pragma: no cover
+            pass
+        return isinstance(exc, network_errors)
+
     async def _poll_until_stopped(self, stop: asyncio.Event) -> None:
         dispatcher = build_dispatcher(self.settings, self.container_ref)
-        watcher = asyncio.create_task(stop.wait(), name="telegram_stop_watch")
-        polling = asyncio.create_task(
-            dispatcher.start_polling(self._bot, allowed_updates=["message"], handle_signals=False),
-            name="telegram_polling",
-        )
-        try:
-            done, pending = await asyncio.wait(
-                {watcher, polling}, return_when=asyncio.FIRST_COMPLETED
+        while not stop.is_set():
+            watcher = asyncio.create_task(stop.wait(), name="telegram_stop_watch")
+            polling = asyncio.create_task(
+                dispatcher.start_polling(
+                    self._bot, allowed_updates=["message"], handle_signals=False
+                ),
+                name="telegram_polling",
             )
-            for task in pending:
-                task.cancel()
-            for task in pending:
-                with contextlib.suppress(asyncio.CancelledError, Exception):
-                    await task
-            for task in done:
-                exc = task.exception()
-                if exc is not None and task is polling:
-                    raise exc
-        finally:
-            watcher.cancel()
+            network_exc: Exception | None = None
+            try:
+                done, pending = await asyncio.wait(
+                    {watcher, polling}, return_when=asyncio.FIRST_COMPLETED
+                )
+                for task in pending:
+                    task.cancel()
+                for task in pending:
+                    with contextlib.suppress(asyncio.CancelledError, Exception):
+                        await task
+                for task in done:
+                    exc = task.exception()
+                    if exc is not None and task is polling:
+                        raise exc
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                if stop.is_set() or not self._is_network_error(exc):
+                    raise
+                network_exc = exc
+            finally:
+                watcher.cancel()
+            if network_exc is None:
+                return  # polling stopped cleanly (shutdown)
+            # Network drop: rotate the DPI-bypass strategy, reconnect, restart.
+            await self.rotator.rotate(f"{type(network_exc).__name__}: {network_exc}")
+            await self._close_bot_session()
+            try:
+                self._bot = self._make_bot()
+            except Exception as init_exc:
+                log.error("telegram_bot_reinit_failed", error=str(init_exc))
+                return
+            tg_notifier = next(
+                (
+                    n
+                    for n in getattr(self.container_ref, "notifiers", [])
+                    if isinstance(n, TelegramNotifier)
+                ),
+                None,
+            )
+            if tg_notifier is not None:
+                tg_notifier.bot = self._bot
+                tg_notifier.rotator = self.rotator
+            log.warning("telegram_polling_restarted", backoff_sec=2.0)
+            await asyncio.sleep(2.0)
 
     async def stop(self) -> None:
         if self._task is not None:

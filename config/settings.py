@@ -121,6 +121,11 @@ class Settings(BaseSettings):
     discord_proxy_url: str = ""  # per-channel override; falls back to notify_proxy_url
     telegram_proxy_url: str = ""  # per-channel override; falls back to notify_proxy_url
     telegram_api_base_url: str = ""  # optional reverse-proxy of https://api.telegram.org
+    # Comma-separated pools of proxy strategies (e.g. local byedpi/ciadpi SOCKS5
+    # instances on ports 1081..1085). The pool wins over the single *_proxy_url.
+    notify_proxy_urls: str = ""
+    discord_proxy_urls: str = ""
+    telegram_proxy_urls: str = ""
 
     # --- Database ---
     database_url: str = "sqlite+aiosqlite:///./data/stalzone.db"
@@ -181,15 +186,47 @@ class Settings(BaseSettings):
         return out
 
     # --- effective proxy per notification channel (split routing) ---
+    @staticmethod
+    def _split_csv(raw: str) -> list[str]:
+        return [p.strip() for p in raw.split(",") if p.strip()]
+
+    def get_discord_proxies(self) -> list[str]:
+        """Ordered proxy-strategy pool for Discord traffic.
+
+        Priority: discord_proxy_urls -> notify_proxy_urls ->
+        discord_proxy_url -> notify_proxy_url.
+        """
+        return (
+            self._split_csv(self.discord_proxy_urls)
+            or self._split_csv(self.notify_proxy_urls)
+            or self._split_csv(self.discord_proxy_url)
+            or self._split_csv(self.notify_proxy_url)
+        )
+
+    def get_telegram_proxies(self) -> list[str]:
+        """Ordered proxy-strategy pool for Telegram traffic.
+
+        Priority: telegram_proxy_urls -> notify_proxy_urls ->
+        telegram_proxy_url -> notify_proxy_url.
+        """
+        return (
+            self._split_csv(self.telegram_proxy_urls)
+            or self._split_csv(self.notify_proxy_urls)
+            or self._split_csv(self.telegram_proxy_url)
+            or self._split_csv(self.notify_proxy_url)
+        )
+
     @property
     def discord_effective_proxy(self) -> str:
-        """Proxy URL for Discord traffic (per-channel override wins)."""
-        return self.discord_proxy_url or self.notify_proxy_url
+        """First (sticky) proxy URL for Discord traffic."""
+        proxies = self.get_discord_proxies()
+        return proxies[0] if proxies else ""
 
     @property
     def telegram_effective_proxy(self) -> str:
-        """Proxy URL for Telegram traffic (per-channel override wins)."""
-        return self.telegram_proxy_url or self.notify_proxy_url
+        """First (sticky) proxy URL for Telegram traffic."""
+        proxies = self.get_telegram_proxies()
+        return proxies[0] if proxies else ""
 
     @property
     def is_demo_mode(self) -> bool:

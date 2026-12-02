@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import sys
 from typing import Any
 
@@ -11,6 +12,18 @@ from structlog.contextvars import merge_contextvars
 
 MASK = "***"
 _SENSITIVE_KEYS = {"password", "token", "secret", "authorization", "api_key", "apikey"}
+
+# scheme://user:password@host[:port] -> mask the password part of proxy URLs.
+_URL_CREDENTIALS_RE = re.compile(r"(?P<scheme>[a-zA-Z][a-zA-Z0-9+.\-]*://)(?P<user>[^:/@\s]+):(?P<password>[^@\s/]+)@")
+
+
+def mask_url_credentials(text: str) -> str:
+    """Redact passwords inside URLs like ``socks5://user:pass@host:1080``.
+
+    Returns ``socks5://user:***@host:1080`` so proxy strategies can be logged
+    (rotation events, connection errors) without leaking credentials.
+    """
+    return _URL_CREDENTIALS_RE.sub(lambda m: f"{m.group('scheme')}{m.group('user')}:{MASK}@", text)
 
 
 def mask_sensitive(value: Any) -> Any:
@@ -29,7 +42,12 @@ def mask_sensitive(value: Any) -> Any:
 
 
 def mask_text(text: str, secrets: list[str]) -> str:
-    """Replace every known secret value occurring in ``text`` with a mask."""
+    """Replace every known secret value occurring in ``text`` with a mask.
+
+    Also redacts inline URL credentials (proxy URLs like
+    ``socks5://user:password@host:port``).
+    """
+    text = mask_url_credentials(text)
     for secret in secrets:
         if secret and secret in text:
             text = text.replace(secret, MASK)

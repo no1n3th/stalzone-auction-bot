@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
@@ -17,6 +18,7 @@ from config.settings import QUALITY_NAMES, Settings
 from models.events import EventType, NotificationEvent
 from models.lot import Lot
 from notify.base import BaseNotifier
+from notify.proxy_pool import ProxyRotator
 
 log = structlog.get_logger(__name__)
 
@@ -46,9 +48,23 @@ DLQFactory = Callable[[dict[str, Any]], Awaitable[None]]
 
 
 class DiscordNotifier(BaseNotifier):
-    """Sends rich embeds to one or more Discord webhooks."""
+    """Sends rich embeds to one or more Discord webhooks.
+
+    Split routing: when a proxy pool is configured (``discord_proxy_urls`` /
+    ``notify_proxy_urls``), webhook traffic goes through rotating SOCKS5/HTTP
+    proxies (local byedpi strategies); otherwise it is sent directly. The
+    shared ``session`` passed from the container is used only in direct mode.
+    """
 
     channel = "discord"
+
+    #: network-level failures that justify switching the DPI-bypass strategy
+    NETWORK_ERRORS: tuple[type[BaseException], ...] = (
+        aiohttp.ClientConnectorError,
+        aiohttp.ServerDisconnectedError,
+        TimeoutError,
+        OSError,
+    )
 
     def __init__(
         self,
@@ -69,6 +85,64 @@ class DiscordNotifier(BaseNotifier):
         self.template = Template(template_file.read_text(encoding="utf-8"))
         self._sent = 0
         self._failed = 0
+        # --- proxy pool (DPI bypass) for notification traffic only ---
+        try:
+            from aiohttp_socks import ProxyConnector, ProxyError
+
+            self.NETWORK_ERRORS = self.NETWORK_ERRORS + (ProxyError,)
+            self._proxy_connector_cls: Any = ProxyConnector
+        except ImportError:  # aiohttp-socks not installed -> direct only
+            self._proxy_connector_cls = None
+        self.rotator = ProxyRotator(settings.get_discord_proxies(), channel=self.channel)
+        self._proxy_session: aiohttp.ClientSession | None = None
+        if self.rotator.enabled and self._proxy_connector_cls is not None:
+            self._rebuild_proxy_session()
+            log.info(
+                "discord_proxy_enabled",
+                strategies=len(self.rotator.proxies),
+                proxy=self._masked_current(),
+            )
+        else:
+            log.info("discord_direct_route")
+
+    def _masked_current(self) -> str:
+        from utils.logging_config import mask_url_credentials
+
+        current = self.rotator.current_proxy
+        return mask_url_credentials(current) if current else ""
+
+    def _rebuild_proxy_session(self) -> None:
+        """(Re)create the long-lived proxy-backed session for the active strategy."""
+        proxy = self.rotator.current_proxy
+        if not proxy or self._proxy_connector_cls is None:
+            return
+        connector = self._proxy_connector_cls.from_url(proxy, rdns=True)
+        timeout = aiohttp.ClientTimeout(total=self.settings.api_timeout_sec)
+        self._proxy_session = aiohttp.ClientSession(
+            connector=connector, timeout=timeout, trust_env=False
+        )
+
+    def _active_session(self) -> aiohttp.ClientSession:
+        """Long-lived session for the current route (proxy or direct)."""
+        if self._proxy_session is not None and not self._proxy_session.closed:
+            return self._proxy_session
+        return self.session
+
+    async def _rotate_proxy(self, reason: str) -> None:
+        """Close the broken proxy session, switch strategy, reconnect."""
+        await self.rotator.rotate(reason)
+        if self._proxy_session is not None:
+            with contextlib.suppress(Exception):
+                await self._proxy_session.close()
+            self._proxy_session = None
+        self._rebuild_proxy_session()
+
+    async def aclose(self) -> None:
+        """Release the proxy session (the shared direct session is owned upstream)."""
+        if self._proxy_session is not None:
+            with contextlib.suppress(Exception):
+                await self._proxy_session.close()
+            self._proxy_session = None
 
     # ---------- embeds ----------
     def build_embed(
@@ -172,7 +246,13 @@ class DiscordNotifier(BaseNotifier):
         return 1.0
 
     async def _send_one(self, payload: dict[str, Any]) -> bool:
-        """Send one payload to every webhook; on 429 wait retry_after and retry."""
+        """Send one payload to every webhook; on 429 wait retry_after and retry.
+
+        Network-level failures (proxy/DPI drops, timeouts) trigger a proxy
+        strategy rotation and a reconnect-retry, up to ``len(proxies)``
+        attempts before the payload goes to the DLQ. HTTP 4xx/429 responses
+        never rotate the strategy (429 is handled via retry_after above).
+        """
         hooks = self.settings.discord_webhooks
         if not hooks:
             log.info("discord_no_webhook_skip")
@@ -181,9 +261,11 @@ class DiscordNotifier(BaseNotifier):
         for hook in hooks:
             body = {"embeds": [payload["embed"]]}
             attempts_left = 2  # up to 2 real retries after a 429 before DLQ
+            net_attempts = max(1, len(self.rotator.proxies)) if self.rotator.enabled else 1
             while True:
                 try:
                     chart_png = payload.get("chart_png")
+                    session = self._active_session()
                     if chart_png:
                         form = aiohttp.FormData()
                         form.add_field(
@@ -193,9 +275,9 @@ class DiscordNotifier(BaseNotifier):
                             "files[0]", chart_png, filename="chart.png",
                             content_type="image/png",
                         )
-                        resp_cm = self.session.post(hook, data=form)
+                        resp_cm = session.post(hook, data=form)
                     else:
-                        resp_cm = self.session.post(hook, json=body)
+                        resp_cm = session.post(hook, json=body)
                     async with resp_cm as resp:
                         if resp.status == 429 and attempts_left > 0:
                             retry_after = await self._extract_retry_after(resp)
@@ -208,7 +290,11 @@ class DiscordNotifier(BaseNotifier):
                             ok = False
                         else:
                             self._sent += 1
-                except (TimeoutError, aiohttp.ClientError) as exc:
+                except self.NETWORK_ERRORS as exc:
+                    net_attempts -= 1
+                    if self.rotator.enabled and net_attempts >= 0:
+                        await self._rotate_proxy(f"{type(exc).__name__}: {exc}")
+                        continue
                     log.error("discord_send_error", error=str(exc))
                     ok = False
                 break

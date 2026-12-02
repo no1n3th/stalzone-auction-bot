@@ -66,6 +66,15 @@ class StalcraftClient:
     ) -> None:
         self.settings = settings
         self.session = session
+        # Stalzone API traffic must always go DIRECT (minimal ping from the
+        # host region), ignoring system HTTP_PROXY/HTTPS_PROXY variables.
+        # aiohttp.ClientSession exposes trust_env as a read-only property, so
+        # we force the underlying private attribute when possible.
+        try:
+            if getattr(session, "trust_env", False):
+                setattr(session, "_trust_env", False)
+        except Exception:  # mocked/frozen sessions in tests
+            pass
         self.rate_limiter = rate_limiter
         self.breaker = breaker
         self.metrics = metrics
