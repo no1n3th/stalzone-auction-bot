@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import asyncio
-from pathlib import Path
+from datetime import UTC, datetime
 from typing import Any
 
 import structlog
 
 from analytics.seasonality import SeasonEngine
-from api.client import StalcraftClient, load_items_db_full
+from api.client import StalcraftClient
 from config.artifacts import ArtifactRegistry
 from config.settings import Settings
 from database.engine import Database
@@ -27,7 +27,15 @@ from notify.discord import DiscordNotifier
 from notify.feed import NotificationBus
 from scanner.filters import ScanContext, default_chain
 from utils.chart import render_price_chart
-from utils.notify_card import LOT_CARD_TITLE, icon_url_for, normalize_icon_url, rarity_hex, rarity_name
+from utils.notify_card import (
+    LOT_CARD_TITLE,
+    build_lot_card_fields,
+    footer_text,
+    icon_url_for,
+    normalize_icon_url,
+    rarity_hex,
+    rarity_name,
+)
 
 log = structlog.get_logger(__name__)
 
@@ -204,11 +212,34 @@ class AuctionScanner:
         item_name = ctx.artifact.name or self.item_display_name(lot.item_id) or lot.item_id
 
         event_type = EventType.MID_LOT if is_mid else EventType.LOT
+        # canonical card payload shared by every channel: Discord renders the
+        # same structure through build_embed(), Telegram receives it verbatim
+        # via event.fields["card"] (title + ordered fields + single footer).
+        has_own_avg = avg is not None and (not is_mid) and lot.upgrade == 0
+        card = {
+            "card": True,
+            "title": LOT_CARD_TITLE,
+            "color": rarity_hex(lot.quality),
+            "icon_url": icon_url,
+            "fields": build_lot_card_fields(
+                item_name=item_name,
+                upgrade=lot.upgrade,
+                quality=lot.quality,
+                price=lot.price,
+                next_price=next_price,
+                avg_price=avg,
+                fee_pct=self.settings.fee_pct,
+                db_records_count=db_records_count,
+                has_own_avg=has_own_avg,
+            ),
+            "footer": footer_text(db_records_count, datetime.now(UTC)),
+        }
         event = NotificationEvent(
             event_type=event_type,
             item_id=lot.item_id,
             title=f"{'Промежуточная заточка' if is_mid else LOT_CARD_TITLE}",
             fields={
+                "card": card,
                 "icon_url": icon_url,
                 "item_name": item_name,
                 "quality": lot.quality,

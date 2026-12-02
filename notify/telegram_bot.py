@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
@@ -230,13 +231,28 @@ class TelegramNotifier(BaseNotifier):
         if self.bot is None:
             log.info("telegram_no_bot_skip")
             return True
-        text = render_event_html(payload["renderable"])
+        renderable = payload["renderable"]
+        text = render_event_html(renderable)
         chart_png = payload.get("chart_png")
         photo: Any = None
+        photo_url: str | None = None
         if chart_png:
             from aiogram.types import BufferedInputFile
 
             photo = BufferedInputFile(bytes(chart_png), filename="chart.png")
+        else:
+            # no chart attached: send the item icon (EXBO URL) as the photo
+            # so every card stays visual; fall back to plain text on failure.
+            icon_url = ""
+            if isinstance(renderable, dict):
+                icon_url = str(renderable.get("icon_url") or "")
+            elif isinstance(renderable, str):
+                with contextlib.suppress(Exception):
+                    parsed = json.loads(renderable)
+                    if isinstance(parsed, dict):
+                        icon_url = str(parsed.get("icon_url") or "")
+            if icon_url.startswith("http"):
+                photo_url = icon_url
         ok = True
         network_errors = self._network_errors()
         for chat_id in await self.targets():
@@ -248,6 +264,25 @@ class TelegramNotifier(BaseNotifier):
                     if photo is not None:
                         caption = text[:TG_CAPTION_LIMIT]
                         await self.bot.send_photo(chat_id, photo=photo, caption=caption)
+                    elif photo_url is not None:
+                        caption = text[:TG_CAPTION_LIMIT]
+                        try:
+                            await self.bot.send_photo(
+                                chat_id, photo=photo_url, caption=caption
+                            )
+                        except network_errors:
+                            raise  # route problem: rotate proxy & retry below
+                        except Exception as exc:
+                            # Telegram failed to fetch the remote icon —
+                            # degrade gracefully to a plain text message.
+                            log.warning(
+                                "telegram_icon_photo_failed",
+                                chat_id=chat_id,
+                                error=str(exc),
+                            )
+                            await self.bot.send_message(
+                                chat_id, text, link_preview_options=None
+                            )
                     else:
                         await self.bot.send_message(
                             chat_id, text, link_preview_options=None

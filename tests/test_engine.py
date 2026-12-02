@@ -58,7 +58,7 @@ def make_settings(tmp_path) -> Settings:
     )
 
 
-def make_scanner(settings, session_factory, lots, tmp_path):
+def make_scanner(settings, session_factory, lots, tmp_path, notifiers=None):
     artifacts = ArtifactRegistry(Path("config/artifacts.yaml"))
     seasons_registry = SeasonRegistry(Path("config/seasons.yaml"))
     seasons = SeasonEngine(seasons_registry)
@@ -72,7 +72,7 @@ def make_scanner(settings, session_factory, lots, tmp_path):
         registry=artifacts,
         seasons=seasons,
         bus=bus,
-        notifiers=[],
+        notifiers=notifiers or [],
         metrics=metrics,
         preseason_provider=None,
     )
@@ -149,6 +149,117 @@ class TestScannerEngine:
 
         repo = MarketRepository(session)
         assert await repo.get_price("y5vw", 4, 0) == 800.0
+
+    async def test_event_carries_card_icon_and_db_count(self, session, session_factory, tmp_path):
+        """Profitable-lot events expose icon_url / db_records_count / card payload."""
+        settings = make_settings(tmp_path)
+        await seed_history(session, prices=[1000] * 5)
+        lots = [
+            {
+                "id": "lot-card",
+                "buyoutPrice": 300,
+                "amount": 1,
+                "additional": {"qlt": 4, "ptn": 0},
+            }
+        ]
+        scanner, bus, _m = make_scanner(settings, session_factory, lots, tmp_path)
+        received = []
+        bus.subscribe(lambda e: received.append(e) or _noop())
+        await scanner.scan_item("y5vw")
+        event = next(e for e in received if e.event_type == EventType.LOT)
+        assert event.fields["db_records_count"] == 5
+        assert event.fields["has_chart"] is False  # chart_enabled=False in settings
+        icon = event.fields["icon_url"]
+        assert icon.startswith(
+            "https://raw.githubusercontent.com/EXBO-Studio/stalcraft-database/main/ru/icons/"
+        )
+        assert icon.endswith(".png")
+        card = event.fields["card"]
+        assert card["card"] is True
+        assert card["title"] == "Выгодный лот обнаружен"
+        names = [f["name"] for f in card["fields"]]
+        assert names[:3] == ["Предмет", "Качество", "Цена выкупа"]
+        assert card["footer"].startswith("Мониторинг аукциона • База: 5 шт. • ")
+
+    async def test_resolve_icon_url_local_and_fallback(self, session_factory, tmp_path):
+        settings = make_settings(tmp_path)
+        scanner, _b, _m = make_scanner(settings, session_factory, [], tmp_path)
+        # local items DB icon wins when present (normalised to EXBO raw form)
+        scanner.item_icons = {"y5vw": "https://stalzone.com/items/icons/amulet/k3yv.png"}
+        url = scanner.resolve_icon_url("y5vw", "amulet")
+        assert url.startswith(
+            "https://raw.githubusercontent.com/EXBO-Studio/stalcraft-database/main/ru/icons/"
+        )
+        assert url.endswith(".png")
+        # no local entry -> canonical EXBO fallback URL built from the id
+        fallback = scanner.resolve_icon_url("abcd", "amulet")
+        assert fallback.endswith("/amulet/abcd.png")
+
+    async def test_chart_rule_gt_30_records(self, session, session_factory, tmp_path):
+        """Chart renders only when the DB tier history has strictly more than 30 rows."""
+        from notify.base import BaseNotifier
+
+        class CapturingNotifier(BaseNotifier):
+            channel = "capture"
+
+            def __init__(self):
+                self.captured: list = []
+
+            def render_event(self, event, item_name=""):
+                return {"title": event.title}
+
+            async def enqueue(self, key, renderable, detected_at, chart_png=None):
+                self.captured.append(chart_png)
+
+            async def run_sender(self, stop):
+                pass
+
+            async def replay_dlq(self, payloads):
+                return (0, 0)
+
+        lots = [
+            {
+                "id": "lot-chart",
+                "buyoutPrice": 300,
+                "amount": 1,
+                "additional": {"qlt": 4, "ptn": 0},
+            }
+        ]
+
+        async def run_scan(count: int):
+            settings = make_settings(tmp_path)
+            settings.chart_enabled = True
+            await seed_history(session, prices=[1000.0] * count)
+            notifier = CapturingNotifier()
+            scanner, _bus, _m = make_scanner(
+                settings, session_factory, lots, tmp_path, notifiers=[notifier]
+            )
+            render_calls: list = []
+
+            async def fake_render(lot, item_name=""):
+                render_calls.append((item_name, lot.quality, lot.upgrade))
+                return b"PNGDATA"
+
+            scanner._render_chart = fake_render  # type: ignore[method-assign]
+            await scanner.scan_item("y5vw")
+            return notifier, render_calls
+
+        # exactly 30 records -> NO chart (rule is strict > 30)
+        notifier30, calls30 = await run_scan(30)
+        assert calls30 == []
+        assert notifier30.captured == [None]
+
+        # 31 records -> chart attached with a human title + rarity colour path
+        notifier31, calls31 = await run_scan(31)
+        assert len(calls31) == 1
+        assert notifier31.captured == [b"PNGDATA"]
+
+    def test_chart_title_is_human_readable(self, session_factory, tmp_path):
+        settings = make_settings(tmp_path)
+        scanner, _b, _m = make_scanner(settings, session_factory, [], tmp_path)
+        title = scanner.chart_title("Кристалл Изнанки", 4, 15)
+        assert title == "Кристалл Изнанки • Исключительный (+15)"
+        assert scanner.chart_title("", 2, 0) == "? • Особый (+0)"
 
 
 async def _noop():
