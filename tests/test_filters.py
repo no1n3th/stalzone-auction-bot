@@ -261,6 +261,7 @@ class TestProfitFilter:
             avg_cache={(2, 0): 10_000.0},
             samples={(2, 0): 49, (2, 15): 50},
             market_min={(2, 0): 100.0},
+            min_sample_size=50,
         )
         assert not ProfitFilter().check(lot(price=100.0), ctx)
         # the exact 50th record unlocks the DB-average path again:
@@ -280,6 +281,7 @@ class TestProfitFilter:
             samples={(2, 0): 50, (2, 15): 11},
             market_min={(2, 15): 5000.0},
             market_group={(2, 15): [5000.0, 4750.0]},
+            min_sample_size=50,
         )
         from scanner.pricing import profit_pct
 
@@ -291,6 +293,7 @@ class TestProfitFilter:
             samples={(2, 0): 50, (2, 15): 11},
             market_min={(2, 15): 5000.0},
             market_group={(2, 15): [5000.0, 5000.0]},
+            min_sample_size=50,
         )
         assert not ProfitFilter().check(lot(upgrade=15, price=5000.0), ctx_same)
         # a competitor whose net profit stays BELOW the tier threshold:
@@ -300,6 +303,7 @@ class TestProfitFilter:
             samples={(2, 0): 50, (2, 15): 11},
             market_min={(2, 15): 5000.0},
             market_group={(2, 15): [5000.0, 6000.0]},
+            min_sample_size=50,
         )
         assert not ProfitFilter().check(lot(upgrade=15, price=5000.0), ctx_mid)
         # ...while 7500 gives (7125-5000)/5000 = 42.5 % >= 30 % -> passes
