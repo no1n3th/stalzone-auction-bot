@@ -201,7 +201,7 @@ class StalcraftClient:
         """GET /{region}/auction/{item_id}/history (case-sensitive item id)."""
         limit = max(1, min(limit, 200))
         data = await self._get_json(
-            self.settings.auction_history_path(item_id), params={"limit": limit}
+            self.settings.auction_history_path(item_id), params={"limit": limit, "additional": "true"}
         )
         if isinstance(data, dict):
             prices: list[dict[str, Any]] = data.get("prices", data.get("data")) or []

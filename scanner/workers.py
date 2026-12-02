@@ -69,6 +69,12 @@ async def history_sync_worker(container: Any, stop: asyncio.Event) -> None:
                             ptn=extra.get("ptn", entry.get("upgrade")),
                         )
                         continue
+                    raw_time = entry.get("time") or entry.get("created_at")
+                    created_at = None
+                    if isinstance(raw_time, str) and raw_time:
+                        from datetime import datetime
+                        with contextlib.suppress(ValueError):
+                            created_at = datetime.fromisoformat(raw_time.replace("Z", "+00:00"))
                     rows.append(
                         {
                             "item_id": item_id,
@@ -77,16 +83,37 @@ async def history_sync_worker(container: Any, stop: asyncio.Event) -> None:
                             "price": float(entry.get("price", 0) or 0),
                             "amount": int(entry.get("amount", 1) or 1),
                             "source": "history",
+                            "created_at": created_at,
                         }
                     )
                 if rows:
                     async with container.db.session() as session:
+                        from sqlalchemy import select
+                        from database.orm import AuctionHistoryRow
                         repo = HistoryRepository(
                             session,
                             rows_per_item=settings.history_rows_per_item,
                             cheapest_only=settings.history_cheapest_only,
                         )
-                        await repo.bulk_insert(rows)
+                        existing = set(
+                            (
+                                await session.execute(
+                                    select(
+                                        AuctionHistoryRow.quality,
+                                        AuctionHistoryRow.upgrade,
+                                        AuctionHistoryRow.price,
+                                        AuctionHistoryRow.created_at,
+                                    ).where(AuctionHistoryRow.item_id == item_id)
+                                )
+                            ).all()
+                        )
+                        fresh_rows = [
+                            r for r in rows
+                            if r.get("created_at") is None
+                            or (r["quality"], r["upgrade"], r["price"], r["created_at"]) not in existing
+                        ]
+                        if fresh_rows:
+                            await repo.bulk_insert(fresh_rows)
                     container.metrics.inc("history_rows", len(rows))
             except Exception as exc:
                 log.warning("history_sync_failed", item_id=item_id, error=str(exc))
