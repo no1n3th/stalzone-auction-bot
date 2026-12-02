@@ -140,29 +140,33 @@ def _pct_str(value: float | int | None) -> str:
         return "0.0"
 
 
-def icon_path_for(item_id: str, category_path: str = "amulet") -> str:
+def icon_path_for(item_id: str, category_path: str = "") -> str:
     """Full repo-relative icon path ``ru/icons/<category>/<id>.png``.
 
-    For artefacts the category already carries its sub-category
-    (``artefact/gravity`` — note the singular ``artefact`` folder), e.g.::
+    There is NO default ``amulet`` folder any more: the live run showed
+    ``.../ru/icons/amulet/y5vw.png`` returning 404 because artefact icons
+    actually live under ``ru/icons/artefact/{sub_category}/{item_id}.png``
+    (singular ``artefact``, five sub-categories: biochemical /
+    electrophysical / gravity / other_arts / thermal).  The caller must
+    supply the exact category path taken from the synced repository tree;
+    an empty category yields ``ru/icons/{item_id}.png`` rather than a
+    guessed (and broken) ``amulet`` path::
 
         icon_path_for("y5vw", "artefact/gravity")
         -> "ru/icons/artefact/gravity/y5vw.png"
     """
-    cat = (category_path or "amulet").strip("/")
-    if not cat.startswith(("amulet", "artefact")):
-        cat = f"amulet/{cat}"
-    return f"ru/icons/{cat}/{item_id}.png"
+    cat = (category_path or "").strip("/")
+    return f"ru/icons/{cat}/{item_id}.png" if cat else f"ru/icons/{item_id}.png"
 
 
-def icon_url_for(item_id: str, category_path: str = "amulet") -> str:
+def icon_url_for(item_id: str, category_path: str = "") -> str:
     """Icon URL in the EXBO stalzone-database GitHub repo (case-sensitive id).
 
-    Always a valid ``raw.githubusercontent.com`` URL built from the full
-    relative path — for artefacts exactly
-    ``.../stalzone-database/main/ru/icons/artefact/{sub_category}/{item_id}.png``
-    with ``sub_category`` one of biochemical / electrophysical / gravity /
-    other_arts / thermal.
+    Built verbatim from the exact repo-relative path — for artefacts
+    ``.../stalzone-database/main/ru/icons/artefact/{sub_category}/{item_id}.png``.
+    No ``amulet`` fallback is applied: without a known category the id is
+    simply placed directly under ``ru/icons/`` (the tree sync overwrites
+    such guesses with the real path as soon as it completes).
     """
     return f"https://raw.githubusercontent.com/{EXBO_REPO}/{EXBO_REF}/{icon_path_for(item_id, category_path)}"
 
@@ -229,8 +233,15 @@ def build_lot_card_fields(
     db_records_count: int | None = None,
     has_own_avg: bool = True,
     base_avg_price: float | None = None,
+    no_db_sales: bool = False,
 ) -> list[dict[str, Any]]:
-    """Strictly ordered Discord-embed fields for a profitable lot card."""
+    """Strictly ordered Discord-embed fields for a profitable lot card.
+
+    ``no_db_sales`` marks sharpened lots (+1..+15) that have zero sale rows
+    in the DB for their exact ``(quality, upgrade)`` tier: the displayed
+    average would really be somebody else's (stock +0) number, so the card
+    shows ``Н/Д (нет продаж)`` instead of a misleading price.
+    """
     fee_fmt = f"{fee_pct:g}"
     profit_next: float | None = None
     profit_next_pct: float | None = None
@@ -272,6 +283,13 @@ def build_lot_card_fields(
         else:
             profit_avg_value = "Н/Д (цена к стоку +0)"
 
+    avg_value = f"{money(avg_price)} руб." if avg_price is not None else "Н/Д"
+    if no_db_sales and upgrade > 0:
+        # zero DB rows for this exact (quality, upgrade): any inherited stock
+        # average belongs to +0, never to this sharpening — show an explicit
+        # "no sales" marker instead of somebody else's price.
+        avg_value = "Н/Д (нет продаж)"
+
     return [
         {
             "name": "Предмет",
@@ -302,7 +320,7 @@ def build_lot_card_fields(
         },
         {
             "name": "Средняя цена (БД)",
-            "value": (f"{money(avg_price)} руб." if avg_price is not None else "Н/Д"),
+            "value": avg_value,
             "inline": True,
         },
         {
