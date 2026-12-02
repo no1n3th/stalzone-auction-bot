@@ -29,7 +29,14 @@ _ZERO_ART = ArtifactConfig(item_id="_", name="_", category="illiquid")
 class WeightedScheduler:
     """Weighted scan scheduler with adaptive hot/cold polling.
 
-    Base intervals follow the configured weights:
+    Poll frequency is driven strictly by the artifact liquidity tier
+    (weight: S=5 -> A=4 -> B=3 -> C=2 -> D=1), so Tier S/A items are scanned
+    several times more often than Tier C/D ones::
+
+        interval = base_interval * illiquid_mult / weight
+
+    Registries without a tier table (legacy configs/tests) fall back to the
+    explicit profit-threshold weighting:
     interval = base * illiquid_mult * (threshold/30)  (30% -> x1, 50% -> x1.67,
     200% -> x6.67); illiquid without threshold -> base * default_weight (x6.67).
 
