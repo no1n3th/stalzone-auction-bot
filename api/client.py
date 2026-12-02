@@ -341,7 +341,7 @@ class StalcraftClient:
                     "icon_url": (
                         f"{ITEMS_DB_RAW_BASE}/{icon_path}"
                         if icon_path
-                        else icon_url_for(item_id, icon_category)
+                        else _fallback_artefact_icon_url(item_id, icon_category)
                     ),
                 }
                 if icon_path:
@@ -382,7 +382,7 @@ class StalcraftClient:
                 "icon_url": (
                     f"{ITEMS_DB_RAW_BASE}/{icon_path}"
                     if icon_path
-                    else icon_url_for(item_id, icon_category)
+                    else _fallback_artefact_icon_url(item_id, icon_category)
                 ),
             }
             if icon_path:
@@ -544,6 +544,30 @@ def _resolve_icon_path(icons: dict[str, str], item_id: str) -> str:
         if str(iid).lower() == lowered and pth:
             return str(pth)
     return ""
+
+
+def _fallback_artefact_icon_url(item_id: str, category_path: str = "") -> str:
+    """Direct raw artefact icon URL for items missing from the GitHub tree.
+
+    Priority: an ``artefact/{sub}`` segment inside the item's own category
+    path (real repo layout) -> the curated id -> sub-category map -> the
+    generic ``other_arts`` folder. Never returns a guessed ``amulet`` path:
+    the URL always points at one of the five real artefact sub-categories.
+    """
+    from scanner.engine import icon_category_for_id
+    from utils.notify_card import ARTEFACT_SUBCATEGORIES, artifact_icon_url
+
+    sub = ""
+    parts = [p for p in str(category_path or "").split("/") if p]
+    if "artefact" in parts:
+        idx = len(parts) - 1 - parts[::-1].index("artefact")
+        if idx + 1 < len(parts):
+            candidate = parts[idx + 1].lower()
+            if candidate in ARTEFACT_SUBCATEGORIES:
+                sub = candidate
+    if not sub:
+        sub = icon_category_for_id(item_id)
+    return artifact_icon_url(item_id, sub)
 
 
 def _extract_item_name(item: dict[str, Any], fallback: str = "") -> str:

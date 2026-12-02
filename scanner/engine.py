@@ -30,6 +30,7 @@ from notify.feed import NotificationBus
 from scanner.filters import ProfitFilter, ScanContext, default_chain
 from utils.chart import MIN_CHART_BUCKETS, aggregate_price_buckets, render_price_chart
 from utils.notify_card import (
+    ARTEFACT_SUBCATEGORIES,
     LOT_CARD_TITLE,
     artifact_icon_url,
     build_lot_card_fields,
@@ -151,7 +152,25 @@ class AuctionScanner:
                     stored = path
                     break
         if not stored:
-            return None
+            # No synced GitHub path for this item: build the raw icon URL
+            # DIRECTLY from the artefact's declared sub-category — first the
+            # registry config (icon_category in config/artifacts.yaml), then
+            # the curated id -> folder map. Icons resolve from millisecond
+            # zero of the run, without waiting for items-db sync to finish.
+            art = self.registry.get(item_id)
+            sub_category = getattr(art, "icon_category", None) or ""
+            if sub_category and str(sub_category).lower() not in ARTEFACT_SUBCATEGORIES:
+                sub_category = ""
+            if not sub_category:
+                lowered = str(item_id or "").strip().lower()
+                for iid, cfg in ((a.item_id, a) for a in self.registry.all()):
+                    cfg_sub = getattr(cfg, "icon_category", None) or ""
+                    if str(iid).lower() == lowered and cfg_sub:
+                        sub_category = cfg_sub
+                        break
+            if not sub_category:
+                sub_category = icon_category_for_id(item_id)
+            return artifact_icon_url(item_id, sub_category)
         url = normalize_icon_url(stored, item_id)
         if item_id and item_id not in url:
             # The repository file name may differ from the Stalzone API id by
@@ -285,8 +304,19 @@ class AuctionScanner:
         )
 
         for lot in lots:
-            if all(f.check(lot, ctx) for f in self.filters):
-                await self._on_profitable(lot, ctx, is_mid=lot.upgrade not in art.upgrades)
+            if not all(f.check(lot, ctx) for f in self.filters):
+                continue
+            # In-batch anti-duplicate: claim the content signature AT THE
+            # MOMENT THE FILTERS PASS — before queueing the notification.
+            # Two identical lots (e.g. the same artefact at 379 999 twice in
+            # one scan page) must never be dispatched as duplicates: the DB
+            # sent-lots table is only written inside _on_profitable, so the
+            # in-memory set below is what actually suppresses the twin.
+            sig = lot.content_signature
+            if sig in sent_content_sigs:
+                continue
+            sent_content_sigs.add(sig)
+            await self._on_profitable(lot, ctx, is_mid=lot.upgrade not in art.upgrades)
 
         await self._check_dip_buy(item_id, lots)
 
