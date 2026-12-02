@@ -80,6 +80,7 @@ class Settings(BaseSettings):
     history_sync_interval_sec: float = 900
 
     # --- Meta analytics ---
+    meta_monitor_enabled: bool = False
     dump_drop_pct: float = 20.0
     dump_window_hours: int = 24
     meta_exit_min_lots: int = 10

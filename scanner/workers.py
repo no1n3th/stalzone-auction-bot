@@ -165,6 +165,8 @@ async def _publish_events(container: Any, events: list[NotificationEvent]) -> No
 
 async def meta_monitor_worker(container: Any, stop: asyncio.Event) -> None:
     settings = container.settings
+    if not getattr(settings, "meta_monitor_enabled", False):
+        return
     thresholds = MetaThresholds(
         dump_drop_pct=settings.dump_drop_pct,
         dump_window_hours=settings.dump_window_hours,
