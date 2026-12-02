@@ -243,6 +243,21 @@ class HistoryRepository:
                 w = fast_adapt_weight
                 avg = (avg + recent_avg * (w - 1.0)) / w
             cache[key] = avg
+
+        # Monotonicity guard per quality: the average sale price of a lower
+        # upgrade level can never exceed the minimum known average among the
+        # higher sharpening levels of the same quality (live bug: an overpay
+        # outlier made Магма (+0) average 5.4M while +15 sold for less).
+        by_quality: dict[int, dict[int, float]] = {}
+        for (quality, upgrade), avg in cache.items():
+            by_quality.setdefault(quality, {})[upgrade] = avg
+        for quality, levels in by_quality.items():
+            for upgrade, avg in list(levels.items()):
+                higher = [v for u, v in levels.items() if u > upgrade]
+                if higher:
+                    cap = min(higher)
+                    if avg > cap:
+                        cache[(quality, upgrade)] = cap
         return cache
 
     async def window_avg(

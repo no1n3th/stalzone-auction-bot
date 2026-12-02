@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 from config.artifacts import ArtifactConfig
 from models.lot import Lot
 from scanner.filters import (
@@ -225,3 +227,109 @@ class TestProfitFilter:
         # quality 0 -> threshold 15%; avg 1000, fee 5%: need price <= 826
         assert ProfitFilter().check(lot(quality=0, price=800.0), ctx)
         assert not ProfitFilter().check(lot(quality=0, price=900.0), ctx)
+
+
+class TestHardIsolationAndLossBan:
+    """Live-run regressions: cross-level competitor leakage and loss lots."""
+
+    def test_magma_plus0_never_sees_plus15_as_next_competitor(self):
+        # live bug: Магма (+0) за 9 998 888 получила "Следующий лот"
+        # 11 999 999 от Магма (+15) — levels must never be mixed
+        ctx = make_ctx(
+            avg_cache={(2, 0): 10_000_000.0},
+            samples={(2, 0): 10},
+            market_min={(2, 0): 9_998_888.0, (2, 15): 11_999_999.0},
+            market_group={
+                (2, 0): [9_998_888.0],
+                (2, 15): [11_999_999.0],
+            },
+        )
+        assert not ProfitFilter()._next_competitor_profitable(
+            lot(upgrade=0, price=9_998_888.0), ctx, 30.0
+        )
+        prices = ProfitFilter._own_level_prices(ctx, lot(upgrade=0, price=9_998_888.0))
+        assert 11_999_999.0 not in prices
+        # no same-level competitor above the buyout -> "Нет конкурентов"
+        assert ProfitFilter().check(lot(upgrade=0, price=9_998_888.0), ctx) is False
+
+    def test_own_avg_matching_stock_is_not_own_stats(self):
+        # a pricing cache that shares one average across neighbouring levels
+        # must not fake "own statistics" for a sharpened lot
+        ctx = make_ctx(
+            avg_cache={(2, 0): 1000.0, (2, 7): 1000.0},
+            samples={(2, 0): 10, (2, 7): 10},
+        )
+        assert ProfitFilter._own_avg(ctx, 2, 7) is None
+
+    def test_negative_db_profit_rejected_despite_expensive_competitor(self):
+        # live bug: "Глаз бури (+0)" за 1.5 млн при средней БД 1.42 млн
+        # (-9.5 %) прошёл только из-за одного завышенного конкурента на рынке
+        ctx = make_ctx(
+            avg_cache={(2, 0): 1_420_000.0},
+            samples={(2, 0): 10},
+            market_min={(2, 0): 1_500_000.0},
+            market_group={(2, 0): [1_500_000.0, 3_000_000.0]},
+        )
+        l = lot(price=1_500_000.0)
+        from scanner.pricing import profit_pct
+
+        assert profit_pct(1_420_000.0, 1_500_000.0, ctx.fee) == pytest.approx(-9.5, abs=1.0)
+        assert ProfitFilter().check(l, ctx) is False
+
+    def test_plus15_below_tier_threshold_rejected(self):
+        # +15 uses the 1.0x tier threshold; competitor profit below it fails
+        ctx = make_ctx(
+            avg_cache={(2, 15): 4500.0},
+            samples={(2, 15): 10},
+            market_group={(2, 15): [4600.0]},
+        )
+        # own profit: 4500*0.95-4700 < 0 -> hard ban even vs competitor
+        assert ProfitFilter().check(lot(upgrade=15, price=4700.0), ctx) is False
+        # own profit ~ -5 % -> rejected regardless of the next competitor
+        ctx_neg = make_ctx(
+            avg_cache={(2, 15): 4300.0},
+            samples={(2, 15): 10},
+            market_group={(2, 15): [4500.0, 4550.0]},
+        )
+        assert ProfitFilter().check(lot(upgrade=15, price=4500.0), ctx_neg) is False
+
+    def test_mid_without_stats_requires_clearing_raised_threshold(self):
+        # +10 without own stats: next competitor at +0.7% net profit is far
+        # below the x1.6 raised tier threshold -> rejected
+        ctx = make_ctx(
+            avg_cache={(2, 0): 1000.0},
+            samples={(2, 0): 10},
+            market_group={(2, 10): [1000.0, 1100.0]},
+        )
+        assert ProfitFilter().check(lot(upgrade=10, price=1000.0), ctx) is False
+
+    def test_stock_negative_db_profit_rejected_despite_competitor(self):
+        # hard ban for lvl == 0: "Глаз бури (+0)" за 1.5 млн при средней БД
+        # 1.42 млн (профит -9.5 %) must NEVER pass — neither via P_ref(0)
+        # nor via an inflated same-level market competitor
+        ctx = make_ctx(
+            avg_cache={(2, 0): 1_420_000.0},
+            samples={(2, 0): 10},
+            market_min={(2, 0): 1_500_000.0},
+            market_group={(2, 0): [1_500_000.0, 3_000_000.0]},
+        )
+        from scanner.pricing import profit_pct
+
+        assert profit_pct(1_420_000.0, 1_500_000.0, ctx.fee) == pytest.approx(-9.5, abs=1.0)
+        assert ProfitFilter().check(lot(upgrade=0, price=1_500_000.0), ctx) is False
+        # zero-profit boundary is banned as well (profit <= 0 -> reject)
+        ctx_zero = make_ctx(
+            avg_cache={(2, 0): 1000.0},
+            samples={(2, 0): 10},
+            market_min={(2, 0): 1000.0},
+            market_group={(2, 0): [1000.0, 5000.0]},
+        )
+        assert ProfitFilter().check(lot(upgrade=0, price=950.0), ctx_zero) is False
+        # sanity: a genuinely cheap stock lot still passes normally
+        ctx_ok = make_ctx(
+            avg_cache={(2, 0): 1000.0},
+            samples={(2, 0): 10},
+            market_min={(2, 0): 500.0},
+            market_group={(2, 0): [500.0]},
+        )
+        assert ProfitFilter().check(lot(upgrade=0, price=500.0), ctx_ok) is True

@@ -164,3 +164,38 @@ class TestRollupPrune:
         await repo.add_sale("a", 4, 0, 100.0)
         stats = await repo.get_stats()
         assert stats["rows"] == 1 and stats["items"] == 1
+
+
+class TestPriceCacheMonotonicity:
+    """get_price_cache caps lower sharpening levels by the cheapest known
+    higher-level average of the same quality (live bug: an overpay outlier
+    made Магма (+0) average 5.4M while +15 sold for less)."""
+
+    async def test_plus14_capped_by_plus15(self, session):
+        repo = HistoryRepository(session)
+        # +14 sells inflated above +15 due to a single overpay-style cluster
+        await _fill(repo, item="magma", q=4, u=14, prices=[300e6, 310e6, 295e6, 305e6])
+        await _fill(repo, item="magma", q=4, u=15, prices=[250e6, 240e6, 260e6, 255e6])
+        cache = await repo.get_price_cache("magma")
+        assert cache[(4, 15)] == pytest.approx(251_250_000.0)
+        # +14 robust avg (~302.5M) must be capped down to the +15 average
+        assert cache[(4, 14)] == pytest.approx(cache[(4, 15)])
+
+    async def test_monotonic_series_untouched(self, session):
+        repo = HistoryRepository(session)
+        await _fill(repo, item="rose", q=4, u=0, prices=[100.0, 102.0, 98.0, 101.0])
+        await _fill(repo, item="rose", q=4, u=15, prices=[500.0, 510.0, 490.0, 505.0])
+        cache = await repo.get_price_cache("rose")
+        assert cache[(4, 0)] == pytest.approx(100.25)
+        assert cache[(4, 15)] == pytest.approx(501.25)
+
+    async def test_cap_propagates_downward_chain(self, session):
+        repo = HistoryRepository(session)
+        await _fill(repo, item="chain", q=4, u=13, prices=[400.0, 410.0, 390.0, 405.0])
+        await _fill(repo, item="chain", q=4, u=14, prices=[350.0, 360.0, 340.0, 355.0])
+        await _fill(repo, item="chain", q=4, u=15, prices=[300.0, 310.0, 290.0, 305.0])
+        cache = await repo.get_price_cache("chain")
+        # +13 capped by min(+14, +15); +14 capped by +15; +15 untouched
+        assert cache[(4, 15)] == pytest.approx(301.25)
+        assert cache[(4, 14)] == pytest.approx(301.25)
+        assert cache[(4, 13)] == pytest.approx(301.25)

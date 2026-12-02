@@ -250,7 +250,14 @@ def normalize_icon_url(url: str | None, item_id: str = "") -> str:
     text = str(url)
     match = re.search(r"/icons/(?P<cat>.+?)/(?P<fid>[^/]+)\.png", text)
     if match and item_id:
-        return icon_url_for(item_id, match.group("cat"))
+        url = icon_url_for(item_id, match.group("cat"))
+        fid = match.group("fid")
+        if fid.lower() == str(item_id).lower() and fid != item_id:
+            # repo file name may differ from the API id by letter case
+            # (live bug: y5vw.png vs Y5VW); raw URLs are case-sensitive, so
+            # prefer the exact repository spelling for the file segment
+            url = url.replace(f"/{item_id}.png", f"/{fid}.png")
+        return url
     # full repo-relative path stored in items_db ("icon_path")
     rel = _normalize_icon_prefix(text) if not text.startswith("http") else text
     if not text.startswith("http"):
