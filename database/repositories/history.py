@@ -257,6 +257,36 @@ class HistoryRepository:
         rows = (await self.session.execute(stmt)).all()
         return [(str(d), float(avg), int(vol or 0)) for d, avg, vol in rows]
 
+    async def sale_points(
+        self, item_id: str, quality: int, upgrade: int, days: int = 30
+    ) -> list[tuple[datetime, float, int]]:
+        """Raw ``(sold_at, price, amount)`` sale points, oldest first.
+
+        Keeps intra-day granularity so charted sales on the same day do not
+        collapse into a single vertical line.
+        """
+        since = datetime.now(UTC) - timedelta(days=days)
+        stmt = (
+            select(AuctionHistoryRow.created_at, AuctionHistoryRow.price,
+                   AuctionHistoryRow.amount)
+            .where(
+                AuctionHistoryRow.item_id == item_id,
+                AuctionHistoryRow.quality == quality,
+                AuctionHistoryRow.upgrade == upgrade,
+                AuctionHistoryRow.created_at >= since,
+            )
+            .order_by(AuctionHistoryRow.created_at.asc(), AuctionHistoryRow.id.asc())
+        )
+        rows = (await self.session.execute(stmt)).all()
+        out: list[tuple[datetime, float, int]] = []
+        for created_at, price, amount in rows:
+            if created_at is None:
+                continue
+            if created_at.tzinfo is None:
+                created_at = created_at.replace(tzinfo=UTC)
+            out.append((created_at, float(price), max(1, int(amount or 1))))
+        return out
+
     async def rollup_daily(self, day: str | None = None) -> int:
         """Aggregate raw rows into daily_rollup for the given UTC day (default: yesterday)."""
         if day is None:

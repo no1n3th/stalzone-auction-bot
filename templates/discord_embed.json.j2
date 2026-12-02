@@ -1,17 +1,20 @@
 {
   "title": {{ title | tojson }},
   "color": {{ color | default(3066993) }},
-  "thumbnail": {"url": {{ icon_url | default("") | tojson }}},
+{% if icon_url %}
+  "thumbnail": {"url": {{ icon_url | tojson }}},
+{% endif %}
   "fields": [
-    {"name": "Предмет", "value": {{ title | tojson }}, "inline": false},
-    {"name": "Качество", "value": {{ quality | tojson }}, "inline": true},
-    {"name": "Цена выкупа", "value": {{ (buyout_price ~ " руб.") | tojson }}, "inline": false},
-    {"name": "Следующий лот (-{{ fee_pct }}%)", "value": {{ (next_price ~ " руб." if next_price is not none else "—") | tojson }}, "inline": true},
-    {"name": "Профит со следующего", "value": {{ (profit_next ~ " руб." if profit_next is not none else "—") | tojson }}, "inline": true},
-    {"name": "Цена сейчас (мин)", "value": {{ (market_min ~ " руб." if market_min is not none else "—") | tojson }}, "inline": true},
-    {"name": "Средняя цена (продажи)", "value": {{ (avg_price ~ " руб." if avg_price is not none else "—") | tojson }}, "inline": true},
-    {"name": "Профит от средней (-{{ fee_pct }}%)", "value": {{ (profit_avg_pct ~ "%" if profit_avg_pct is not none else "—") | tojson }}, "inline": true}
+    {"name": "🏷️ Предмет", "value": {{ item_label | tojson }}, "inline": true},
+    {"name": "✨ Редкость", "value": {{ rarity | tojson }}, "inline": true},
+    {"name": "🔧 Заточка", "value": {{ upgrade | tojson }}, "inline": true},
+    {"name": "💰 Цена выкупа", "value": **{{ buyout_price | tojson }}**, "inline": false},
+    {"name": "⚔️ Следующий лот", "value": {{ next_price | tojson }}, "inline": true},
+    {"name": "📈 Чистая выгода (-{{ fee_pct }}% комиссия)", "value": {{ profit_next | tojson }}, "inline": true},
+    {"name": "🧱 Цена сейчас (мин)", "value": {{ market_min | tojson }}, "inline": true},
+    {"name": "📊 Средняя цена (продажи)", "value": {{ avg_price | tojson }}, "inline": true},
+    {"name": {{ avg_field_name | tojson }}, "value": {{ avg_field_value | tojson }}, "inline": true}
   ],
-  "footer": {"text": "Stalzone Bot"},
+  "footer": {"text": "Stalzone Auction Bot"},
   "timestamp": {{ timestamp | tojson }}
 }
