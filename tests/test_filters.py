@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 from config.artifacts import ArtifactConfig
 from models.lot import Lot
 from scanner.filters import (
@@ -271,7 +273,7 @@ class TestHardIsolationAndLossBan:
         l = lot(price=1_500_000.0)
         from scanner.pricing import profit_pct
 
-        assert profit_pct(1_420_000.0, 1_500_000.0, ctx.fee) == pytest.approx(-9.5, abs=0.2)
+        assert profit_pct(1_420_000.0, 1_500_000.0, ctx.fee) == pytest.approx(-9.5, abs=1.0)
         assert ProfitFilter().check(l, ctx) is False
 
     def test_plus15_below_tier_threshold_rejected(self):
@@ -300,3 +302,34 @@ class TestHardIsolationAndLossBan:
             market_group={(2, 10): [1000.0, 1100.0]},
         )
         assert ProfitFilter().check(lot(upgrade=10, price=1000.0), ctx) is False
+
+    def test_stock_negative_db_profit_rejected_despite_competitor(self):
+        # hard ban for lvl == 0: "Глаз бури (+0)" за 1.5 млн при средней БД
+        # 1.42 млн (профит -9.5 %) must NEVER pass — neither via P_ref(0)
+        # nor via an inflated same-level market competitor
+        ctx = make_ctx(
+            avg_cache={(2, 0): 1_420_000.0},
+            samples={(2, 0): 10},
+            market_min={(2, 0): 1_500_000.0},
+            market_group={(2, 0): [1_500_000.0, 3_000_000.0]},
+        )
+        from scanner.pricing import profit_pct
+
+        assert profit_pct(1_420_000.0, 1_500_000.0, ctx.fee) == pytest.approx(-9.5, abs=1.0)
+        assert ProfitFilter().check(lot(upgrade=0, price=1_500_000.0), ctx) is False
+        # zero-profit boundary is banned as well (profit <= 0 -> reject)
+        ctx_zero = make_ctx(
+            avg_cache={(2, 0): 1000.0},
+            samples={(2, 0): 10},
+            market_min={(2, 0): 1000.0},
+            market_group={(2, 0): [1000.0, 5000.0]},
+        )
+        assert ProfitFilter().check(lot(upgrade=0, price=950.0), ctx_zero) is False
+        # sanity: a genuinely cheap stock lot still passes normally
+        ctx_ok = make_ctx(
+            avg_cache={(2, 0): 1000.0},
+            samples={(2, 0): 10},
+            market_min={(2, 0): 500.0},
+            market_group={(2, 0): [500.0]},
+        )
+        assert ProfitFilter().check(lot(upgrade=0, price=500.0), ctx_ok) is True

@@ -107,10 +107,13 @@ class AuctionScanner:
             # letter case (live bug: y5vw.png vs Y5VW): raw.githubusercontent
             # URLs are case-sensitive, so rewrite the id segment to the exact
             # API casing to avoid a 404 thumbnail.
-            for iid in self.item_icons:
-                if str(iid).lower() == str(item_id).lower():
-                    url = url.replace(f"/{iid}.png", f"/{item_id}.png")
-                    break
+            # keep the EXACT repository file spelling (raw.githubusercontent
+            # is case-sensitive: y5vw.png exists, Y5VW.png 404s) — rewrite an
+            # API-cased id segment back to the stored tree path's casing
+            tail = url.rsplit("/", 1)[-1]
+            stem = tail[:-4] if tail.endswith(".png") else tail
+            if stem != item_id:
+                url = url[: -len(tail)] + f"{stem}.png"
         return url
 
     async def scan_item(self, item_id: str) -> None:

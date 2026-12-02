@@ -221,6 +221,25 @@ class TestScannerEngine:
         # no stored path -> None (NO guessed "amulet" fallback: it 404s live)
         assert scanner.resolve_icon_url("abcd", "amulet") is None
 
+    async def test_resolve_icon_url_case_insensitive(self, session_factory, tmp_path):
+        """Live bug: Stalzone API ids like ``Y5VW`` vs repo file ``y5vw.png``.
+
+        resolve_icon_url must find the stored lowercase icon path regardless
+        of the id casing supplied by the scanner and never fall back to a
+        guessed ``amulet`` folder.
+        """
+        settings = make_settings(tmp_path)
+        scanner, _b, _m = make_scanner(settings, session_factory, [], tmp_path)
+        scanner.item_icons = {"y5vw": "global/icons/artefact/biochemical/y5vw.png"}
+        url = scanner.resolve_icon_url("Y5VW", "amulet")
+        assert url == (
+            "https://raw.githubusercontent.com/EXBO-Studio/stalzone-database/"
+            "main/global/icons/artefact/biochemical/y5vw.png"
+        )
+        # mirrored uppercase key resolves too
+        scanner.item_icons = {"Y5VW": "global/icons/artefact/biochemical/y5vw.png"}
+        assert scanner.resolve_icon_url("y5vw") == url
+
     async def test_chart_rule_gt_30_records(self, session, session_factory, tmp_path):
         """Chart renders only when the DB tier history has strictly more than 30 rows."""
         from notify.base import BaseNotifier

@@ -332,13 +332,20 @@ class StalcraftClient:
                 icon_category = StalcraftClient._item_icon_category(
                     item_id, category_path, icons
                 )
+                icon_path = _resolve_icon_path(icons, item_id)
                 entry: dict[str, Any] = {
                     "name": _extract_item_name(item, fallback=item_id),
                     "category": category_path,
-                    "icon_url": icon_url_for(item_id, icon_category),
+                    # exact tree path wins over the id-cased guess (raw URLs
+                    # are case-sensitive: y5vw.png != Y5VW.png -> 404)
+                    "icon_url": (
+                        f"{ITEMS_DB_RAW_BASE}/{icon_path}"
+                        if icon_path
+                        else icon_url_for(item_id, icon_category)
+                    ),
                 }
-                if icons.get(item_id):
-                    entry["icon_path"] = icons[item_id]
+                if icon_path:
+                    entry["icon_path"] = icon_path
                 cached_db[item_id] = entry
                 updated += 1
         return updated
@@ -368,13 +375,18 @@ class StalcraftClient:
             if not isinstance(item, dict):
                 return
             icon_category = self._item_icon_category(item_id, category_path, icons)
+            icon_path = _resolve_icon_path(icons, item_id)
             entry: dict[str, Any] = {
                 "name": _extract_item_name(item, fallback=item_id),
                 "category": category_path,
-                "icon_url": icon_url_for(item_id, icon_category),
+                "icon_url": (
+                    f"{ITEMS_DB_RAW_BASE}/{icon_path}"
+                    if icon_path
+                    else icon_url_for(item_id, icon_category)
+                ),
             }
-            if icons.get(item_id):
-                entry["icon_path"] = icons[item_id]
+            if icon_path:
+                entry["icon_path"] = icon_path
             cached_db[item_id] = entry
             done_count += 1
 
@@ -509,6 +521,29 @@ class StalcraftClient:
         new_ids = sorted(set(cached_db) - prev_ids)
         log.info("items_db_synced", count=len(cached_db), updated=updated, new_items=len(new_ids))
         return len(cached_db), new_ids
+
+
+def _resolve_icon_path(icons: dict[str, str], item_id: str) -> str:
+    """Case-insensitive lookup of an item's exact repo icon path.
+
+    ``build_artefact_icon_map`` registers every tree file under both its
+    original and lowercase spellings; Stalzone API ids can differ from the
+    repository file names by letter case (y5vw.png vs Y5VW), so items_db
+    must always receive the *exact* tree path regardless of id casing.
+    """
+    if not icons:
+        return ""
+    direct = icons.get(item_id)
+    if direct:
+        return str(direct)
+    lowered = str(item_id).lower()
+    direct = icons.get(lowered)
+    if direct:
+        return str(direct)
+    for iid, pth in icons.items():
+        if str(iid).lower() == lowered and pth:
+            return str(pth)
+    return ""
 
 
 def _extract_item_name(item: dict[str, Any], fallback: str = "") -> str:

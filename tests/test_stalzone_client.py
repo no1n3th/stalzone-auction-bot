@@ -220,3 +220,50 @@ def test_extract_item_name_fallbacks() -> None:
     assert _extract_item_name({"name": {"lines": {"ru": "R", "en": "E"}}}) == "R"
     assert _extract_item_name({"name": {"lines": {"en": "E"}}}) == "E"
     assert _extract_item_name({}, fallback="IDx") == "IDx"
+
+
+class TestItemIconResolution:
+    """Icon paths from the GitHub tree are matched case-insensitively:
+    Stalzone API ids like ``Y5VW`` must resolve to repo files like
+    ``global/icons/artefact/biochemical/y5vw.png``."""
+
+    async def test_lowercase_tree_file_matches_uppercase_item_id(
+        self, tmp_path: Any
+    ) -> None:
+        s = make_settings()
+        tree = {
+            "tree": [
+                {"path": "ru/items/artefact/biochemical/Y5VW.json", "type": "blob", "sha": "a1"},
+                {"path": "global/icons/artefact/biochemical/y5vw.png", "type": "blob", "sha": "b2"},
+            ]
+        }
+        item = {"name": {"lines": {"ru": "Солнце"}}}
+        session = FakeSession([FakeResp(200, tree), FakeResp(200, item)])
+        client = StalcraftClient(s, session)  # type: ignore[arg-type]
+        dest = tmp_path / "items_db.json"
+        count, new_ids = await client.sync_items_db(dest, sha_cache_path=tmp_path / "sha.json")
+        assert count == 1 and new_ids == ["Y5VW"]
+        db = json.loads(dest.read_text(encoding="utf-8"))
+        # original API casing is preserved for the item key...
+        assert db["Y5VW"]["name"] == "Солнце"
+        # ...while the icon path is resolved ignoring the file-name case
+        assert db["Y5VW"]["icon_path"] == "global/icons/artefact/biochemical/y5vw.png"
+        assert (
+            db["Y5VW"]["icon_url"]
+            == f"{ITEMS_DB_RAW_BASE}/global/icons/artefact/biochemical/y5vw.png"
+        )
+
+    def test_build_artefact_icon_map_is_case_insensitive(self) -> None:
+        tree = {
+            "tree": [
+                {"path": "global/icons/artefact/thermal/mOrOz.png", "type": "blob"},
+                {"path": "global/icons/artefact/gravity/RN1Z.png", "type": "blob"},
+                {"path": "global/icons/amulet/legacy.png", "type": "blob"},
+            ]
+        }
+        mapping = StalcraftClient.build_artefact_icon_map(tree["tree"])
+        keys = {k.lower(): v for k, v in mapping.items()}
+        assert keys["moroz"] == "global/icons/artefact/thermal/mOrOz.png"
+        assert keys["rn1z"] == "global/icons/artefact/gravity/RN1Z.png"
+        assert all(not v.startswith("ru/icons/") for v in mapping.values())
+        assert all(not v.startswith("global/icons/amulet/") for v in mapping.values())

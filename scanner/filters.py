@@ -175,20 +175,32 @@ class ProfitFilter(Filter):
             # via a profitable next competitor of the very same (q, lvl), and
             # is rejected outright when no such competitor exists.
             samples = ctx.sample(q, lvl)
+            known_avg = avg_own
+            if known_avg is not None and profit_pct(known_avg, lot.price, ctx.fee) <= 0.0:
+                # The DB knows a real (non-stock) average for this exact
+                # (quality, upgrade) tier: a NEGATIVE/zero net profit against
+                # it disqualifies the lot outright — no inflated market
+                # competitor can rescue it (live bug: "Глаз бури (+0)" за
+                # 1.5 млн при средней БД 1.42 млн (-9.5 %) прошёл только из-за
+                # одного дорогого следующего лота на аукционе).
+                return False
             if avg_own is None or samples < ctx.min_sample_size:
                 # insufficient own sale statistics: the lot may pass ONLY via
                 # a profitable next competitor of the very same (q, lvl)
                 return self._next_competitor_profitable(lot, ctx, threshold)
-            # Enough own statistics for this exact level: a NEGATIVE net
-            # profit against the DB average disqualifies the lot outright —
-            # an inflated market competitor can never rescue it.
-            if profit_pct(avg_own, lot.price, ctx.fee) <= 0.0:
-                return False
         if lvl == 0:
             # Base lots: legacy evaluation — own (+0) average first, then the
             # P_ref rule calibrated on the base threshold (avg0 IS the own
             # average for a +0 lot, so no cross-level leakage happens here).
             avg0 = ctx.avg(q, 0)
+            # Hard ban for loss-making stock lots: when the DB knows a
+            # sufficient (+0) average and the net profit from it is NOT
+            # positive, the lot can never pass — not via P_ref(0) and not via
+            # an inflated market competitor (live bug: "Глаз бури (+0)" за
+            # 1.5 млн при средней БД 1.42 млн (-9.5 %) прошёл только из-за
+            # дорогого следующего лота на аукционе).
+            if avg0 is not None and profit_pct(avg0, lot.price, ctx.fee) <= 0.0:
+                return False
             target = avg_own if avg_own is not None else avg0
             if target is not None and profit_pct(target, lot.price, ctx.fee) >= threshold:
                 return True
@@ -208,12 +220,10 @@ class ProfitFilter(Filter):
         # competitor clear the raised x1.6 threshold.
         if avg_own is not None:
             own_profit = profit_pct(avg_own, lot.price, ctx.fee)
-            # Hard ban on loss-making lots (live bug: "Глаз бури (+0)" за
-            # 1.5 млн при средней БД 1.42 млн (-9.5 %) прошёл только из-за
-            # одного завышенного конкурента на рынке): when the DB knows a
-            # sufficient own average for this exact (quality, upgrade), a
-            # NEGATIVE net profit against it disqualifies the lot outright —
-            # no market competitor can rescue it.
+            # Hard ban on loss-making lots: when the DB knows a sufficient
+            # own average for this exact (quality, upgrade), a NEGATIVE net
+            # profit against it disqualifies the lot outright — no market
+            # competitor can rescue it.
             if own_profit <= 0.0:
                 return False
             if own_profit >= threshold:
