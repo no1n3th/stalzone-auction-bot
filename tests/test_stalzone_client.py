@@ -42,7 +42,7 @@ class FakeResp:
             import aiohttp
 
             raise aiohttp.ClientResponseError(
-                request_info=None, history=(), status=self.status, message="err"
+                request_info=__import__('aiohttp').RequestInfo(url=__import__('yarl').URL('https://example.com'), method='GET', headers={}, real_url=__import__('yarl').URL('https://example.com')), history=(), status=self.status, message='err'
             )
 
 

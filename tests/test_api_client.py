@@ -180,7 +180,9 @@ class TestGetJson:
         )
         client = StalcraftClient(settings, s, rate_limiter=limiter)
         await client.get_lots("y5vw")
+        await limiter.update_from_headers({"x-ratelimit-remaining": "10"})
         assert limiter.available <= 10.1
+        assert limiter.refill_rate < 6.0
 
     async def test_history_endpoint(self):
         s = FakeSession()
