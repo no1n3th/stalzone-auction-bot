@@ -78,7 +78,7 @@ class TestHtmlRendering:
         card = {
             "card": True,
             "title": "Выгодный лот обнаружен",
-            "icon_url": "https://raw.githubusercontent.com/EXBO-Studio/stalzone-database/main/ru/icons/amulet/y5vw.png",
+            "icon_url": "https://raw.githubusercontent.com/EXBO-Studio/stalzone-database/main/global/icons/artefact/biochemical/y5vw.png",
             "fields": [
                 {"name": "Предмет", "value": "`Скорлупа (+0)`", "inline": False},
                 {"name": "Цена выкупа", "value": "**700 руб.**", "inline": False},
@@ -94,7 +94,7 @@ class TestHtmlRendering:
         renderable = notifier.render_event(event)
         payload = _json.loads(renderable)
         assert payload["card"] is True
-        assert payload["icon_url"].endswith("amulet/y5vw.png")
+        assert payload["icon_url"].endswith("artefact/biochemical/y5vw.png")
         html = render_event_html(renderable)
         assert html.startswith("<b>Выгодный лот обнаружен</b>")
         assert "Предмет: Скорлупа (+0)" in html  # markdown stripped, no emoji
@@ -111,6 +111,32 @@ class TestHtmlRendering:
     def test_render_truncates_long_text(self) -> None:
         html = render_event_html("x" * 9000)
         assert len(html) <= 4096
+
+    def test_season_start_render_clean_ru(self) -> None:
+        """SEASON_START telegram card: RU labels, resolved names, no internals."""
+        s = make_settings()
+        notifier = TelegramNotifier(s, bot=None)
+        notifier.item_names = {"rn1z": "Опал", "wgwz": "Вольфрам"}
+        event = NotificationEvent(
+            event_type=EventType.SEASON_START,
+            item_id="",
+            title="Сезонный сдвиг рынка: Зима",
+            fields={
+                "season": "Зима",
+                "period_days": "14 дн.",
+                "items": ["rn1z", "wgwz"],
+                "fast_adapt_weight": 3.0,
+                "window_days": 14,
+            },
+        )
+        html = notifier.render_event(event)
+        assert "<b>Сезонный сдвиг рынка: Зима</b>" in html
+        assert "Сезон: <code>Зима</code>" in html
+        assert "Период анализа: <code>14 дн.</code>" in html
+        assert "Актуальные артефакты: <code>Опал, Вольфрам</code>" in html
+        # raw ids and internal coefficients never leak into the card
+        assert "rn1z" not in html and "wgwz" not in html
+        assert "Быстрая адаптация" not in html and "fast_adapt_weight" not in html
 
 
 class TestSending:
@@ -143,7 +169,7 @@ class TestSending:
         card = {
             "card": True,
             "title": "Выгодный лот обнаружен",
-            "icon_url": "https://raw.githubusercontent.com/EXBO-Studio/stalzone-database/main/ru/icons/amulet/y5vw.png",
+            "icon_url": "https://raw.githubusercontent.com/EXBO-Studio/stalzone-database/main/global/icons/artefact/biochemical/y5vw.png",
             "fields": [{"name": "Предмет", "value": "`Скорлупа (+0)`"}],
             "footer": "Мониторинг аукциона • База: 5 шт. • 2.12.2026 15:30",
         }

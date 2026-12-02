@@ -180,6 +180,25 @@ class ProfitFilter(Filter):
                 # insufficient own sale statistics: the lot may pass ONLY via
                 # a profitable next competitor of the very same (q, lvl)
                 return self._next_competitor_profitable(lot, ctx, threshold)
+        if lvl == 0:
+            # Base lots: legacy evaluation — own (+0) average first, then the
+            # P_ref rule calibrated on the base threshold (avg0 IS the own
+            # average for a +0 lot, so no cross-level leakage happens here).
+            avg0 = ctx.avg(q, 0)
+            target = avg_own if avg_own is not None else avg0
+            if target is not None and profit_pct(target, lot.price, ctx.fee) >= threshold:
+                return True
+            base_threshold = ctx.tier_threshold_for(lot.item_id, q, lot.price, 0)
+            p0 = p_ref(avg0, ctx.fee, base_threshold) if avg0 is not None else None
+            if p0 is not None and lot.price <= p0:
+                return True
+            return self._next_competitor_profitable(lot, ctx, threshold)
+        # Sharpened lots WITH enough own sale statistics: direct evaluation
+        # against avg_own only (never the stock +0 average), then the legacy
+        # P_ref mid-level rules based on the base references, and finally the
+        # next live competitor of the very same upgrade level.
+        if avg_own is not None and profit_pct(avg_own, lot.price, ctx.fee) >= threshold:
+            return True
         avg0 = ctx.avg(q, 0)
         avg15 = ctx.avg(q, 15)
         # legacy P_ref rules are calibrated for the *base* tier threshold;
@@ -189,12 +208,6 @@ class ProfitFilter(Filter):
         p0 = p_ref(avg0, ctx.fee, base_threshold) if avg0 is not None else None
         p15 = p_ref(avg15, ctx.fee, base_threshold) if avg15 is not None else None
         min15 = ctx.market_min.get((q, 15))
-        # own history for this exact sharpening only (never the +0 stock avg)
-        target = avg_own
-        if target is not None and profit_pct(target, lot.price, ctx.fee) >= threshold:
-            return True
-        # competitor-based fallback: the next (cheapest higher) lot of the
-        # very same upgrade level
         return self._next_competitor_profitable(lot, ctx, threshold) or mid_level_profitable(
             lvl,
             lot.price,

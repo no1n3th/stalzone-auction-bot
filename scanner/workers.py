@@ -264,10 +264,11 @@ async def items_db_worker(container: Any, stop: asyncio.Event) -> None:
         from api.client import load_items_db_cache, load_items_db_full
 
         container.item_names = load_items_db_cache(path)
+        full = load_items_db_full(path)
         container.item_icons = {
-            iid: str(meta.get("icon_url") or "")
-            for iid, meta in load_items_db_full(path).items()
-            if meta.get("icon_url")
+            iid: (str(meta.get("icon_path") or "") or str(meta.get("icon_url") or ""))
+            for iid, meta in full.items()
+            if meta.get("icon_path") or meta.get("icon_url")
         }
         scanner = getattr(container, "scanner", None)
         if scanner is not None:

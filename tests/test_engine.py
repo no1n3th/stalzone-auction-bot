@@ -100,11 +100,28 @@ class TestScannerEngine:
                 }
             ]
         scanner, bus, metrics = make_scanner(settings, session_factory, lots, tmp_path)
+        # exact artefact icon path from the synced items DB -> event carries it
+        scanner.item_icons = {"y5vw": "global/icons/artefact/biochemical/y5vw.png"}
         received = []
         bus.subscribe(lambda e: received.append(e) or _noop())
         await scanner.scan_item("y5vw")
         assert any(e.event_type == EventType.LOT for e in received)
         assert metrics.get("lots_profitable") == 1
+        lot_event = next(e for e in received if e.event_type == EventType.LOT)
+        assert lot_event.fields["icon_url"] == (
+            "https://raw.githubusercontent.com/EXBO-Studio/stalzone-database/"
+            "main/global/icons/artefact/biochemical/y5vw.png"
+        )
+        # no stored icon path -> no amulet fallback, icon_url is None
+        scanner.item_icons = {}
+        await scanner.scan_item("y5vw")  # different price below avoids dedup? same price -> deduped
+        assert all(
+            e.fields.get("icon_url") != (
+                "https://raw.githubusercontent.com/EXBO-Studio/stalzone-database/"
+                "main/global/icons/amulet/y5vw.png"
+            )
+            for e in received
+        )
 
     async def test_api_failure_tolerated(self, session_factory, tmp_path):
         settings = make_settings(tmp_path)
@@ -163,6 +180,8 @@ class TestScannerEngine:
                 }
             ]
         scanner, bus, _m = make_scanner(settings, session_factory, lots, tmp_path)
+        # exact artefact icon path from the synced items DB (no amulet guess)
+        scanner.item_icons = {"y5vw": "global/icons/artefact/biochemical/y5vw.png"}
         received = []
         bus.subscribe(lambda e: received.append(e) or _noop())
         await scanner.scan_item("y5vw")
@@ -171,8 +190,9 @@ class TestScannerEngine:
         assert event.fields["has_chart"] is False  # chart_enabled=False in settings
         icon = event.fields["icon_url"]
         assert icon.startswith(
-            "https://raw.githubusercontent.com/EXBO-Studio/stalzone-database/main/ru/icons/"
+            "https://raw.githubusercontent.com/EXBO-Studio/stalzone-database/main/global/icons/"
         )
+        assert icon.endswith("/global/icons/artefact/biochemical/y5vw.png")
         assert icon.endswith(".png")
         card = event.fields["card"]
         assert card["card"] is True
@@ -181,19 +201,25 @@ class TestScannerEngine:
         assert names[:3] == ["Предмет", "Качество", "Цена выкупа"]
         assert card["footer"].startswith("Мониторинг аукциона • База: 5 шт. • ")
 
-    async def test_resolve_icon_url_local_and_fallback(self, session_factory, tmp_path):
+    async def test_resolve_icon_url_exact_path_no_amulet_fallback(self, session_factory, tmp_path):
         settings = make_settings(tmp_path)
         scanner, _b, _m = make_scanner(settings, session_factory, [], tmp_path)
-        # local items DB icon wins when present (normalised to EXBO raw form)
-        scanner.item_icons = {"y5vw": "https://stalzone.com/items/icons/amulet/k3yv.png"}
+        # local items DB icon path wins when present (normalised to EXBO raw form)
+        scanner.item_icons = {"y5vw": "global/icons/artefact/biochemical/y5vw.png"}
         url = scanner.resolve_icon_url("y5vw", "amulet")
-        assert url.startswith(
-            "https://raw.githubusercontent.com/EXBO-Studio/stalzone-database/main/ru/icons/"
+        assert url == (
+            "https://raw.githubusercontent.com/EXBO-Studio/stalzone-database/"
+            "main/global/icons/artefact/biochemical/y5vw.png"
         )
-        assert url.endswith(".png")
-        # no local entry -> canonical EXBO fallback URL built from the id
-        fallback = scanner.resolve_icon_url("abcd", "amulet")
-        assert fallback.endswith("/amulet/abcd.png")
+        # legacy stalzone.com absolute URL is rewritten to the canonical raw form
+        scanner.item_icons = {"k3yv": "https://stalzone.com/items/icons/amulet/k3yv.png"}
+        url2 = scanner.resolve_icon_url("k3yv", "amulet")
+        assert url2.startswith(
+            "https://raw.githubusercontent.com/EXBO-Studio/stalzone-database/main/global/icons/"
+        )
+        assert url2.endswith(".png")
+        # no stored path -> None (NO guessed "amulet" fallback: it 404s live)
+        assert scanner.resolve_icon_url("abcd", "amulet") is None
 
     async def test_chart_rule_gt_30_records(self, session, session_factory, tmp_path):
         """Chart renders only when the DB tier history has strictly more than 30 rows."""
