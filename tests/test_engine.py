@@ -96,9 +96,9 @@ class TestScannerEngine:
                 "id": "lot1",
                 "buyoutPrice": 300,
                 "amount": 1,
-                "additional": {"qlt": 4, "ptn": 0},
-            }
-        ]
+                    "additional": {"qlt": 4, "ptn": 0},
+                }
+            ]
         scanner, bus, metrics = make_scanner(settings, session_factory, lots, tmp_path)
         received = []
         bus.subscribe(lambda e: received.append(e) or _noop())
@@ -127,9 +127,9 @@ class TestScannerEngine:
                 "id": "lot1",
                 "buyoutPrice": 300,
                 "amount": 1,
-                "additional": {"qlt": 4, "ptn": 0},
-            }
-        ]
+                    "additional": {"qlt": 4, "ptn": 0},
+                }
+            ]
         scanner, bus, _m = make_scanner(settings, session_factory, lots, tmp_path)
         received = []
         bus.subscribe(lambda e: received.append(e) or _noop())
@@ -159,9 +159,9 @@ class TestScannerEngine:
                 "id": "lot-card",
                 "buyoutPrice": 300,
                 "amount": 1,
-                "additional": {"qlt": 4, "ptn": 0},
-            }
-        ]
+                    "additional": {"qlt": 4, "ptn": 0},
+                }
+            ]
         scanner, bus, _m = make_scanner(settings, session_factory, lots, tmp_path)
         received = []
         bus.subscribe(lambda e: received.append(e) or _noop())
@@ -217,16 +217,17 @@ class TestScannerEngine:
             async def replay_dlq(self, payloads):
                 return (0, 0)
 
-        lots = [
-            {
-                "id": "lot-chart",
+        def make_lots(tag: str):
+            return [
+                {
+                    "id": f"lot-chart-{tag}",
                 # y5vw is illiquid with profit_threshold_pct=200: the lot must
                 # be cheap enough (300 vs avg 1000 -> ~216%) to pass ProfitFilter.
                 "buyoutPrice": 300,
                 "amount": 1,
-                "additional": {"qlt": 4, "ptn": 0},
-            }
-        ]
+                    "additional": {"qlt": 4, "ptn": 0},
+                }
+            ]
 
         async def run_scan(count: int):
             settings = make_settings(tmp_path)
@@ -238,7 +239,7 @@ class TestScannerEngine:
             )
             notifier = CapturingNotifier()
             scanner, _bus, _m = make_scanner(
-                settings, session_factory, lots, tmp_path, notifiers=[notifier]
+                settings, session_factory, make_lots(str(count)), tmp_path, notifiers=[notifier]
             )
             render_calls: list = []
 
