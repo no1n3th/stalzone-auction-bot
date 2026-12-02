@@ -124,21 +124,71 @@ class TestProfitFilter:
         assert not ProfitFilter().check(lot(), ctx)
 
     def test_mid_low_range(self):
-        # P_ref(0) = 1000*0.95/1.30 = 730.77; *1.01 = 738.08
-        assert ProfitFilter().check(lot(upgrade=5, price=700.0), make_ctx())
-        assert not ProfitFilter().check(lot(upgrade=5, price=750.0), make_ctx())
+        # own sale stats for +5 are sufficient: avg_own 1000 vs price 700,
+        # fee 5% => (950-700)/700 = 35.7% but the mid threshold is x1.6 (48%)
+        # -> direct profit not enough; a next competitor of the SAME level at
+        # 1200 gives (1140-700)/700 = 62.9% >= 48% -> lot passes
+        ctx = make_ctx(
+            avg_cache={(2, 0): 1000.0, (2, 5): 1000.0, (2, 15): 5000.0},
+            samples={(2, 0): 10, (2, 5): 10, (2, 15): 10},
+            market_group={(2, 5): [700.0, 1200.0]},
+        )
+        assert ProfitFilter().check(lot(upgrade=5, price=700.0), ctx)
+        # no next competitor of the same level and the direct profit is below
+        # the raised mid threshold -> rejected (stock avg0 must NOT be used)
+        ctx_nocomp = make_ctx(
+            avg_cache={(2, 0): 1000.0, (2, 5): 1000.0, (2, 15): 5000.0},
+            samples={(2, 0): 10, (2, 5): 10, (2, 15): 10},
+        )
+        assert not ProfitFilter().check(lot(upgrade=5, price=750.0), ctx_nocomp)
 
     def test_mid_high_range(self):
-        # P_ref(15) = 5000*0.95/1.30 = 3653.85; *0.80 = 2923.08
-        assert ProfitFilter().check(lot(upgrade=10, price=2900.0), make_ctx())
-        assert not ProfitFilter().check(lot(upgrade=10, price=3000.0), make_ctx())
+        # +10 without own sales history: judged ONLY by the next competitor
+        # of the same level — 2900 -> 3600: (3420-2900)/2900 = 17.9% < 48%
+        assert not ProfitFilter().check(lot(upgrade=10, price=2900.0), make_ctx())
+        # competitor high enough to clear the raised x1.6 mid threshold
+        ctx = make_ctx(market_group={(2, 10): [2900.0, 6500.0]})
+        assert ProfitFilter().check(lot(upgrade=10, price=2900.0), ctx)
 
     def test_mid_top_range_strict(self):
-        # P_ref(15)*0.90 = 3288.46; and price < min15 (4500)
-        assert ProfitFilter().check(lot(upgrade=13, price=3200.0), make_ctx())
-        # price >= min15 rejected even if below P_ref*0.9
-        ctx = make_ctx(market_min={(2, 0): 900.0, (2, 15): 3100.0})
-        assert not ProfitFilter().check(lot(upgrade=13, price=3200.0), ctx)
+        # "База: 0 шт." junk lot (+13 overpriced at 111k, no competitors of
+        # its own level, only stale stock +0 stats) must be REJECTED even
+        # though the legacy P_ref(15) rule would have auto-passed it
+        assert not ProfitFilter().check(lot(upgrade=13, price=3200.0), make_ctx())
+        ctx_junk = make_ctx(
+            avg_cache={(2, 0): 100000.0, (2, 15): 5000.0},
+            samples={(2, 0): 10, (2, 15): 10},
+            market_min={(2, 0): 90000.0, (2, 15): 4500.0},
+        )
+        assert not ProfitFilter().check(lot(upgrade=13, price=111111.0), ctx_junk)
+        # with a profitable next competitor of the very same +13 it passes
+        ctx = make_ctx(market_group={(2, 13): [3200.0, 8000.0]})
+        assert ProfitFilter().check(lot(upgrade=13, price=3200.0), ctx)
+
+    def test_mid_no_own_stats_never_uses_stock_avg(self):
+        # regression: "Каблук (+7)" за 111 111 с avg0=None и без конкурентов
+        ctx = make_ctx(avg_cache={(2, 15): 5000.0}, samples={(2, 15): 10})
+        assert not ProfitFilter().check(lot(upgrade=7, price=111111.0), ctx)
+        # avg0 hugely inflated must NOT drag the lot through
+        ctx2 = make_ctx(
+            avg_cache={(2, 0): 500000.0, (2, 15): 5000.0},
+            samples={(2, 0): 10, (2, 15): 10},
+        )
+        assert not ProfitFilter().check(lot(upgrade=7, price=111111.0), ctx2)
+
+    def test_mid_small_sample_requires_competitor(self):
+        # own avg exists but sample < min_sample_size -> competitor-only path
+        ctx = make_ctx(
+            avg_cache={(2, 0): 1000.0, (2, 5): 1000.0, (2, 15): 5000.0},
+            samples={(2, 0): 10, (2, 5): 2, (2, 15): 10},
+        )
+        assert not ProfitFilter().check(lot(upgrade=5, price=500.0), ctx)
+        ctx2 = make_ctx(
+            avg_cache={(2, 0): 1000.0, (2, 5): 1000.0, (2, 15): 5000.0},
+            samples={(2, 0): 10, (2, 5): 2, (2, 15): 10},
+            market_group={(2, 5): [500.0, 1500.0]},
+        )
+        assert ProfitFilter().check(lot(upgrade=5, price=500.0), ctx2)
 
     def test_liquid_threshold_table(self):
         ctx = make_ctx(avg_cache={(0, 0): 1000.0}, samples={(0, 0): 10}, market_min={(0, 0): 800.0})

@@ -32,6 +32,8 @@ import structlog
 
 from config.settings import Settings
 from utils.circuit_breaker import CircuitBreaker
+from utils.notify_card import ARTEFACT_ICON_DIR, ARTEFACT_ICON_PREFIX
+from utils.notify_card import icon_url_for as _notify_icon_url_for
 from utils.rate_limiter import TokenBucket
 
 log = structlog.get_logger(__name__)
@@ -207,16 +209,17 @@ class StalcraftClient:
         return list(data or [])
 
     # ---------- items db (EXBO-Studio/stalzone-database) ----------
-    #: artefact icons live under ru/icons/artefact/<sub_category>/<id>.png
-    #: (folder is singular "artefact"; exactly 5 sub-categories).
-    ARTEFACT_ICON_PREFIX = "ru/icons/artefact/"
+    #: artefact icons live under global/icons/artefact/<sub_category>/<id>.png
+    #: (verified live tree: icons are NOT language-scoped — a "ru/icons/..."
+    #: path 404s; folder is singular "artefact"; exactly 5 sub-categories).
+    ARTEFACT_ICON_PREFIX = ARTEFACT_ICON_DIR + "/"
     ARTEFACT_SUBCATEGORIES = ("biochemical", "electrophysical", "gravity", "other_arts", "thermal")
 
     @classmethod
     def build_artefact_icon_map(cls, entries: list[dict[str, Any]]) -> dict[str, str]:
-        """Map ``item_id -> "ru/icons/artefact/<sub_category>/<item_id>.png"``.
+        """Map ``item_id -> "global/icons/artefact/<sub_category>/<item_id>.png"``.
 
-        Scans every blob path of the GitHub tree inside ``ru/icons/artefact/``
+        Scans every blob path of the GitHub tree inside ``global/icons/artefact/``
         (all five sub-category folders) and keeps the full relative icon path
         per item id so cards get a valid raw.githubusercontent URL instead of
         the previously guessed (and 404-ing) ``artefacts`` plural path.
@@ -250,20 +253,48 @@ class StalcraftClient:
         category_path = "/".join(parts[2:-1])  # <category>[/<subcat>...]
         return item_id, category_path
 
+    @classmethod
+    def _item_icon_category(cls, item_id: str, category_path: str,
+                           artefact_icons: dict[str, str]) -> str:
+        """Exact icon category for an item — never a guessed ``amulet``.
+
+        Artefacts always resolve to the precise tree location
+        ``artefact/<sub_category>`` (singular folder, five sub-categories),
+        so items_db stores ``global/icons/artefact/{sub}/{id}.png`` verbatim;
+        other categories keep their own ``ru/items`` layout path.
+        """
+        artefact_path = artefact_icons.get(item_id)
+        if artefact_path:
+            # exact tree location: "<prefix><sub>/<id>.png" -> "<prefix><sub>"
+            rel = artefact_path[len(cls.ARTEFACT_ICON_PREFIX):]
+            return cls.ARTEFACT_ICON_PREFIX + rel.split("/")[0]
+        cat = (category_path or "").strip("/")
+        if cat == ARTEFACT_ICON_PREFIX or cat.startswith(f"{ARTEFACT_ICON_PREFIX}/"):
+            # items live under ru/items/artefact/... but icons need the real
+            # sub-category from the tree; without it there is no valid guess
+            return ""
+        return cat
+
     @staticmethod
     def _build_items_from_zip(
-        archive: bytes, cached_db: dict[str, dict[str, Any]]
+        archive: bytes,
+        cached_db: dict[str, dict[str, Any]],
+        artefact_icons: dict[str, str] | None = None,
     ) -> int:
         """Parse ``ru/items/**/*.json`` from an in-memory zip snapshot.
 
         Used on cold start so thousands of item files arrive with a single
         HTTP request instead of one raw.githubusercontent call per file.
+        ``artefact_icons`` (from the GitHub tree) maps ids to their exact
+        ``global/icons/artefact/<sub>/<id>.png`` path — it is applied here too so
+        even cold-started items never receive a guessed ``amulet`` icon URL.
         Returns the number of items added/updated.
         """
         import io
         import zipfile
 
         updated = 0
+        icons = artefact_icons or {}
         try:
             zf = zipfile.ZipFile(io.BytesIO(archive))
         except (zipfile.BadZipFile, OSError) as exc:
@@ -283,21 +314,31 @@ class StalcraftClient:
                     continue
                 if not isinstance(item, dict):
                     continue
-                cached_db[item_id] = {
+                icon_category = StalcraftClient._item_icon_category(
+                    item_id, category_path, icons
+                )
+                entry: dict[str, Any] = {
                     "name": _extract_item_name(item, fallback=item_id),
                     "category": category_path,
-                    "icon_url": icon_url_for(item_id, category_path),
+                    "icon_url": icon_url_for(item_id, icon_category),
                 }
+                if icons.get(item_id):
+                    entry["icon_path"] = icons[item_id]
+                cached_db[item_id] = entry
                 updated += 1
         return updated
 
     async def _download_changed_items(
-        self, downloads: list[tuple[str, str, str]], cached_db: dict[str, dict[str, Any]]
+        self,
+        downloads: list[tuple[str, str, str]],
+        cached_db: dict[str, dict[str, Any]],
+        artefact_icons: dict[str, str] | None = None,
     ) -> int:
         """Fetch changed item JSONs with bounded concurrency; returns count."""
         sem = asyncio.Semaphore(_ITEMS_DOWNLOAD_CONCURRENCY)
         timeout = aiohttp.ClientTimeout(total=self.settings.api_timeout_sec)
         done_count = 0
+        icons = artefact_icons or {}
 
         async def fetch(item_id: str, category_path: str, url: str) -> None:
             nonlocal done_count
@@ -311,11 +352,15 @@ class StalcraftClient:
                     return
             if not isinstance(item, dict):
                 return
-            cached_db[item_id] = {
+            icon_category = self._item_icon_category(item_id, category_path, icons)
+            entry: dict[str, Any] = {
                 "name": _extract_item_name(item, fallback=item_id),
                 "category": category_path,
-                "icon_url": icon_url_for(item_id, category_path),
+                "icon_url": icon_url_for(item_id, icon_category),
             }
+            if icons.get(item_id):
+                entry["icon_path"] = icons[item_id]
+            cached_db[item_id] = entry
             done_count += 1
 
         await asyncio.gather(*(fetch(*d) for d in downloads))
@@ -383,7 +428,7 @@ class StalcraftClient:
 
         prev_ids = set(cached_db)
         # Full artefact icon paths from the tree: item_id ->
-        # "ru/icons/artefact/<sub_category>/<item_id>.png" (5 sub-categories).
+        # "global/icons/artefact/<sub_category>/<item_id>.png" (5 sub-categories).
         artefact_icons = self.build_artefact_icon_map(entries)
         new_sha: dict[str, str] = {}
         downloads: list[tuple[str, str, str]] = []  # (item_id, category_path, url)
@@ -417,16 +462,20 @@ class StalcraftClient:
                 ) as resp:
                     resp.raise_for_status()
                     archive = await resp.read()
-                updated = self._build_items_from_zip(archive, cached_db)
+                updated = self._build_items_from_zip(archive, cached_db, artefact_icons)
                 log.info("items_db_cold_start_zip", updated=updated)
             except Exception as exc:
                 log.warning("items_db_zip_fallback_per_file", error=str(exc))
-                updated = await self._download_changed_items(downloads, cached_db)
+                updated = await self._download_changed_items(
+                    downloads, cached_db, artefact_icons
+                )
         else:
-            updated = await self._download_changed_items(downloads, cached_db)
+            updated = await self._download_changed_items(
+                downloads, cached_db, artefact_icons
+            )
 
         dest.parent.mkdir(parents=True, exist_ok=True)
-        # Persist the exact artefact icon path (ru/icons/artefact/<sub>/<id>.png)
+        # Persist the exact artefact icon path (global/icons/artefact/<sub>/<id>.png)
         # in items_db so Discord thumbnails / Telegram photos never 404.
         for item_id, icon_path in artefact_icons.items():
             entry = cached_db.get(item_id)
@@ -497,12 +546,17 @@ def load_items_db_full(path: Path) -> dict[str, dict[str, Any]]:
         return {}
 
 
-def icon_url_for(item_id: str, category_path: str) -> str:
-    """Icon URL for an item: ru/icons/<category>/<subcat>/<id>.png (case-sensitive)."""
-    return f"{ITEMS_DB_RAW_BASE}/ru/icons/{category_path}/{item_id}.png"
+def icon_url_for(item_id: str, category_path: str = "") -> str:
+    """Icon URL: ``global/icons/<category>/<subcat>/<id>.png`` (case-sensitive id).
+
+    No default ``amulet`` folder — artefact icons live under
+    ``global/icons/artefact/{sub_category}/{item_id}.png`` and the exact path is
+    taken from the synced GitHub tree (see ``utils.notify_card.icon_url_for``).
+    """
+    return _notify_icon_url_for(item_id, category_path)
 
 
-def get_icon_url(item_id: str, category_path: str = "amulet") -> str:
+def get_icon_url(item_id: str, category_path: str = "") -> str:
     """Public helper: build the raw icon URL for an item id (never lower-cased)."""
     return icon_url_for(item_id, category_path)
 

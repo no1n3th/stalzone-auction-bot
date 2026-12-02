@@ -24,6 +24,15 @@ def season_name_ru(name: str) -> str:
     return SEASON_RU.get(str(name).strip().lower(), str(name))
 
 
+def format_period_days(days: int | float | None) -> str:
+    """Analysis window in human Russian form: ``14`` -> ``14 дн.``."""
+    try:
+        n = int(round(float(days)))
+    except (TypeError, ValueError):
+        n = 0
+    return f"{n} дн."
+
+
 class SeasonStateStore(Protocol):
     async def get(self, key: str) -> str | None: ...
 
@@ -175,16 +184,23 @@ class SeasonEngine:
             if season.name in active_names:
                 if await store.get(start_key) is None:
                     await store.set(start_key, day.isoformat())
+                    # Clean, human-readable card: title "Сезонный сдвиг рынка:
+                    # {Сезон}" + exactly 3 useful RU fields.  The internal
+                    # ``fast_adapt_weight`` coefficient is NOT exposed any more
+                    # (it only cluttered live notifications), and item ids are
+                    # rendered as-is here — the notifiers resolve them to the
+                    # Russian names from the items DB ("rn1z" -> "Опал").
                     events.append(
                         NotificationEvent(
                             event_type=EventType.SEASON_START,
                             item_id="",
-                            title=f"Сезон начался: {season_name_ru(season.name)}",
+                            title=f"Сезонный сдвиг рынка: {season_name_ru(season.name)}",
                             fields={
                                 "season": season_name_ru(season.name),
+                                "period_days": format_period_days(
+                                    self.seasonal_window_days
+                                ),
                                 "items": list(season.item_ids),
-                                "window_days": self.seasonal_window_days,
-                                "fast_adapt_weight": self.fast_adapt_weight,
                             },
                         )
                     )

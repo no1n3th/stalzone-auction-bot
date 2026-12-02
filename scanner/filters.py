@@ -117,6 +117,10 @@ class SampleSizeFilter(Filter):
     """Base levels need enough sales history and a valid (not invalidated) average.
 
     Mid levels need valid base references (P_ref(0) / P_ref(15) per rule).
+    A mid level with insufficient *own* sample size is still let through to
+    ``ProfitFilter`` — but only so it can be judged against the next live
+    competitor of the very same upgrade level; ProfitFilter never falls back
+    to the stock (+0) average for such lots.
     """
 
     def check(self, lot: Lot, ctx: ScanContext) -> bool:
@@ -146,27 +150,55 @@ class CompetitorWallFilter(Filter):
 
 
 class ProfitFilter(Filter):
-    """Base (+0/+15): profit vs avg >= tier threshold. Mid (+1..+14): the same
-    evaluation with the x1.6 illiquid-upgrade penalty applied to the tier
-    threshold, so intermediate sharpening only notifies on real discounts.
+    """Base (+0): profit vs avg >= tier threshold. Sharpenings (+1..+15): the
+    same evaluation with the x1.6 illiquid-upgrade penalty applied to the tier
+    threshold, so intermediate levels only notify on real discounts.
 
-    When a mid level has no own sale history (its ``avg`` is inherited from
-    the stock +0 average) the lot is not auto-passed on that stock price:
-    the profit is judged strictly against the raised threshold — either from
-    the next competitor of the *same* upgrade, or from the +0 base average.
+    A sharpened lot WITHOUT enough own sale statistics (``avg_own is None``
+    or ``ctx.sample(q, lvl) < ctx.min_sample_size``) is never judged by the
+    stock (+0) average and never auto-passed through the legacy P_ref rule:
+    it can pass ONLY via a profitable next live competitor of the very same
+    ``(quality, upgrade)`` group; with no such competitor the lot is rejected.
     """
 
     def check(self, lot: Lot, ctx: ScanContext) -> bool:
         q, lvl = lot.quality, lot.upgrade
         # tier-aware effective threshold (registry provider wins when wired)
         threshold = ctx.tier_threshold_for(lot.item_id, q, lot.price, lvl)
-        if lvl in ctx.artifact.upgrades:
-            avg = ctx.avg(q, lvl)
-            if avg is None:
-                return False
-            return profit_pct(avg, lot.price, ctx.fee) >= threshold
-        # intermediate upgrade (+1..+14): never auto-passed on the raw stock price
         avg_own = self._own_avg(ctx, q, lvl)
+        if lot.upgrade > 0:
+            # Sharpened lots (+1..+14 intermediates AND tracked +15) without
+            # enough OWN sale statistics in the DB must never be judged by the
+            # stock (+0) average — live runs produced junk notifications like
+            # "Каблук (+7)" за 111 111 руб. with "База: 0 шт." and "Нет
+            # конкурентов". target for the direct evaluation is ONLY avg_own
+            # with samples >= min_sample_size; otherwise the lot passes only
+            # via a profitable next competitor of the very same (q, lvl), and
+            # is rejected outright when no such competitor exists.
+            samples = ctx.sample(q, lvl)
+            if avg_own is None or samples < ctx.min_sample_size:
+                # insufficient own sale statistics: the lot may pass ONLY via
+                # a profitable next competitor of the very same (q, lvl)
+                return self._next_competitor_profitable(lot, ctx, threshold)
+        if lvl == 0:
+            # Base lots: legacy evaluation — own (+0) average first, then the
+            # P_ref rule calibrated on the base threshold (avg0 IS the own
+            # average for a +0 lot, so no cross-level leakage happens here).
+            avg0 = ctx.avg(q, 0)
+            target = avg_own if avg_own is not None else avg0
+            if target is not None and profit_pct(target, lot.price, ctx.fee) >= threshold:
+                return True
+            base_threshold = ctx.tier_threshold_for(lot.item_id, q, lot.price, 0)
+            p0 = p_ref(avg0, ctx.fee, base_threshold) if avg0 is not None else None
+            if p0 is not None and lot.price <= p0:
+                return True
+            return self._next_competitor_profitable(lot, ctx, threshold)
+        # Sharpened lots WITH enough own sale statistics: direct evaluation
+        # against avg_own only (never the stock +0 average), then the legacy
+        # P_ref mid-level rules based on the base references, and finally the
+        # next live competitor of the very same upgrade level.
+        if avg_own is not None and profit_pct(avg_own, lot.price, ctx.fee) >= threshold:
+            return True
         avg0 = ctx.avg(q, 0)
         avg15 = ctx.avg(q, 15)
         # legacy P_ref rules are calibrated for the *base* tier threshold;
@@ -176,12 +208,6 @@ class ProfitFilter(Filter):
         p0 = p_ref(avg0, ctx.fee, base_threshold) if avg0 is not None else None
         p15 = p_ref(avg15, ctx.fee, base_threshold) if avg15 is not None else None
         min15 = ctx.market_min.get((q, 15))
-        # own history for this exact sharpening first, otherwise the +0 base
-        target = avg_own if avg_own is not None else avg0
-        if target is not None and profit_pct(target, lot.price, ctx.fee) >= threshold:
-            return True
-        # competitor-based fallback: the next (cheapest higher) lot of the
-        # very same upgrade level
         return self._next_competitor_profitable(lot, ctx, threshold) or mid_level_profitable(
             lvl,
             lot.price,
@@ -210,8 +236,34 @@ class ProfitFilter(Filter):
         return own
 
     @staticmethod
+    def _own_level_prices(ctx: ScanContext, lot: Lot) -> list[float]:
+        """Live buyout prices of this exact (quality, upgrade) group.
+
+        Prefers the full ``market_group`` snapshot; falls back to the engine
+        context's shared market-lots table (set by ``ScanEngine.scan_item``);
+        finally degrades to the single known group minimum so tests and
+        lightweight contexts keep working.
+        """
+        key = (lot.quality, lot.upgrade)
+        group = getattr(ctx, "market_group", None) or {}
+        if key in group:
+            return [float(p) for p in group[key]]
+        engine_ctx = getattr(ctx, "engine_context", None)
+        if engine_ctx is not None:
+            try:
+                return [
+                    float(lot_.price)
+                    for lot_ in engine_ctx.market_lots.get(lot.item_id, [])
+                    if (lot_.quality, lot_.upgrade) == key and lot_.price > 0
+                ]
+            except Exception:  # pragma: no cover - defensive
+                pass
+        group_min = ctx.market_min.get(key)
+        return [float(group_min)] if group_min is not None else []
+
+    @staticmethod
     def _next_competitor_profitable(lot: Lot, ctx: ScanContext, threshold: float) -> bool:
-        group = sorted(getattr(ctx, "market_group", {}).get((lot.quality, lot.upgrade), []))
+        group = sorted(ProfitFilter._own_level_prices(ctx, lot))
         others = [p for p in group if p > lot.price]
         if not others:
             return False

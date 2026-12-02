@@ -150,7 +150,7 @@ class TestItemsDbSync:
             "tree": [
                 {"path": "ru/items/amulet/normal/KVUn.json", "type": "blob", "sha": "aaa"},
                 {"path": "ru/items/consumable/food/Water.json", "type": "blob", "sha": "bbb"},
-                {"path": "ru/icons/amulet/normal/KVUn.png", "type": "blob", "sha": "ccc"},
+                {"path": "global/icons/artefact/biochemical/KVUn.png", "type": "blob", "sha": "ccc"},
                 {"path": "README.md", "type": "blob", "sha": "ddd"},
             ]
         }
@@ -176,7 +176,12 @@ class TestItemsDbSync:
         assert db["KVUn"]["name"] == "Amulet Kun"  # ru preferred
         assert db["Water"]["name"] == "Water"  # en fallback
         assert db["KVUn"]["category"] == "amulet/normal"
-        assert db["KVUn"]["icon_url"] == f"{ITEMS_DB_RAW_BASE}/ru/icons/amulet/normal/KVUn.png"
+        # exact repo-relative artefact icon path is preserved in items_db
+        assert db["KVUn"]["icon_path"] == "global/icons/artefact/biochemical/KVUn.png"
+        assert (
+            db["KVUn"]["icon_url"]
+            == f"{ITEMS_DB_RAW_BASE}/global/icons/artefact/biochemical/KVUn.png"
+        )
         assert session.get_calls[0]["url"] == GITHUB_TREE_API
 
     async def test_second_sync_skips_unchanged_sha(self, tmp_path: Any) -> None:

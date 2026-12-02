@@ -259,28 +259,56 @@ async def items_db_worker(container: Any, stop: asyncio.Event) -> None:
     """
     settings = container.settings
     path = settings.resolve_path(settings.items_db_path)
+
+    def _hydrate() -> None:
+        from api.client import load_items_db_cache, load_items_db_full
+
+        container.item_names = load_items_db_cache(path)
+        full = load_items_db_full(path)
+        container.item_icons = {
+            iid: (str(meta.get("icon_path") or "") or str(meta.get("icon_url") or ""))
+            for iid, meta in full.items()
+            if meta.get("icon_path") or meta.get("icon_url")
+        }
+        scanner = getattr(container, "scanner", None)
+        if scanner is not None:
+            scanner.item_names = container.item_names
+            scanner.item_icons = container.item_icons
+
+    async def _sync_once() -> tuple[int, list[str]]:
+        result = await container.client.sync_items_db(path)
+        if isinstance(result, tuple):
+            count, new_ids = result
+        else:  # defensive: legacy int return
+            count, new_ids = int(result), []
+        _hydrate()
+        log.info("items_db_refreshed", count=count, new=len(new_ids))
+        if new_ids and settings.auto_track_new_items:
+            _hot_register_new_items(container, new_ids)
+        return count, new_ids
+
+    # --- eager first hydration: icons (Discord thumbnail / Telegram photo)
+    # must work from the very first minute of the live run, not only after
+    # the first items_sync_interval_sec sleep. If the local cache already
+    # carries icon paths for every tracked item, hydrate from it instantly;
+    # otherwise pull the stalzone-database tree from GitHub right away.
+    try:
+        if path.exists():
+            _hydrate()
+        tracked: set[str] = set()
+        registry = getattr(container, "artifacts", None)
+        if registry is not None:
+            with contextlib.suppress(Exception):
+                tracked = {art.item_id for art in registry.all()}
+        missing = [iid for iid in tracked if not container.item_icons.get(iid)]
+        if not path.exists() or missing:
+            await _sync_once()
+    except Exception as exc:
+        log.warning("items_db_startup_sync_failed", error=str(exc))
+
     while not stop.is_set():
         try:
-            result = await container.client.sync_items_db(path)
-            if isinstance(result, tuple):
-                count, new_ids = result
-            else:  # defensive: legacy int return
-                count, new_ids = int(result), []
-            from api.client import load_items_db_cache, load_items_db_full
-
-            container.item_names = load_items_db_cache(path)
-            container.item_icons = {
-                iid: str(meta.get("icon_url") or "")
-                for iid, meta in load_items_db_full(path).items()
-                if meta.get("icon_url")
-            }
-            scanner = getattr(container, "scanner", None)
-            if scanner is not None:
-                scanner.item_names = container.item_names
-                scanner.item_icons = container.item_icons
-            log.info("items_db_refreshed", count=count, new=len(new_ids))
-            if new_ids and settings.auto_track_new_items:
-                _hot_register_new_items(container, new_ids)
+            await _sync_once()
         except Exception as exc:
             log.warning("items_db_refresh_failed", error=str(exc))
         await interruptible_sleep(max(60, settings.items_sync_interval_sec), stop)

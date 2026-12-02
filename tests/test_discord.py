@@ -43,14 +43,14 @@ class TestEmbeds:
             avg_price=1000.0,
             next_price=900.0,
             market_min=700.0,
-            icon_url="https://raw.githubusercontent.com/EXBO-Studio/stalzone-database/main/ru/icons/amulet/y5vw.png",
+            icon_url="https://raw.githubusercontent.com/EXBO-Studio/stalzone-database/main/global/icons/artefact/biochemical/y5vw.png",
             db_records_count=42,
             has_chart=True,
         )
         # reference layout: fixed title, rarity colour, no native timestamp
         assert embed["title"] == "Выгодный лот обнаружен"
         assert embed["color"] == 0xE74C3C  # Исключительный — красный
-        assert embed["thumbnail"]["url"].endswith("amulet/y5vw.png")
+        assert embed["thumbnail"]["url"].endswith("artefact/biochemical/y5vw.png")
         assert "timestamp" not in embed
         names = [f["name"] for f in embed["fields"]]
         assert names == [
@@ -162,6 +162,36 @@ class TestEmbeds:
         # technical keys are translated to human RU labels and hidden fields removed
         assert names == ["Падение"]
         assert embed["fields"][0]["value"] == "+25.0%"
+
+    def test_season_start_embed_clean_ru(self):
+        """SEASON_START card: title, 3 RU fields, resolved item names, no internals."""
+        notifier = DiscordNotifier(make_settings(), session=SimpleNamespace())
+        notifier.item_names = {"rn1z": "Опал", "wgwz": "Вольфрам"}
+        event = NotificationEvent(
+            event_type=EventType.SEASON_START,
+            item_id="",
+            title="Сезонный сдвиг рынка: Зима",
+            fields={
+                "season": "Зима",
+                "period_days": "14 дн.",
+                "items": ["rn1z", "wgwz"],
+                "fast_adapt_weight": 3.0,
+                "window_days": 14,
+            },
+            detected_at=datetime.now(UTC),
+        )
+        embed = notifier.build_event_embed(event, item_names=notifier.item_names)
+        assert "Сезонный сдвиг рынка: Зима" in embed["title"]
+        names = [f["name"] for f in embed["fields"]]
+        assert names == ["Сезон", "Период анализа", "Актуальные артефакты"]
+        values = {f["name"]: f["value"] for f in embed["fields"]}
+        assert values["Сезон"] == "Зима"
+        assert values["Период анализа"] == "14 дн."
+        # raw ids must be resolved to Russian names
+        assert values["Актуальные артефакты"] == "Опал, Вольфрам"
+        assert "rn1z" not in values["Актуальные артефакты"]
+        text = str(embed)
+        assert "Быстрая адаптация" not in text and "fast_adapt_weight" not in text
 
 
 class TestSending:
