@@ -229,9 +229,11 @@ class StalcraftClient:
             if entry.get("type") != "blob":
                 continue
             path = str(entry.get("path", ""))
-            if not path.startswith(cls.ARTEFACT_ICON_PREFIX) or not path.endswith(".png"):
+            if not path.lower().startswith(cls.ARTEFACT_ICON_PREFIX.lower()) or not path.endswith(
+                ".png"
+            ):
                 continue
-            rel = path[len(cls.ARTEFACT_ICON_PREFIX):]
+            rel = path[len(cls.ARTEFACT_ICON_PREFIX) :]
             parts = rel.split("/")
             if len(parts) != 2:
                 continue
@@ -240,7 +242,12 @@ class StalcraftClient:
                 continue
             item_id = filename[: -len(".png")]
             if item_id:
+                # case-insensitive registration (live bug: repository file
+                # names like y5vw.png vs Stalzone API ids like Y5VW): keep the
+                # first spelling as the canonical key and mirror it under the
+                # lowercase key so any API casing resolves to the exact path.
                 mapping.setdefault(item_id, path)
+                mapping.setdefault(item_id.lower(), path)
         return mapping
 
     @staticmethod
@@ -263,7 +270,15 @@ class StalcraftClient:
         so items_db stores ``global/icons/artefact/{sub}/{id}.png`` verbatim;
         other categories keep their own ``ru/items`` layout path.
         """
-        artefact_path = artefact_icons.get(item_id)
+        artefact_path = artefact_icons.get(item_id) or artefact_icons.get(str(item_id).lower())
+        if not artefact_path:
+            # case-insensitive fallback (repo file names may differ from the
+            # Stalzone API id casing: y5vw.png vs Y5VW)
+            lowered = str(item_id).lower()
+            for iid, pth in artefact_icons.items():
+                if str(iid).lower() == lowered and pth:
+                    artefact_path = pth
+                    break
         if artefact_path:
             # exact tree location: "<prefix><sub>/<id>.png" -> "<prefix><sub>"
             rel = artefact_path[len(cls.ARTEFACT_ICON_PREFIX):]

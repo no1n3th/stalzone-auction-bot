@@ -179,6 +179,11 @@ class ProfitFilter(Filter):
                 # insufficient own sale statistics: the lot may pass ONLY via
                 # a profitable next competitor of the very same (q, lvl)
                 return self._next_competitor_profitable(lot, ctx, threshold)
+            # Enough own statistics for this exact level: a NEGATIVE net
+            # profit against the DB average disqualifies the lot outright —
+            # an inflated market competitor can never rescue it.
+            if profit_pct(avg_own, lot.price, ctx.fee) <= 0.0:
+                return False
         if lvl == 0:
             # Base lots: legacy evaluation — own (+0) average first, then the
             # P_ref rule calibrated on the base threshold (avg0 IS the own
@@ -201,8 +206,18 @@ class ProfitFilter(Filter):
         # следующем лоте 495 555 руб. (-4.9% профита!) — such lots are now
         # rejected unless their own stats or a profitable same-level
         # competitor clear the raised x1.6 threshold.
-        if avg_own is not None and profit_pct(avg_own, lot.price, ctx.fee) >= threshold:
-            return True
+        if avg_own is not None:
+            own_profit = profit_pct(avg_own, lot.price, ctx.fee)
+            # Hard ban on loss-making lots (live bug: "Глаз бури (+0)" за
+            # 1.5 млн при средней БД 1.42 млн (-9.5 %) прошёл только из-за
+            # одного завышенного конкурента на рынке): when the DB knows a
+            # sufficient own average for this exact (quality, upgrade), a
+            # NEGATIVE net profit against it disqualifies the lot outright —
+            # no market competitor can rescue it.
+            if own_profit <= 0.0:
+                return False
+            if own_profit >= threshold:
+                return True
         return self._next_competitor_profitable(lot, ctx, threshold)
 
     @staticmethod
@@ -225,15 +240,20 @@ class ProfitFilter(Filter):
     def _own_level_prices(ctx: ScanContext, lot: Lot) -> list[float]:
         """Live buyout prices of this exact (quality, upgrade) group.
 
-        Prefers the full ``market_group`` snapshot; falls back to the engine
-        context's shared market-lots table (set by ``ScanEngine.scan_item``);
-        finally degrades to the single known group minimum so tests and
-        lightweight contexts keep working.
+        Hard isolation rule (live bug: Магма (+0) saw the next lot price
+        11 999 999 coming from a Магма (+15)): competitors are ONLY ever
+        collected from the very same ``(quality, upgrade)`` pair — different
+        upgrade levels are never mixed into one competitor group.
+
+        Sources, in order: the full ``market_group`` snapshot keyed strictly
+        by ``(lot.quality, lot.upgrade)``, then the engine context's shared
+        market-lots table filtered by the same pair, then the single known
+        group minimum (which belongs to this level by construction).
         """
         key = (lot.quality, lot.upgrade)
         group = getattr(ctx, "market_group", None) or {}
         if key in group:
-            return [float(p) for p in group[key]]
+            return [float(p) for p in group[key] if float(p) > 0]
         engine_ctx = getattr(ctx, "engine_context", None)
         if engine_ctx is not None:
             try:

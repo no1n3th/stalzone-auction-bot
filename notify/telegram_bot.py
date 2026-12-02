@@ -309,16 +309,33 @@ class TelegramNotifier(BaseNotifier):
                         except network_errors:
                             raise  # route problem: rotate proxy & retry below
                         except Exception as exc:
-                            # Telegram failed to fetch the remote icon —
-                            # degrade gracefully to a plain text message.
+                            # Telegram failed to fetch the remote icon (live
+                            # bug: sendPhoto with an external raw.githubusercontent
+                            # URL was rejected by TG servers and the whole
+                            # notification was lost): degrade IMMEDIATELY to a
+                            # plain sendMessage so delivery stays 100 %.
                             log.warning(
                                 "telegram_icon_photo_failed",
                                 chat_id=chat_id,
                                 error=str(exc),
                             )
-                            await self.bot.send_message(
-                                chat_id, text, link_preview_options=None
-                            )
+                            try:
+                                await self.bot.send_message(
+                                    chat_id, text, link_preview_options=None
+                                )
+                            except network_errors:
+                                raise  # route problem: rotate proxy & retry
+                            except Exception as fallback_exc:
+                                log.error(
+                                    "telegram_text_fallback_failed",
+                                    chat_id=chat_id,
+                                    error=str(fallback_exc),
+                                )
+                                log.error("telegram_send_failed", chat_id=chat_id)
+                                ok = False
+                            if ok:
+                                self._sent += 1
+                            break
                     else:
                         await self.bot.send_message(
                             chat_id, text, link_preview_options=None

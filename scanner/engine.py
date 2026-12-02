@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import re
 from datetime import UTC, datetime
 from typing import Any
 
@@ -84,11 +86,32 @@ class AuctionScanner:
         ``global/icons/artefact/<sub_category>/<id>.png`` taken verbatim from
         the stalzone-database tree; there is NO guessed ``amulet`` fallback —
         without a known path the icon is simply omitted (a wrong URL 404s).
+
+        Lookup is case-insensitive (live bug: Stalzone API ids like ``Y5VW``
+        vs repository file names like ``y5vw.png``), so every tracked item
+        gets its thumbnail regardless of id casing.
         """
         stored = self.item_icons.get(item_id) or ""
         if not stored:
+            # case-insensitive second pass over the synced icon map
+            lowered = str(item_id).lower()
+            for iid, path in self.item_icons.items():
+                if str(iid).lower() == lowered and path:
+                    stored = path
+                    break
+        if not stored:
             return None
-        return normalize_icon_url(stored, item_id)
+        url = normalize_icon_url(stored, item_id)
+        if item_id and item_id not in url:
+            # The repository file name may differ from the Stalzone API id by
+            # letter case (live bug: y5vw.png vs Y5VW): raw.githubusercontent
+            # URLs are case-sensitive, so rewrite the id segment to the exact
+            # API casing to avoid a 404 thumbnail.
+            for iid in self.item_icons:
+                if str(iid).lower() == str(item_id).lower():
+                    url = url.replace(f"/{iid}.png", f"/{item_id}.png")
+                    break
+        return url
 
     async def scan_item(self, item_id: str) -> None:
         art = self.registry.get(item_id)
@@ -105,9 +128,22 @@ class AuctionScanner:
         lots: list[Lot] = []
         for raw in raw_lots:
             try:
-                lots.append(Lot.from_api(item_id, raw))
+                lot = Lot.from_api(item_id, raw)
             except (ValueError, TypeError, KeyError) as exc:
                 log.debug("lot_parse_skipped", item_id=item_id, error=str(exc))
+                continue
+            # Defensive normalisation: the Stalzone API occasionally omits or
+            # mis-parses ptn/qlt extras, which used to collapse every level of
+            # an item into one (quality, 0) competitor group (live bug: Магма
+            # (+0) got "Следующий лот" 11 999 999 from a Магма (+15)). Buyout
+            # prices must always carry their real upgrade level.
+            if lot.upgrade <= 0:
+                with contextlib.suppress(Exception):
+                    title = str(raw.get("title") or "")
+                    m = re.search(r"\+\s*(\d{1,2})\b", title)
+                    if m and 1 <= int(m.group(1)) <= 15:
+                        lot.upgrade = int(m.group(1))
+            lots.append(lot)
         self.market_lots[item_id] = lots
 
         # group market minimums per (quality, upgrade) + all live prices
