@@ -295,7 +295,7 @@ def _hot_register_new_items(container: Any, new_ids: list[str]) -> None:
 
     added: list[str] = []
     for item_id in new_ids:
-        name = container.item_names.get(item_id, {}).get("name", item_id) if container.item_names else item_id
+        name = container.item_names.get(item_id, item_id) if container.item_names else item_id
         art = ArtifactConfig(item_id=item_id, name=str(name), category="illiquid")
         if registry.add(art):
             added.append(item_id)

@@ -70,7 +70,7 @@ class AuctionScanner:
         self.market_lots: dict[str, list[Lot]] = {}  # shared with meta worker
         #: item_id -> display name from the items DB cache (optional)
         self.item_names: dict[str, str] = {}
-        #: item_id -> icon URL (EXBO stalcraft-database), wired by the container
+        #: item_id -> icon URL (EXBO stalzone-database), wired by the container
         self.item_icons: dict[str, str] = {}
 
     def item_display_name(self, item_id: str) -> str:
@@ -82,7 +82,7 @@ class AuctionScanner:
 
         Prefers the icon path already present in the local items DB / synced
         tree (``item_icons``); otherwise builds the canonical GitHub raw URL
-        ``.../stalcraft-database/main/ru/icons/<category>/<id>.png``.
+        ``.../stalzone-database/main/ru/icons/<category>/<id>.png``.
         """
         stored = self.item_icons.get(item_id) or ""
         if stored:

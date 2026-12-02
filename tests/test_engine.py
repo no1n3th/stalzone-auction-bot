@@ -171,7 +171,7 @@ class TestScannerEngine:
         assert event.fields["has_chart"] is False  # chart_enabled=False in settings
         icon = event.fields["icon_url"]
         assert icon.startswith(
-            "https://raw.githubusercontent.com/EXBO-Studio/stalcraft-database/main/ru/icons/"
+            "https://raw.githubusercontent.com/EXBO-Studio/stalzone-database/main/ru/icons/"
         )
         assert icon.endswith(".png")
         card = event.fields["card"]
@@ -188,7 +188,7 @@ class TestScannerEngine:
         scanner.item_icons = {"y5vw": "https://stalzone.com/items/icons/amulet/k3yv.png"}
         url = scanner.resolve_icon_url("y5vw", "amulet")
         assert url.startswith(
-            "https://raw.githubusercontent.com/EXBO-Studio/stalcraft-database/main/ru/icons/"
+            "https://raw.githubusercontent.com/EXBO-Studio/stalzone-database/main/ru/icons/"
         )
         assert url.endswith(".png")
         # no local entry -> canonical EXBO fallback URL built from the id

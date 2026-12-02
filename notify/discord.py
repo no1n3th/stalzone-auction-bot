@@ -208,11 +208,17 @@ class DiscordNotifier(BaseNotifier):
         embed.pop("_rendered", None)
         return embed
 
+    #: item_id -> RU name map (wired by the container; empty DB is a safe no-op)
+    item_names: dict[str, str] = {}
+
     def render_event(self, event: NotificationEvent, item_name: str = "") -> dict[str, Any]:
         """BaseNotifier hook: Discord renders events as rich embeds."""
         icon_url = event.fields.get("icon_url") if isinstance(event.fields, dict) else None
         return self.build_event_embed(
-            event, item_name=item_name, icon_url=str(icon_url) if icon_url else None
+            event,
+            item_name=item_name,
+            icon_url=str(icon_url) if icon_url else None,
+            item_names=self.item_names,
         )
 
     def build_event_embed(
@@ -220,19 +226,24 @@ class DiscordNotifier(BaseNotifier):
         event: NotificationEvent,
         item_name: str = "",
         icon_url: str | None = None,
+        item_names: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         style = EVENT_STYLE.get(event.event_type, {"emoji": "🔔", "color": 0x7289DA})
-        fields = [_discord_field(str(k), v) for k, v in event.fields.items() if k != "items"]
+        fields = [
+            _discord_field(str(k), v, item_names=item_names)
+            for k, v in event.fields.items()
+            if k not in _HIDDEN_EVENT_FIELDS and v is not None
+        ]
         if "items" in event.fields:
             fields.append(
                 {
-                    "name": "📦 Предметы",
-                    "value": ", ".join(map(str, event.fields["items"]))[:1024],
+                    "name": "📦 Предметы сезона",
+                    "value": resolve_item_names(event.fields["items"], item_names)[:1024],
                 }
             )
         embed: dict[str, Any] = {
             "title": f"{style['emoji']} {event.title}",
-            "description": item_name or event.item_id,
+            "description": item_name or resolve_item_name(event.item_id, item_names),
             "color": style["color"],
             "fields": fields,
             "timestamp": event.detected_at.isoformat(),
@@ -372,19 +383,58 @@ class DiscordNotifier(BaseNotifier):
         return sent, failed
 
 
-def _discord_field(name: str, value: Any) -> dict[str, Any]:
-    """One embed field with prices/percentages rendered in the clean format."""
-    lowered = name.lower()
+#: Technical / internal event fields never shown to channel subscribers.
+_HIDDEN_EVENT_FIELDS = frozenset({"card", "icon_url", "chart_attached"})
+
+
+def resolve_item_name(item_id: Any, item_names: dict[str, str] | None) -> str:
+    """``rn1z`` -> ``Опал`` when the items DB is loaded; raw id otherwise."""
+    text = str(item_id or "")
+    if not text:
+        return ""
+    return (item_names or {}).get(text, text)
+
+
+def resolve_item_names(ids: list[Any], item_names: dict[str, str] | None) -> str:
+    """Comma-joined Russian item names with a safe fallback to raw ids."""
+    return ", ".join(resolve_item_name(i, item_names) for i in ids if str(i))
+
+#: Human-readable Russian labels for the raw machine field keys that used to
+#: leak into live season notifications ("season", "window_days", ...).
+EVENT_FIELD_LABELS_RU: dict[str, str] = {
+    "season": "Сезон",
+    "starts": "Начало сезона",
+    "prewarn_days": "Предупреждение заранее",
+    "window_days": "Окно анализа",
+    "fast_adapt_weight": "Быстрая адаптация",
+    "quality": "Качество",
+    "upgrade": "Заточка",
+    "price": "Цена выкупа",
+    "preseason_avg": "Средняя до сезона",
+    "dip_line": "Уровень просадки",
+    "drop_pct": "Падение",
+    "note": "Примечание",
+}
+
+
+def _discord_field(
+    name: str, value: Any, item_names: dict[str, str] | None = None
+) -> dict[str, Any]:
+    """One embed field with RU labels and prices/percentages in clean format."""
+    key = name.strip().lower()
+    label = EVENT_FIELD_LABELS_RU.get(key, name)
     text: Any
-    if "pct" in lowered or "процент" in lowered:
+    if isinstance(value, (list, tuple)):
+        text = resolve_item_names(list(value), item_names)
+    elif "pct" in key or "процент" in key:
         try:
             text = format_pct(float(value))
         except (TypeError, ValueError):
             text = str(value)
-    elif any(
-        key in lowered for key in ("price", "avg", "min", "buyout", "выкуп", "цена")
-    ) and isinstance(value, (int, float)):
+    elif any(h in key for h in ("price", "avg", "min", "buyout", "выкуп", "цена")) and isinstance(
+        value, (int, float)
+    ):
         text = format_price(value)
     else:
         text = str(value)
-    return {"name": name, "value": text[:1024], "inline": True}
+    return {"name": label, "value": text[:1024], "inline": True}

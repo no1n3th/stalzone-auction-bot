@@ -34,6 +34,49 @@ TEXT_SECONDARY = "#B9BBBE"  # tick labels, legend
 CURRENT_LOT_COLOR = "#F39C12"  # buyout dashed line + badge
 VOLUME_COLOR = "#8E9297"       # translucent volume bars
 
+#: Hard cap for a single volume bar (matplotlib date units = days). Without it
+#: a few clustered sale points merge into one giant grey rectangle covering
+#: the whole plot area.
+MAX_BAR_WIDTH_DAYS = 0.4
+
+
+class _UniqueDateFormatter(mdates.DateFormatter):
+    """DateFormatter that blanks out labels duplicating the previous tick."""
+
+    def __call__(self, x, pos=None):
+        label = super().__call__(x, pos)
+        if pos is not None and getattr(self, "_last_label", None) == label:
+            return ""
+        self._last_label = label
+        return label
+
+    @staticmethod
+    def format_date(x, locator=None):  # pragma: no cover - API compat
+        return mdates.DateFormatter.format_date(x, locator)
+
+
+def _unique_tick_positions(xs: list[float], fmt: str, max_ticks: int = 6) -> list[float]:
+    """Pick at most ``max_ticks`` data points whose formatted labels are unique.
+
+    Guarantees the X axis never shows duplicated labels like
+    ``01.12 01.12 02.12 02.12 02.12``; falls back to the first/last point when
+    every sample collapses into a single timestamp.
+    """
+    if not xs:
+        return []
+    picked: list[float] = []
+    seen: set[str] = set()
+    step = max(1, math.ceil(len(xs) / max_ticks))
+    for i in range(0, len(xs), step):
+        label = matplotlib.dates.num2date(xs[i]).strftime(fmt)
+        if label not in seen:
+            seen.add(label)
+            picked.append(xs[i])
+    last_label = matplotlib.dates.num2date(xs[-1]).strftime(fmt)
+    if xs[-1] not in picked and last_label not in seen:
+        picked.append(xs[-1])
+    return picked or [xs[0]]
+
 
 def _apply_dark_theme(fig: plt.Figure, ax: plt.Axes, ax2: plt.Axes | None = None) -> None:
     """Paint the whole figure in the Stalzone dark theme."""
@@ -122,7 +165,20 @@ def render_price_chart(
             )
 
             i_min, i_max = prices.index(min(prices)), prices.index(max(prices))
-            if i_min != i_max or len(pts) == 1:
+            flat_prices = min(prices) == max(prices)
+            if flat_prices or i_min == i_max:
+                # One point / identical prices: a single combined marker on the
+                # clean average line — no triangles stacked on each other.
+                ax.scatter(
+                    [xs[i_min]],
+                    [prices[i_min]],
+                    marker="o",
+                    color="#2ECC71",
+                    s=70,
+                    zorder=5,
+                    label="Мин./макс. цена продажи",
+                )
+            else:
                 ax.scatter(
                     [xs[i_max]],
                     [prices[i_max]],
@@ -141,19 +197,16 @@ def render_price_chart(
                     zorder=5,
                     label="Мин. цена продажи",
                 )
-            else:  # min and max on the same point: single combined marker
-                ax.scatter(
-                    [xs[i_min]],
-                    [prices[i_min]],
-                    marker="o",
-                    color="#2ECC71",
-                    s=70,
-                    zorder=5,
-                    label="Мин./макс. цена продажи",
-                )
 
-            span = xs[-1] - xs[0]
-            width = max(span / max(len(xs), 1) * 0.6, 1.0 / 1440.0)
+            # Volume bar width: median gap between points x0.6, hard-capped so
+            # a handful of clustered points never turns into one giant grey
+            # rectangle spanning the whole plot (live bug: single-day dumps).
+            if len(xs) > 1:
+                gaps = sorted(b - a for a, b in zip(xs, xs[1:], strict=False) if b > a)
+                step = gaps[len(gaps) // 2] if gaps else (xs[-1] - xs[0]) or 1.0
+            else:
+                step = 1.0
+            width = min(max(step * 0.6, 1.0 / 1440.0), MAX_BAR_WIDTH_DAYS)
             ax2 = ax.twinx()
             ax2.bar(
                 xs,
@@ -227,14 +280,15 @@ def render_price_chart(
         )
         if ax2 is not None:
             ax.xaxis_date()
-            # day-fraction span: < 2 days -> show hours, otherwise dates only;
-            # bounded tick count so X labels never duplicate or overlap.
+            # Day-fraction span: < 24 h -> "%H:%M", otherwise unique "%d.%m".
+            # A custom locator/formatter pair guarantees no duplicated tick
+            # labels (live bug: "01.12 01.12 02.12 02.12 02.12").
             data_span = (xs[-1] - xs[0]) if len(xs) > 1 else 0.0
-            date_fmt = "%d.%m %H:%M" if 0 < data_span <= 2.0 else "%d.%m"
-            ax.xaxis.set_major_locator(mdates.AutoDateLocator(minticks=3, maxticks=6))
-            ax.xaxis.set_major_formatter(mdates.DateFormatter(date_fmt))
-            ax.xaxis.set_minor_locator(mticker.MaxNLocator(6))
-            fig.autofmt_xdate(rotation=20, ha="right")
+            fmt = "%H:%M" if 0 < data_span < 1.0 else "%d.%m"
+            ticks = _unique_tick_positions(xs, fmt)
+            ax.xaxis.set_major_locator(mticker.FixedLocator(ticks))
+            ax.xaxis.set_major_formatter(_UniqueDateFormatter(fmt))
+            ax.xaxis.set_minor_locator(mticker.NullLocator())
         ax.tick_params(labelsize=7)
         ax.grid(True, which="major", linestyle="--", linewidth=0.5, color=GRID_COLOR, alpha=0.9)
         ax.set_axisbelow(True)

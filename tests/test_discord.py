@@ -43,7 +43,7 @@ class TestEmbeds:
             avg_price=1000.0,
             next_price=900.0,
             market_min=700.0,
-            icon_url="https://raw.githubusercontent.com/EXBO-Studio/stalcraft-database/main/ru/icons/amulet/y5vw.png",
+            icon_url="https://raw.githubusercontent.com/EXBO-Studio/stalzone-database/main/ru/icons/amulet/y5vw.png",
             db_records_count=42,
             has_chart=True,
         )

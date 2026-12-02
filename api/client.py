@@ -207,6 +207,39 @@ class StalcraftClient:
         return list(data or [])
 
     # ---------- items db (EXBO-Studio/stalzone-database) ----------
+    #: artefact icons live under ru/icons/artefact/<sub_category>/<id>.png
+    #: (folder is singular "artefact"; exactly 5 sub-categories).
+    ARTEFACT_ICON_PREFIX = "ru/icons/artefact/"
+    ARTEFACT_SUBCATEGORIES = ("biochemical", "electrophysical", "gravity", "other_arts", "thermal")
+
+    @classmethod
+    def build_artefact_icon_map(cls, entries: list[dict[str, Any]]) -> dict[str, str]:
+        """Map ``item_id -> "ru/icons/artefact/<sub_category>/<item_id>.png"``.
+
+        Scans every blob path of the GitHub tree inside ``ru/icons/artefact/``
+        (all five sub-category folders) and keeps the full relative icon path
+        per item id so cards get a valid raw.githubusercontent URL instead of
+        the previously guessed (and 404-ing) ``artefacts`` plural path.
+        """
+        mapping: dict[str, str] = {}
+        for entry in entries or []:
+            if entry.get("type") != "blob":
+                continue
+            path = str(entry.get("path", ""))
+            if not path.startswith(cls.ARTEFACT_ICON_PREFIX) or not path.endswith(".png"):
+                continue
+            rel = path[len(cls.ARTEFACT_ICON_PREFIX):]
+            parts = rel.split("/")
+            if len(parts) != 2:
+                continue
+            sub_category, filename = parts
+            if sub_category not in cls.ARTEFACT_SUBCATEGORIES:
+                continue
+            item_id = filename[: -len(".png")]
+            if item_id:
+                mapping.setdefault(item_id, path)
+        return mapping
+
     @staticmethod
     def _parse_tree_entry(path: str) -> tuple[str, str] | None:
         """Return ``(id, category_path)`` for a ru/items JSON blob path."""
@@ -349,6 +382,9 @@ class StalcraftClient:
             return len(cached_db), []
 
         prev_ids = set(cached_db)
+        # Full artefact icon paths from the tree: item_id ->
+        # "ru/icons/artefact/<sub_category>/<item_id>.png" (5 sub-categories).
+        artefact_icons = self.build_artefact_icon_map(entries)
         new_sha: dict[str, str] = {}
         downloads: list[tuple[str, str, str]] = []  # (item_id, category_path, url)
         for entry in entries:
@@ -390,6 +426,14 @@ class StalcraftClient:
             updated = await self._download_changed_items(downloads, cached_db)
 
         dest.parent.mkdir(parents=True, exist_ok=True)
+        # Persist the exact artefact icon path (ru/icons/artefact/<sub>/<id>.png)
+        # in items_db so Discord thumbnails / Telegram photos never 404.
+        for item_id, icon_path in artefact_icons.items():
+            entry = cached_db.get(item_id)
+            if entry is None:
+                continue
+            entry["icon_path"] = icon_path
+            entry["icon_url"] = f"{ITEMS_DB_RAW_BASE}/{icon_path}"
         dest.write_text(json.dumps(cached_db, ensure_ascii=False, indent=1), encoding="utf-8")
         try:
             sha_file.parent.mkdir(parents=True, exist_ok=True)
@@ -426,12 +470,22 @@ def _extract_item_name(item: dict[str, Any], fallback: str = "") -> str:
 
 
 def load_items_db_cache(path: Path) -> dict[str, str]:
-    """Load ``id -> name`` from the items db cache (ids keep their case)."""
+    """Load ``id -> name`` from the items db cache (ids keep their case).
+
+    Accepts both shapes written by sync: ``{id: {"name": ...}}`` and the
+    legacy ``{id: "name"}`` mapping.
+    """
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-        return {str(k): str(v.get("name", k)) for k, v in data.items()}
-    except (OSError, json.JSONDecodeError, AttributeError):
+    except (OSError, json.JSONDecodeError):
         return {}
+    out: dict[str, str] = {}
+    for k, v in data.items():
+        if isinstance(v, dict):
+            out[str(k)] = str(v.get("name") or k)
+        elif isinstance(v, str):
+            out[str(k)] = v
+    return out
 
 
 def load_items_db_full(path: Path) -> dict[str, dict[str, Any]]:

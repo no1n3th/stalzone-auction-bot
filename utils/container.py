@@ -132,6 +132,11 @@ class AppContainer:
         )
         self.scanner.item_names = self.item_names
         self.scanner.item_icons = self.item_icons
+        # season/lot notifications resolve raw item ids to RU names via the
+        # same items DB cache (empty DB -> safe fallback to the raw id)
+        for notifier in self.notifiers:
+            if hasattr(notifier, "item_names"):
+                notifier.item_names = self.item_names
         self.scheduler = WeightedScheduler(
             self.artifacts,
             base_interval=s.liquid_interval_sec,
