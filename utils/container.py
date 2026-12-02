@@ -155,7 +155,40 @@ class AppContainer:
                 tg_notifier.bot = self.telegram_bot.bot
 
         if with_workers:
+            from models.events import EventType, NotificationEvent
+            from utils.logging_config import read_last_shutdown_info
+
+            info = read_last_shutdown_info()
+            log.info(
+                "bot_started",
+                started_at=info["started_at"],
+                last_seen=info["last_seen"],
+                downtime=info["downtime"],
+                previous_exit=info["reason"],
+            )
             self._start_workers()
+            card = {
+                "card": True,
+                "title": "?? ??? ??????? ? ??????",
+                "color": "#2ECC71",
+                "icon_url": None,
+                "fields": [
+                    {"name": "????? ???????", "value": info["started_at"], "inline": True},
+                    {"name": "??? ?????? ??", "value": info["last_seen"], "inline": True},
+                    {"name": "????? ???????", "value": info["downtime"], "inline": True},
+                    {"name": "??????? ???????? ??????", "value": info["reason"], "inline": False},
+                ],
+                "footer": f"?????????? ???????? ? ?????? ? {info['started_at']}",
+            }
+            online_event = NotificationEvent(
+                event_type=EventType.BOT_ONLINE,
+                item_id="system",
+                title="?? ??? ??????? ? ??????",
+                fields={"card": card},
+            )
+            for notifier in self.notifiers:
+                with contextlib.suppress(Exception):
+                    await notifier.enqueue(online_event)
 
     async def _telegram_subscribers(self) -> list[int]:
         """Fetch subscribed chat ids from the DB (used by TelegramNotifier)."""
@@ -201,6 +234,7 @@ class AppContainer:
         self.worker_tasks = [asyncio.create_task(coro, name=name) for name, coro in tasks]
 
     async def stop(self) -> None:
+        log.info("bot_stopped", reason="graceful_shutdown")
         self.stop_event.set()
         if self.telegram_bot is not None:
             await self.telegram_bot.stop()

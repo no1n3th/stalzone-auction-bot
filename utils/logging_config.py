@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import logging
+from datetime import UTC, datetime
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
+from zoneinfo import ZoneInfo
 import re
 import sys
 from typing import Any
@@ -85,10 +90,22 @@ def configure_logging(settings: Any, level: str = "INFO") -> None:
                 event_dict[key] = mask_sensitive(value)
         return event_dict
 
+    handlers: list[logging.Handler] = [logging.StreamHandler(sys.stdout)]
+    try:
+        log_dir = Path("logs")
+        log_dir.mkdir(parents=True, exist_ok=True)
+        fh = RotatingFileHandler(
+            log_dir / "bot.log", maxBytes=5 * 1024 * 1024, backupCount=3, encoding="utf-8"
+        )
+        handlers.append(fh)
+    except OSError:
+        pass
+
     logging.basicConfig(
         format="%(message)s",
-        stream=sys.stdout,
+        handlers=handlers,
         level=getattr(logging, level.upper(), logging.INFO),
+        force=True,
     )
 
     structlog.configure(
@@ -109,3 +126,78 @@ def configure_logging(settings: Any, level: str = "INFO") -> None:
         wrapper_class=structlog.stdlib.BoundLogger,
         cache_logger_on_first_use=True,
     )
+
+
+def _format_duration(seconds: float) -> str:
+    total = max(0, int(seconds))
+    days, rem = divmod(total, 86400)
+    hours, rem = divmod(rem, 3600)
+    minutes, secs = divmod(rem, 60)
+    parts: list[str] = []
+    if days:
+        parts.append(f"{days} ??.")
+    if hours:
+        parts.append(f"{hours} ?.")
+    if minutes:
+        parts.append(f"{minutes} ???.")
+    parts.append(f"{secs} ???.")
+    return " ".join(parts)
+
+
+def read_last_shutdown_info(log_path: Path | str = Path("logs/bot.log")) -> dict[str, str]:
+    """Inspect logs/bot.log for the most recent log timestamp prior to startup."""
+    msk = ZoneInfo("Europe/Moscow")
+    now = datetime.now(UTC)
+    started_str = now.astimezone(msk).strftime("%d.%m.%Y %H:%M:%S ???")
+    path = Path(log_path)
+    if not path.exists():
+        return {
+            "started_at": started_str,
+            "last_seen": "?????? ?????? (????? ???)",
+            "downtime": "?",
+            "reason": "?????? ?????",
+        }
+    last_entry: dict[str, Any] | None = None
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        for line in reversed(lines[-200:]):
+            line = line.strip()
+            if not line.startswith("{"):
+                continue
+            try:
+                data = json.loads(line)
+                if isinstance(data, dict) and data.get("timestamp"):
+                    last_entry = data
+                    break
+            except json.JSONDecodeError:
+                continue
+    except OSError:
+        pass
+
+    if not last_entry:
+        return {
+            "started_at": started_str,
+            "last_seen": "??? ?????????? ???????",
+            "downtime": "?",
+            "reason": "?????? ?????",
+        }
+
+    raw_ts = str(last_entry.get("timestamp", ""))
+    event_name = str(last_entry.get("event", ""))
+    reason = "???????? ?????????" if event_name == "bot_stopped" else f"????????? / ????????? ?????????? ({event_name or '???'})"
+    try:
+        dt = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=UTC)
+        last_seen_str = dt.astimezone(msk).strftime("%d.%m.%Y %H:%M:%S ???")
+        downtime_str = _format_duration((now - dt).total_seconds())
+    except ValueError:
+        last_seen_str = raw_ts
+        downtime_str = "?"
+
+    return {
+        "started_at": started_str,
+        "last_seen": last_seen_str,
+        "downtime": downtime_str,
+        "reason": reason,
+    }

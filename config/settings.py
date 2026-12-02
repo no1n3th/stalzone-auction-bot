@@ -93,6 +93,7 @@ class Settings(BaseSettings):
     meta_check_interval_sec: float = 600
 
     # --- Seasonality ---
+    season_notifications_enabled: bool = False
     season_prewarn_days: int = 7
     seasonal_history_window_days: int = 14
     season_dip_buy_pct: float = 30.0

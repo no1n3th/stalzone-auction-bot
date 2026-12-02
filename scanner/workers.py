@@ -239,6 +239,8 @@ async def meta_monitor_worker(container: Any, stop: asyncio.Event) -> None:
 
 
 async def season_monitor_worker(container: Any, stop: asyncio.Event) -> None:
+    if not getattr(container.settings, "season_notifications_enabled", False):
+        return
     store = _ConfigSeasonStateStore(container.db)
     while not stop.is_set():
         try:
