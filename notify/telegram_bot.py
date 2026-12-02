@@ -305,10 +305,8 @@ def build_dispatcher(
     async def cmd_last(message: Message, command: CommandObject) -> None:
         limit = 5
         if command and command.args:
-            try:
+            with contextlib.suppress(ValueError):
                 limit = max(1, min(int(command.args.split()[0]), 20))
-            except ValueError:
-                pass
         db = getattr(container_ref, "db", None)
         if db is None:
             await message.answer("БД недоступна.")
@@ -374,14 +372,14 @@ class TelegramBot:
 
     async def _run(self) -> None:
         from aiogram import Bot
-        from aiogram.client.default import DefaultBotProperties, LinkPreviewOptions
+        from aiogram.client.default import DefaultBotProperties
 
         stop: asyncio.Event = self.container_ref.stop_event
         self._bot = Bot(
             token=self.settings.telegram_bot_token,
             default=DefaultBotProperties(
                 parse_mode="HTML",
-                link_preview_options=LinkPreviewOptions(is_disabled=True),
+                link_preview_is_disabled=True,
             ),
         )
         dispatcher = build_dispatcher(self.settings, self.container_ref)

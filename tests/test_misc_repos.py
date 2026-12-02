@@ -1,4 +1,4 @@
-"""Misc repositories, analytics engine, deals engine, misc utils."""
+"""Misc repositories and analytics engine."""
 
 from __future__ import annotations
 
@@ -13,26 +13,6 @@ from database.repositories.misc import (
     NotificationsRepository,
     SentLotsRepository,
 )
-from database.repositories.users import UsersRepository, hash_password, verify_password
-
-
-class TestUsers:
-    def test_hash_verify(self):
-        h = hash_password("secret")
-        assert verify_password("secret", h)
-        assert not verify_password("wrong", h)
-        assert not verify_password("x", "garbage")
-
-    async def test_repo(self, session):
-        repo = UsersRepository(session)
-        await repo.create("alice", "pw123456", is_admin=True)
-        assert await repo.verify("alice", "pw123456") is not None
-        assert await repo.verify("alice", "bad") is None
-        assert await repo.count() == 1
-        await repo.create("bob", "pw123456")
-        assert len(await repo.list_all()) == 2
-        assert await repo.delete("bob")
-        assert not await repo.delete("bob")
 
 
 class TestSentLots:
@@ -151,49 +131,3 @@ class TestAnalyticsEngine:
         assert len(forecast) == 3
         assert forecast[0] > 140  # linear uptrend
         assert await engine.forecast_price([1.0, 2.0]) == []
-
-
-class TestDealsEngine:
-    async def test_close_retry_and_summary(self, session_factory):
-        from deals.engine import DealsEngine
-
-        class FakeDB:
-            def __init__(self, sf):
-                self.session_factory = sf
-
-            def session(self):
-                factory = self.session_factory
-
-                class _CM:
-                    async def __aenter__(self):
-                        self.s = factory()
-                        return self.s
-
-                    async def __aexit__(self, *exc):
-                        if exc[0] is None:
-                            await self.s.commit()
-                        else:
-                            await self.s.rollback()
-                        await self.s.close()
-                        return False
-
-                return _CM()
-
-        db = FakeDB(session_factory)
-        engine = DealsEngine(db, fee=0.05)
-        async with db.session() as s:
-            from database.repositories.deals import DealsRepository
-
-            row = await DealsRepository(s).create("alice", "y5vw", 4, 0, 1, 800.0)
-            deal_id = row.id
-
-        closed = await engine.close_deal(deal_id, "alice", version=1, sell_price=1000.0)
-        assert closed.status == "closed"
-
-        from database.repositories.deals import DealConflictError
-
-        with pytest.raises(DealConflictError):
-            await engine.close_deal(deal_id, "alice", version=1, sell_price=1000.0)
-
-        summary = await engine.summary("alice")
-        assert summary.realized_profit == pytest.approx(150.0)

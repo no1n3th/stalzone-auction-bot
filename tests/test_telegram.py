@@ -1,0 +1,242 @@
+"""TelegramNotifier: HTML rendering, send_message/send_photo, /subscribe."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import UTC, datetime
+from typing import Any
+
+from config.settings import Settings
+from models.events import EventType, NotificationEvent
+from notify.telegram_bot import (
+    TelegramNotifier,
+    build_dispatcher,
+    render_event_html,
+)
+
+
+class RecordingBot:
+    def __init__(self, fail_with: str | None = None) -> None:
+        self.messages: list[tuple[int, str]] = []
+        self.photos: list[tuple[int, Any, str]] = []
+        self.fail_with = fail_with
+        self._fail_once = True
+
+    async def send_message(self, chat_id: int, text: str, **kw: Any) -> None:
+        if self.fail_with and self._fail_once:
+            self._fail_once = False
+            raise RuntimeError(self.fail_with)
+        self.messages.append((chat_id, text))
+
+    async def send_photo(self, chat_id: int, photo: Any = None, caption: str = "", **kw: Any) -> None:
+        self.photos.append((chat_id, photo, caption))
+
+    class _Session:
+        async def close(self) -> None:
+            pass
+
+    session = _Session()
+
+
+def make_settings(**kw: Any) -> Settings:
+    base = {
+        "client_id": "cid",
+        "client_secret": "csecret",
+        "telegram_bot_token": "ttoken",
+        "telegram_chat_ids": "-1001234567890,42",
+        "telegram_subscribe_secret": "s3cret",
+    }
+    base.update(kw)
+    return Settings(**base)
+
+
+class TestHtmlRendering:
+    def test_render_event_escapes_html(self) -> None:
+        s = make_settings()
+        notifier = TelegramNotifier(s, bot=None)
+        event = NotificationEvent(
+            event_type=EventType.DUMP,
+            item_id="KVUn",
+            title="<b>Dump</b> & alert <script>x</script>",
+            fields={"price": "100<b>"},
+        )
+        html = notifier.render_event(event, item_name="Amulet <Kun>")
+        assert "<b>" in html  # own markup present
+        assert "&lt;b&gt;Dump&lt;/b&gt;" in html  # user text escaped
+        assert "script" in html and "<script>" not in html
+        assert "Amulet &lt;Kun&gt;" in html
+
+    def test_render_payload_dict(self) -> None:
+        payload = {"title": "T<i>", "description": "d & e", "fields": [{"name": "n", "value": "v"}]}
+        html = render_event_html(payload)
+        assert "T&lt;i&gt;" in html
+        assert "d &amp; e" in html
+
+    def test_render_truncates_long_text(self) -> None:
+        html = render_event_html("x" * 9000)
+        assert len(html) <= 4096
+
+
+class TestSending:
+    async def test_send_message_to_all_negative_and_positive_chats(self) -> None:
+        s = make_settings()
+        bot = RecordingBot()
+        notifier = TelegramNotifier(s, bot=bot)
+        await notifier.enqueue("k1", {"title": "Hello"}, datetime.now(UTC))
+        stop = asyncio.Event()
+        task = asyncio.create_task(notifier.run_sender(stop))
+        for _ in range(50):
+            if bot.messages:
+                break
+            await asyncio.sleep(0.05)
+        stop.set()
+        await asyncio.wait_for(task, timeout=5)
+        chats = {chat for chat, _ in bot.messages}
+        assert chats == {-1001234567890, 42}  # negative group ids supported
+
+    async def test_chart_png_uses_send_photo_with_caption(self) -> None:
+        s = make_settings()
+        bot = RecordingBot()
+        notifier = TelegramNotifier(s, bot=bot)
+        await notifier.enqueue(
+            "k2", {"title": "Chart"}, datetime.now(UTC), chart_png=b"PNGDATA"
+        )
+        stop = asyncio.Event()
+        task = asyncio.create_task(notifier.run_sender(stop))
+        for _ in range(50):
+            if bot.photos:
+                break
+            await asyncio.sleep(0.05)
+        stop.set()
+        await asyncio.wait_for(task, timeout=5)
+        assert bot.photos
+        _, photo, caption = bot.photos[0]
+        assert caption.startswith("<b>Chart</b>")
+        assert len(caption) <= 1024
+        assert type(photo).__name__ == "BufferedInputFile"
+
+    async def test_failure_goes_to_dlq_with_channel(self) -> None:
+        s = make_settings()
+
+        class BrokenBot(RecordingBot):
+            async def send_message(self, chat_id: int, text: str, **kw: Any) -> None:
+                raise RuntimeError("boom")
+
+        dlq: list[dict[str, Any]] = []
+
+        async def dlq_factory(entry: dict[str, Any]) -> None:
+            dlq.append(entry)
+
+        notifier = TelegramNotifier(s, bot=BrokenBot(), dlq_factory=dlq_factory)
+        payload = {"key": "k3", "renderable": {"title": "X"}, "detected_at": None, "chart_png": None}
+        ok = await notifier._send_one(payload)
+        assert not ok
+        sent, failed = await notifier.replay_dlq([payload])
+        assert (sent, failed) == (0, 1)
+        # run_sender drains queue and pushes failures to DLQ with channel tag
+        await notifier.enqueue("k3", {"title": "X"}, datetime.now(UTC))
+        stop = asyncio.Event()
+        stop.set()
+        await asyncio.wait_for(notifier.run_sender(stop), timeout=10)
+        assert any(e.get("channel") == "telegram" for e in dlq)
+
+    async def test_subscribers_provider_merged(self) -> None:
+        s = make_settings(telegram_chat_ids="42")
+
+        async def providers() -> list[int]:
+            return [-555, 42]
+
+        notifier = TelegramNotifier(s, bot=None, subscribers_provider=providers)
+        assert await notifier.targets() == [-555, 42]
+
+
+class TestSubscribeCommand:
+    async def _run_handler(self, args: str | None) -> tuple[str, Any]:
+        from aiogram.types import Chat
+
+        s = make_settings()
+        answered: list[str] = []
+
+        class FakeMsg:
+            chat = Chat(id=-1001, type="group", title="g")
+
+            async def answer(self, text: str, **kw: Any) -> None:
+                answered.append(text)
+
+        class FakeCmd:
+            def __init__(self, a: str | None) -> None:
+                self.args = a
+
+        db_calls: list[int] = []
+
+        class FakeRepo:
+            def __init__(self, session: Any) -> None:
+                pass
+
+            async def add(self, chat_id: int, username: str = "") -> None:
+                db_calls.append(chat_id)
+
+        class FakeSessionCM:
+            async def __aenter__(self) -> Any:
+                return object()
+
+            async def __aexit__(self, *exc: Any) -> bool:
+                return False
+
+        class FakeDB:
+            def session(self) -> FakeSessionCM:
+                return FakeSessionCM()
+
+        import notify.telegram_bot as tb_mod
+
+        tb_mod.TelegramSubscriberRepository = FakeRepo  # type: ignore[attr-defined]
+        container = type("C", (), {"db": FakeDB()})()
+        dp = build_dispatcher(s, container)
+        handler = None
+        # locate the subscribe handler among registered message handlers
+        from aiogram.filters import Command
+
+        for h in dp.message.handlers:
+            callback = h.callback
+            if getattr(callback, "__name__", "") == "cmd_subscribe":
+                handler = callback
+                flt = h.filters[0]
+                inner = getattr(flt, "callback", flt)
+                assert isinstance(inner, Command)
+                break
+        assert handler is not None
+        await handler(message=FakeMsg(), command=FakeCmd(args))
+        return (answered[0] if answered else ""), db_calls
+
+    async def test_wrong_secret_rejected(self) -> None:
+        answer, calls = await self._run_handler("wrong")
+        assert "Неверная" in answer
+        assert calls == []
+
+    async def test_empty_secret_configured_rejects_everything(self) -> None:
+        from aiogram.types import Chat
+
+        s = make_settings(telegram_subscribe_secret="")
+        answered: list[str] = []
+
+        class FakeMsg:
+            chat = Chat(id=1, type="private")
+
+            async def answer(self, text: str, **kw: Any) -> None:
+                answered.append(text)
+
+        class FakeCmd:
+            args = "anything"
+
+        container = type("C", (), {"db": None})()
+        dp = build_dispatcher(s, container)
+        for h in dp.message.handlers:
+            if getattr(h.callback, "__name__", "") == "cmd_subscribe":
+                await h.callback(message=FakeMsg(), command=FakeCmd())
+                break
+        assert "Неверная" in answered[0]
+
+    async def test_correct_secret_subscribs_chat(self) -> None:
+        answer, calls = await self._run_handler("s3cret")
+        assert "✅" in answer
+        assert calls == [-1001]

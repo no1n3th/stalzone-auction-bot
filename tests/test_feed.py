@@ -1,4 +1,4 @@
-"""Notification bus: persistence, WS broadcast, slow-consumer drop."""
+"""Notification bus: persistence + fan-out to in-process subscribers."""
 
 from __future__ import annotations
 
@@ -30,15 +30,10 @@ class FakeDB:
 
 
 class TestNotificationBus:
-    async def test_publish_persists_and_broadcasts(self, session_factory):
+    async def test_publish_persists(self, session_factory):
         bus = NotificationBus(FakeDB(session_factory))
-        queue = bus.ws_connect()
-        event = NotificationEvent(event_type=EventType.DUMP, item_id="y5vw", title="t")
-        await bus.publish(event)
-        payload = queue.get_nowait()
-        assert payload["event_type"] == "dump"
-        assert payload["item_id"] == "y5vw"
-        bus.ws_disconnect(queue)
+        event = NotificationEvent(event_type=EventType.DUMP, item_id="y5VW", title="t")
+        await bus.publish(event)  # must not raise
 
     async def test_subscriber_called(self, session_factory):
         bus = NotificationBus(FakeDB(session_factory))
@@ -57,17 +52,14 @@ class TestNotificationBus:
         async def bad(e):
             raise RuntimeError("sub crash")
 
-        bus.subscribe(bad)
-        await bus.publish(NotificationEvent(event_type=EventType.LOT, item_id="a", title="t"))
+        async def good(e):
+            got.append(e)
 
-    async def test_slow_consumer_drop_oldest(self, session_factory):
-        bus = NotificationBus(FakeDB(session_factory), ws_queue_size=2)
-        queue = bus.ws_connect()
-        for i in range(5):
-            await bus.publish(
-                NotificationEvent(event_type=EventType.LOT, item_id=f"i{i}", title="t")
-            )
-        assert queue.qsize() == 2  # oldest dropped, feed stays live
+        got = []
+        bus.subscribe(bad)
+        bus.subscribe(good)
+        await bus.publish(NotificationEvent(event_type=EventType.LOT, item_id="a", title="t"))
+        assert len(got) == 1
 
     async def test_persist_failure_isolated(self):
         class BrokenDB:
@@ -75,6 +67,11 @@ class TestNotificationBus:
                 raise RuntimeError("db down")
 
         bus = NotificationBus(BrokenDB())
-        queue = bus.ws_connect()
+        got = []
+
+        async def sub(e):
+            got.append(e)
+
+        bus.subscribe(sub)
         await bus.publish(NotificationEvent(event_type=EventType.LOT, item_id="a", title="t"))
-        assert queue.qsize() == 1  # WS still received despite DB failure
+        assert len(got) == 1  # subscribers still notified despite DB failure

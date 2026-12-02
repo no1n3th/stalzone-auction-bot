@@ -6,10 +6,10 @@ import asyncio
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
-from notify.discord import DiscordNotifier
 from config.settings import Settings
 from models.events import EventType, NotificationEvent
 from models.lot import Lot
+from notify.discord import DiscordNotifier
 
 
 def make_settings(**kw) -> Settings:

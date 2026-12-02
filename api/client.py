@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import json
 import time
 from pathlib import Path
@@ -68,10 +69,8 @@ class StalcraftClient:
     # ---------- auth ----------
     def _inc_auth_error(self) -> None:
         if self.metrics is not None:
-            try:
+            with contextlib.suppress(Exception):  # metrics must never break flow
                 self.metrics.inc("auth_errors")
-            except Exception:  # pragma: no cover - metrics must never break flow
-                pass
 
     async def _fetch_token(self) -> str:
         """OAuth2 client_credentials fallback (auth_method == "token").
@@ -218,10 +217,8 @@ class StalcraftClient:
             except (OSError, json.JSONDecodeError):
                 pass
         old_sha: dict[str, str] = {}
-        try:
+        with contextlib.suppress(OSError, json.JSONDecodeError):
             old_sha = json.loads(sha_file.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            pass
 
         entries: list[dict[str, Any]] = []
         try:

@@ -245,6 +245,6 @@ class AuctionScanner:
                 await self.bus.publish(event)
                 name = self.item_display_name(item_id)
                 for notifier in self.notifiers:
-                    key = event.lot_signature or f"dip:{item_id}:{quality}:{upgrade}"
+                    enqueue_key = event.lot_signature or f"dip:{item_id}:{quality}:{upgrade}"
                     renderable = notifier.render_event(event, item_name=name)
-                    await notifier.enqueue(key, renderable, event.detected_at)
+                    await notifier.enqueue(enqueue_key, renderable, event.detected_at)
