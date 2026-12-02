@@ -45,6 +45,8 @@ log = structlog.get_logger(__name__)
 
 #: minimum sale-history records in the DB to attach a price chart to a card
 CHART_MIN_DB_RECORDS = 30
+# Rarity scan/dispatch priority: Rare (3) -> Exceptional (4) -> Special (2) -> Legendary (5) -> Uncommon (1) -> Common (0)
+RARITY_PRIORITY: dict[int, int] = {3: 0, 4: 1, 2: 2, 5: 3, 1: 4, 0: 5}
 
 #: Fallback artefact icon sub-category used when neither ``icon_category``
 #: nor the synced GitHub tree knows the exact folder for an item id.
@@ -306,7 +308,11 @@ class AuctionScanner:
             threshold_provider=self.registry.threshold_for,
         )
 
-        for lot in lots:
+        ordered_lots = sorted(
+            lots,
+            key=lambda l: (RARITY_PRIORITY.get(int(l.quality), 99), float(l.price)),
+        )
+        for lot in ordered_lots:
             if not all(f.check(lot, ctx) for f in self.filters):
                 continue
             # In-batch anti-duplicate: claim the content signature AT THE
