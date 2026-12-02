@@ -232,6 +232,28 @@ class DiscordNotifier(BaseNotifier):
         icon_url: str | None = None,
         item_names: dict[str, str] | None = None,
     ) -> dict[str, Any]:
+        if isinstance(event.fields, dict) and isinstance(event.fields.get("card"), dict) and event.fields["card"].get("card") is True:
+            card = event.fields["card"]
+            color_raw = str(card.get("color") or "#2ECC71").lstrip("#")
+            try:
+                color_int = int(color_raw, 16)
+            except ValueError:
+                color_int = 0x2ECC71
+            embed_card: dict[str, Any] = {
+                "title": str(card.get("title") or event.title),
+                "color": color_int,
+                "fields": [
+                    {
+                        "name": str(f.get("name", "")),
+                        "value": str(f.get("value", "")),
+                        "inline": bool(f.get("inline", False)),
+                    }
+                    for f in card.get("fields", [])
+                ],
+            }
+            if card.get("footer"):
+                embed_card["footer"] = {"text": str(card["footer"])}
+            return embed_card
         style = EVENT_STYLE.get(event.event_type, {"emoji": "🔔", "color": 0x7289DA})
         fields = [
             _discord_field(str(k), v, item_names=item_names)

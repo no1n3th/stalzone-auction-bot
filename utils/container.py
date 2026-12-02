@@ -167,28 +167,33 @@ class AppContainer:
                 previous_exit=info["reason"],
             )
             self._start_workers()
+            title_online = "🟢 Бот запущен и онлайн"
             card = {
                 "card": True,
-                "title": "?? ??? ??????? ? ??????",
+                "title": title_online,
                 "color": "#2ECC71",
                 "icon_url": None,
                 "fields": [
-                    {"name": "????? ???????", "value": info["started_at"], "inline": True},
-                    {"name": "??? ?????? ??", "value": info["last_seen"], "inline": True},
-                    {"name": "????? ???????", "value": info["downtime"], "inline": True},
-                    {"name": "??????? ???????? ??????", "value": info["reason"], "inline": False},
+                    {"name": "Время запуска", "value": info["started_at"], "inline": True},
+                    {"name": "Был онлайн до", "value": info["last_seen"], "inline": True},
+                    {"name": "Время простоя", "value": info["downtime"], "inline": True},
+                    {"name": "Причина прошлого выхода", "value": info["reason"], "inline": False},
                 ],
-                "footer": f"?????????? ???????? ? ?????? ? {info['started_at']}",
+                "footer": f"Мониторинг аукциона • Онлайн • {info['started_at']}",
             }
             online_event = NotificationEvent(
                 event_type=EventType.BOT_ONLINE,
                 item_id="system",
-                title="?? ??? ??????? ? ??????",
+                title=title_online,
                 fields={"card": card},
             )
+            sig = f"bot_online:{online_event.detected_at.isoformat()}"
             for notifier in self.notifiers:
-                with contextlib.suppress(Exception):
-                    await notifier.enqueue(online_event)
+                try:
+                    renderable = notifier.render_event(online_event)
+                    await notifier.enqueue(sig, renderable, online_event.detected_at)
+                except Exception as exc:
+                    log.warning("online_notify_failed", channel=getattr(notifier, "channel", "?"), error=str(exc))
 
     async def _telegram_subscribers(self) -> list[int]:
         """Fetch subscribed chat ids from the DB (used by TelegramNotifier)."""

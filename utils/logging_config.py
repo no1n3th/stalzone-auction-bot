@@ -128,6 +128,7 @@ def configure_logging(settings: Any, level: str = "INFO") -> None:
     )
 
 
+
 def _format_duration(seconds: float) -> str:
     total = max(0, int(seconds))
     days, rem = divmod(total, 86400)
@@ -135,12 +136,12 @@ def _format_duration(seconds: float) -> str:
     minutes, secs = divmod(rem, 60)
     parts: list[str] = []
     if days:
-        parts.append(f"{days} ??.")
+        parts.append(f"{days} дн.")
     if hours:
-        parts.append(f"{hours} ?.")
+        parts.append(f"{hours} ч.")
     if minutes:
-        parts.append(f"{minutes} ???.")
-    parts.append(f"{secs} ???.")
+        parts.append(f"{minutes} мин.")
+    parts.append(f"{secs} сек.")
     return " ".join(parts)
 
 
@@ -148,14 +149,14 @@ def read_last_shutdown_info(log_path: Path | str = Path("logs/bot.log")) -> dict
     """Inspect logs/bot.log for the most recent log timestamp prior to startup."""
     msk = ZoneInfo("Europe/Moscow")
     now = datetime.now(UTC)
-    started_str = now.astimezone(msk).strftime("%d.%m.%Y %H:%M:%S ???")
+    started_str = now.astimezone(msk).strftime("%d.%m.%Y %H:%M:%S МСК")
     path = Path(log_path)
     if not path.exists():
         return {
             "started_at": started_str,
-            "last_seen": "?????? ?????? (????? ???)",
-            "downtime": "?",
-            "reason": "?????? ?????",
+            "last_seen": "Первый запуск (логов нет)",
+            "downtime": "—",
+            "reason": "Чистый старт",
         }
     last_entry: dict[str, Any] | None = None
     try:
@@ -177,23 +178,27 @@ def read_last_shutdown_info(log_path: Path | str = Path("logs/bot.log")) -> dict
     if not last_entry:
         return {
             "started_at": started_str,
-            "last_seen": "??? ?????????? ???????",
-            "downtime": "?",
-            "reason": "?????? ?????",
+            "last_seen": "Нет предыдущих записей",
+            "downtime": "—",
+            "reason": "Чистый старт",
         }
 
     raw_ts = str(last_entry.get("timestamp", ""))
     event_name = str(last_entry.get("event", ""))
-    reason = "???????? ?????????" if event_name == "bot_stopped" else f"????????? / ????????? ?????????? ({event_name or '???'})"
+    reason = (
+        "Плановая остановка"
+        if event_name == "bot_stopped"
+        else f"Аварийное / внезапное отключение ({event_name or 'log'})"
+    )
     try:
         dt = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=UTC)
-        last_seen_str = dt.astimezone(msk).strftime("%d.%m.%Y %H:%M:%S ???")
+        last_seen_str = dt.astimezone(msk).strftime("%d.%m.%Y %H:%M:%S МСК")
         downtime_str = _format_duration((now - dt).total_seconds())
     except ValueError:
         last_seen_str = raw_ts
-        downtime_str = "?"
+        downtime_str = "—"
 
     return {
         "started_at": started_str,
