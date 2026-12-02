@@ -202,7 +202,9 @@ async def meta_monitor_worker(container: Any, stop: asyncio.Event) -> None:
                                     upgrade,
                                     dump.fields.get("drop_pct", 0.0),
                                 )
-                                if event is not None:
+                                if event is not None and getattr(
+                                    container.settings, "season_notifications_enabled", False
+                                ):
                                     container.metrics.inc("seasonal_events")
                                     await _publish_events(container, [event])
                             await meta_engine.check_stabilization(
@@ -211,7 +213,9 @@ async def meta_monitor_worker(container: Any, stop: asyncio.Event) -> None:
                             enter = await meta_engine.check_meta_enter(
                                 provider, thresholds, art.item_id, quality, upgrade
                             )
-                            if enter is not None:
+                            if enter is not None and getattr(
+                                container.settings, "meta_monitor_enabled", False
+                            ):
                                 container.metrics.inc("meta_events")
                                 await _publish_events(container, [enter])
                         else:

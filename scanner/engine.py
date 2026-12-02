@@ -496,6 +496,8 @@ class AuctionScanner:
             return None
 
     async def _check_dip_buy(self, item_id: str, lots: list[Lot]) -> None:
+        if not getattr(self.settings, "season_notifications_enabled", False):
+            return
         if self.preseason_provider is None or not self.seasons.is_seasonal(item_id):
             return
         cheapest: dict[tuple[int, int], float] = {}
