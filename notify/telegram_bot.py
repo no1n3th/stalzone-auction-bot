@@ -58,7 +58,22 @@ def render_event_html(renderable: Any) -> str:
     the single-line footer. Other dicts keep the generic rendering.
     """
     if isinstance(renderable, str):
-        return renderable[:TG_MESSAGE_LIMIT]
+        text = renderable
+        # A card payload may arrive as the JSON string produced by
+        # TelegramNotifier.render_event — parse it back so the compact
+        # card layout is used instead of raw-text rendering.
+        stripped = text.strip()
+        if stripped.startswith("{") and '"card"' in stripped:
+            try:
+                parsed = json.loads(stripped)
+            except (ValueError, TypeError):
+                parsed = None
+            if isinstance(parsed, dict):
+                renderable = parsed
+            else:
+                return text[:TG_MESSAGE_LIMIT]
+        else:
+            return text[:TG_MESSAGE_LIMIT]
     if not isinstance(renderable, dict):
         return str(renderable)[:TG_MESSAGE_LIMIT]
     title = str(renderable.get("title", "Событие"))

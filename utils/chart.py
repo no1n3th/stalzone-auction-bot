@@ -45,7 +45,6 @@ def _apply_dark_theme(fig: plt.Figure, ax: plt.Axes, ax2: plt.Axes | None = None
         axis.tick_params(
             colors=TEXT_SECONDARY,
             labelcolor=TEXT_SECONDARY,
-            edgecolor=GRID_COLOR,
         )
         axis.yaxis.label.set_color(TEXT_PRIMARY)
         axis.xaxis.label.set_color(TEXT_PRIMARY)

@@ -79,10 +79,10 @@ def make_scanner(settings, session_factory, lots, tmp_path, notifiers=None):
     return scanner, bus, metrics
 
 
-async def seed_history(session, item_id="y5vw", quality=4, upgrade=0, prices=None):
+async def seed_history(session, item_id="y5vw", quality=4, upgrade=0, prices=None, rows_per_item=50):
     from database.repositories.history import HistoryRepository
 
-    repo = HistoryRepository(session, rows_per_item=50)
+    repo = HistoryRepository(session, rows_per_item=rows_per_item)
     for p in prices or [1000, 1000, 1000, 1000, 1000]:
         await repo.add_sale(item_id, quality, upgrade, float(p))
 
@@ -220,6 +220,8 @@ class TestScannerEngine:
         lots = [
             {
                 "id": "lot-chart",
+                # y5vw is illiquid with profit_threshold_pct=200: the lot must
+                # be cheap enough (300 vs avg 1000 -> ~216%) to pass ProfitFilter.
                 "buyoutPrice": 300,
                 "amount": 1,
                 "additional": {"qlt": 4, "ptn": 0},
@@ -229,7 +231,11 @@ class TestScannerEngine:
         async def run_scan(count: int):
             settings = make_settings(tmp_path)
             settings.chart_enabled = True
-            await seed_history(session, prices=[1000.0] * count)
+            # rows_per_item must exceed the seeded count, otherwise the
+            # ring-buffer cap prunes history below the >30 chart threshold.
+            await seed_history(
+                session, prices=[1000.0] * count, rows_per_item=max(50, count + 10)
+            )
             notifier = CapturingNotifier()
             scanner, _bus, _m = make_scanner(
                 settings, session_factory, lots, tmp_path, notifiers=[notifier]
