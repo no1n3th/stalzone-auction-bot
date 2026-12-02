@@ -365,6 +365,79 @@ class TestWorkers:
         stop.set()
         await interruptible_sleep(60.0, stop)  # returns immediately
 
+    async def test_history_sync_drops_invalid_ptn_without_zero_fallback(
+        self, session_factory
+    ):
+        """Strict ptn regression: rows whose ``additional.ptn`` is non-numeric
+        or outside 0..15 are DROPPED at sync time — never silently coerced to
+        +0 (foreign garbage must not pollute the stock sale history)."""
+        from config.settings import Settings
+        from database.repositories.history import HistoryRepository
+        from scanner.workers import history_sync_worker
+
+        raw_rows = [
+            {"price": 100.0, "amount": 1, "additional": {}},  # missing -> +0
+            {"price": 200.0, "amount": 1, "additional": {"ptn": 0}},  # int 0
+            {"price": 300.0, "amount": 1, "additional": {"ptn": "7"}},  # str ok
+            {"price": 400.0, "amount": 1, "additional": {"ptn": "abc"}},  # junk
+            {"price": 500.0, "amount": 1, "additional": {"ptn": 99}},  # >15
+            {"price": 600.0, "amount": 1, "additional": {"ptn": -3}},  # <0
+        ]
+
+        class FakeClient:
+            async def get_history(self, item_id, limit=None):
+                return list(raw_rows)
+
+        class FakeDB:
+            def session(self):
+                factory = session_factory
+
+                class _CM:
+                    async def __aenter__(self):
+                        self.s = factory()
+                        return self.s
+
+                    async def __aexit__(self, *exc):
+                        await self.s.commit()
+                        await self.s.close()
+                        return False
+
+                return _CM()
+
+        settings = Settings(
+            _env_file=None,
+            database_url="sqlite+aiosqlite:///:memory:",
+            history_sync_interval_sec=3600.0,  # exactly one cycle inside the window
+            history_rows_per_item=50,
+        )
+        container = SimpleNamespace(
+            settings=settings,
+            client=FakeClient(),
+            db=FakeDB(),
+            artifacts=SimpleNamespace(ids=lambda: ["art1"]),
+            metrics=SimpleNamespace(inc=lambda *a, **kw: None),
+        )
+        stop = asyncio.Event()
+        task = asyncio.create_task(history_sync_worker(container, stop))
+        await asyncio.sleep(1.2)  # one sync pass finishes within ~0.3 s
+        stop.set()
+        await task
+
+        async with session_factory() as s:
+            repo = HistoryRepository(s)
+            plus0 = sorted(p for _, p, _ in await repo.sale_points("art1", 0, 0))
+            plus7 = sorted(p for _, p, _ in await repo.sale_points("art1", 0, 7))
+        # only the three VALID rows survived: 100/200 on +0 and 300 on +7;
+        # the junk ptns ("abc", 99, -3) were dropped, NOT rolled back to 0
+        assert plus0 == [100.0, 200.0]
+        assert plus7 == [300.0]
+
+    def test_min_sample_size_default_is_50(self):
+        from config.settings import Settings
+
+        s = Settings(_env_file=None, database_url="sqlite+aiosqlite:///:memory:")
+        assert s.min_sample_size == 50
+
     async def test_config_reload_worker(self, session_factory, tmp_path):
         import shutil
 

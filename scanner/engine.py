@@ -170,7 +170,10 @@ class AuctionScanner:
                         break
             if not sub_category:
                 sub_category = icon_category_for_id(item_id)
-            return artifact_icon_url(item_id, sub_category)
+            # Repository file names are lowercase (raw.githubusercontent is
+            # case-sensitive: y5vw.png exists, Y5VW.png 404s), so normalise
+            # the id segment of the directly-built raw URL.
+            return artifact_icon_url(str(item_id).strip().lower(), sub_category)
         url = normalize_icon_url(stored, item_id)
         if item_id and item_id not in url:
             # The repository file name may differ from the Stalzone API id by

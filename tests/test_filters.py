@@ -42,9 +42,15 @@ def make_ctx(**over) -> ScanContext:
     return ctx
 
 
-def lot(quality=2, upgrade=0, price=900.0, lot_id="x", end=None) -> Lot:
+def lot(quality=2, upgrade=0, price=900.0, lot_id="x", end=None, amount=1) -> Lot:
     return Lot(
-        item_id="test", lot_id=lot_id, price=price, quality=quality, upgrade=upgrade, end_time=end
+        item_id="test",
+        lot_id=lot_id,
+        price=price,
+        quality=quality,
+        upgrade=upgrade,
+        end_time=end,
+        amount=amount,
     )
 
 
@@ -114,41 +120,54 @@ class TestCompetitorWallFilter:
         assert CompetitorWallFilter().check(lot(price=900.0), make_ctx())
 
 
+def full_samples() -> dict[tuple[int, int], int]:
+    """Every (quality, upgrade) pair holds exactly min_sample_size (50) rows."""
+    return {(q, u): 50 for q in range(6) for u in range(16)}
+
+
 class TestProfitFilter:
     def test_base_profitable(self):
         # avg 1000, buy 900, fee 5% => 1000*0.95-900=50 => 5.5% < 30% explicit
-        assert not ProfitFilter().check(lot(price=900.0), make_ctx())
+        ctx = make_ctx(samples=full_samples())
+        assert not ProfitFilter().check(lot(price=900.0), ctx)
         # buy 700 => 950-700=250 => 35.7% >= 30%
-        assert ProfitFilter().check(lot(price=700.0), make_ctx())
+        assert ProfitFilter().check(lot(price=700.0), ctx)
 
     def test_base_no_avg_rejected(self):
-        ctx = make_ctx(avg_cache={})
+        ctx = make_ctx(avg_cache={}, samples=full_samples())
         assert not ProfitFilter().check(lot(), ctx)
 
     def test_mid_low_range(self):
-        # own sale stats for +5 are sufficient: avg_own 1000 vs price 700,
-        # fee 5% => (950-700)/700 = 35.7% but the mid threshold is x1.6 (48%)
-        # -> direct profit not enough; a next competitor of the SAME level at
-        # 1200 gives (1140-700)/700 = 62.9% >= 48% -> lot passes
+        # own sale stats for +5 are sufficient (50 rows): avg_own 1200 vs
+        # price 700, fee 5% => (1140-700)/700 = 62.9% >= 40.5% (tier 30 x
+        # liquidity x1.35 for Особый +5..+14) -> direct pass
         ctx = make_ctx(
-            avg_cache={(2, 0): 1000.0, (2, 5): 1000.0, (2, 15): 5000.0},
-            samples={(2, 0): 10, (2, 5): 10, (2, 15): 10},
-            market_group={(2, 5): [700.0, 1200.0]},
+            avg_cache={(2, 0): 1000.0, (2, 5): 1200.0, (2, 15): 5000.0},
+            samples=full_samples(),
         )
         assert ProfitFilter().check(lot(upgrade=5, price=700.0), ctx)
+        # direct profit 34.3% sits BELOW the x1.35 raised threshold (40.5%);
+        # a next competitor of the SAME level at 1200 gives 62.9% -> passes
+        ctx_comp = make_ctx(
+            avg_cache={(2, 0): 1000.0, (2, 5): 1000.0, (2, 15): 5000.0},
+            samples=full_samples(),
+            market_group={(2, 5): [700.0, 1200.0]},
+        )
+        assert ProfitFilter().check(lot(upgrade=5, price=700.0), ctx_comp)
         # no next competitor of the same level and the direct profit is below
         # the raised mid threshold -> rejected (stock avg0 must NOT be used)
         ctx_nocomp = make_ctx(
             avg_cache={(2, 0): 1000.0, (2, 5): 1000.0, (2, 15): 5000.0},
-            samples={(2, 0): 10, (2, 5): 10, (2, 15): 10},
+            samples=full_samples(),
         )
         assert not ProfitFilter().check(lot(upgrade=5, price=750.0), ctx_nocomp)
 
     def test_mid_high_range(self):
-        # +10 without own sales history: judged ONLY by the next competitor
-        # of the same level — 2900 -> 3600: (3420-2900)/2900 = 17.9% < 48%
+        # +10 without OWN sale statistics (< 50 rows): judged ONLY by the
+        # next competitor of the same level — 2900 -> 3600:
+        # (3420-2900)/2900 = 17.9% < 40.5% (x1.35 matrix threshold)
         assert not ProfitFilter().check(lot(upgrade=10, price=2900.0), make_ctx())
-        # competitor high enough to clear the raised x1.6 mid threshold
+        # competitor high enough to clear the raised x1.35 mid threshold
         ctx = make_ctx(market_group={(2, 10): [2900.0, 6500.0]})
         assert ProfitFilter().check(lot(upgrade=10, price=2900.0), ctx)
 
@@ -159,63 +178,69 @@ class TestProfitFilter:
         assert not ProfitFilter().check(lot(upgrade=13, price=3200.0), make_ctx())
         ctx_junk = make_ctx(
             avg_cache={(2, 0): 100000.0, (2, 15): 5000.0},
-            samples={(2, 0): 10, (2, 15): 10},
+            samples=full_samples(),
             market_min={(2, 0): 90000.0, (2, 15): 4500.0},
         )
         assert not ProfitFilter().check(lot(upgrade=13, price=111111.0), ctx_junk)
-        # with a profitable next competitor of the very same +13 it passes
+        # with a profitable next competitor of the very same +13 clearing the
+        # x1.35 raised threshold (40.5%): (7600-3200)/3200 = 137.5% -> passes
         ctx = make_ctx(market_group={(2, 13): [3200.0, 8000.0]})
         assert ProfitFilter().check(lot(upgrade=13, price=3200.0), ctx)
 
     def test_mid_no_own_stats_never_uses_stock_avg(self):
         # regression: "Каблук (+7)" за 111 111 с avg0=None и без конкурентов
-        ctx = make_ctx(avg_cache={(2, 15): 5000.0}, samples={(2, 15): 10})
+        ctx = make_ctx(avg_cache={(2, 15): 5000.0}, samples={(2, 15): 50})
         assert not ProfitFilter().check(lot(upgrade=7, price=111111.0), ctx)
         # avg0 hugely inflated must NOT drag the lot through
         ctx2 = make_ctx(
             avg_cache={(2, 0): 500000.0, (2, 15): 5000.0},
-            samples={(2, 0): 10, (2, 15): 10},
+            samples=full_samples(),
         )
         assert not ProfitFilter().check(lot(upgrade=7, price=111111.0), ctx2)
 
     def test_mid_small_sample_requires_competitor(self):
-        # own avg exists but sample < min_sample_size -> competitor-only path
+        # own avg exists but sample < min_sample_size (50) -> the DB average
+        # is NOT used at all: competitor-only path
         ctx = make_ctx(
             avg_cache={(2, 0): 1000.0, (2, 5): 1000.0, (2, 15): 5000.0},
-            samples={(2, 0): 10, (2, 5): 2, (2, 15): 10},
+            samples={(2, 0): 50, (2, 5): 2, (2, 15): 50},
         )
         assert not ProfitFilter().check(lot(upgrade=5, price=500.0), ctx)
         ctx2 = make_ctx(
             avg_cache={(2, 0): 1000.0, (2, 5): 1000.0, (2, 15): 5000.0},
-            samples={(2, 0): 10, (2, 5): 2, (2, 15): 10},
+            samples={(2, 0): 50, (2, 5): 2, (2, 15): 50},
             market_group={(2, 5): [500.0, 1500.0]},
         )
         assert ProfitFilter().check(lot(upgrade=5, price=500.0), ctx2)
 
     def test_solntse_plus10_negative_profit_rejected(self):
         # live regression: "Солнце (+10)" за 495 000 руб. прошёл уведомление,
-        # хотя следующий лот той же заточки стоил 495 555 руб. (-4.9 % чистого
+        # хотя следующий лот той же заточки стоил 495 555 руб. (+0.1 % чистого
         # профита после комиссии) и собственной статистики продаж не было.
         # Such a lot must be rejected outright (no stock-avg fallback).
         ctx = make_ctx(
             avg_cache={(2, 0): 3_000_000.0, (2, 15): 5000.0},
-            samples={(2, 0): 10, (2, 15): 10},
+            samples={(2, 0): 50, (2, 15): 50},
             market_group={(2, 10): [495_000.0, 495_555.0]},
         )
         assert not ProfitFilter().check(lot(upgrade=10, price=495_000.0), ctx)
 
     def test_solntse_plus10_profitable_competitor_passes(self):
         # same lot, but the next competitor of the very same (q, +10) clears
-        # the raised x1.6 tier threshold -> allowed via the competitor path
+        # the raised x1.35 tier threshold -> allowed via the competitor path
         ctx = make_ctx(
             avg_cache={(2, 0): 3_000_000.0, (2, 15): 5000.0},
-            samples={(2, 0): 10, (2, 15): 10},
+            samples={(2, 0): 50, (2, 15): 50},
             market_group={(2, 10): [495_000.0, 800_000.0]},
         )
         assert ProfitFilter().check(lot(upgrade=10, price=495_000.0), ctx)
 
     def test_liquid_threshold_table(self):
-        ctx = make_ctx(avg_cache={(0, 0): 1000.0}, samples={(0, 0): 10}, market_min={(0, 0): 800.0})
+        # liquid artifact: static threshold table (fee 5% + earnings) wins,
+        # q0 -> 15%; avg 1000 needs price <= 1000*0.95/1.15 ~= 826
+        ctx = make_ctx(
+            avg_cache={(0, 0): 1000.0}, samples={(0, 0): 50}, market_min={(0, 0): 800.0}
+        )
         ctx.artifact = ArtifactConfig(
             item_id="liq",
             name="L",
@@ -224,9 +249,67 @@ class TestProfitFilter:
             upgrades=(0, 15),
             profit_threshold_pct=None,
         )
-        # quality 0 -> threshold 15%; avg 1000, fee 5%: need price <= 826
         assert ProfitFilter().check(lot(quality=0, price=800.0), ctx)
         assert not ProfitFilter().check(lot(quality=0, price=900.0), ctx)
+
+    def test_partial_db_average_below_min_sample_is_not_used(self):
+        # min_sample_size=50: while the ring buffer for (quality, upgrade)
+        # holds fewer than 50 sales, avg_price NEVER passes a lot — even an
+        # ultra-discounted stock lot with 49 rows and a huge DB average is
+        # rejected outright (no competitor to rescue it either)
+        ctx = make_ctx(
+            avg_cache={(2, 0): 10_000.0},
+            samples={(2, 0): 49, (2, 15): 50},
+            market_min={(2, 0): 100.0},
+        )
+        assert not ProfitFilter().check(lot(price=100.0), ctx)
+        # the exact 50th record unlocks the DB-average path again:
+        # avg 1000 vs buyout 700 -> (950-700)/700 = 35.7 % >= 30 % -> pass
+        ctx_full = make_ctx(avg_cache={(2, 0): 1000.0}, samples={(2, 0): 50})
+        assert ProfitFilter().check(lot(price=700.0), ctx_full)
+
+    def test_next_competitor_minus_five_percent_rejected_despite_high_db_avg(self):
+        # strict net-profit ban vs the next competitor of the SAME
+        # (quality, upgrade): competitor 4750 on a 5000 lot gives
+        # (4512.5-5000)/5000 = -9.75 % — the lot must be rejected EVEN with
+        # a huge DB average behind it; own (+15) statistics are intentionally
+        # incomplete (11/50 rows), so the DB average cannot rescue the lot
+        # and only a same-level competitor clearing the tier threshold can
+        ctx = make_ctx(
+            avg_cache={(2, 0): 10_000.0, (2, 15): 9_000.0},
+            samples={(2, 0): 50, (2, 15): 11},
+            market_min={(2, 15): 5000.0},
+            market_group={(2, 15): [5000.0, 4750.0]},
+        )
+        from scanner.pricing import profit_pct
+
+        assert profit_pct(4750.0, 5000.0, ctx.fee) == pytest.approx(-9.75)
+        assert not ProfitFilter().check(lot(upgrade=15, price=5000.0), ctx)
+        # next competitor exactly at the lot price -> 0 % net -> also banned
+        ctx_same = make_ctx(
+            avg_cache={(2, 0): 10_000.0, (2, 15): 9_000.0},
+            samples={(2, 0): 50, (2, 15): 11},
+            market_min={(2, 15): 5000.0},
+            market_group={(2, 15): [5000.0, 5000.0]},
+        )
+        assert not ProfitFilter().check(lot(upgrade=15, price=5000.0), ctx_same)
+        # a competitor whose net profit stays BELOW the tier threshold:
+        # (6000*0.95-5000)/5000 = 14 % < 30 % -> still rejected...
+        ctx_mid = make_ctx(
+            avg_cache={(2, 0): 10_000.0, (2, 15): 9_000.0},
+            samples={(2, 0): 50, (2, 15): 11},
+            market_min={(2, 15): 5000.0},
+            market_group={(2, 15): [5000.0, 6000.0]},
+        )
+        assert not ProfitFilter().check(lot(upgrade=15, price=5000.0), ctx_mid)
+        # ...while 7500 gives (7125-5000)/5000 = 42.5 % >= 30 % -> passes
+        ctx_ok = make_ctx(
+            avg_cache={(2, 0): 10_000.0, (2, 15): 9_000.0},
+            samples={(2, 0): 50, (2, 15): 11},
+            market_min={(2, 15): 5000.0},
+            market_group={(2, 15): [5000.0, 7500.0]},
+        )
+        assert ProfitFilter().check(lot(upgrade=15, price=5000.0), ctx_ok)
 
 
 class TestHardIsolationAndLossBan:
