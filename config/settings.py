@@ -100,6 +100,9 @@ class Settings(BaseSettings):
     # --- Notifications ---
     discord_webhook_url: str = ""
     discord_extra_webhooks_json: str = "[]"
+    #: card display timezone (footer times): MSK by default so live cards
+    #: show 16:06 instead of the raw UTC 13:06
+    timezone: str = "Europe/Moscow"
     notify_cooldown_min: int = 30
     notify_batch_size: int = 10
     notify_send_interval_sec: float = 2.0

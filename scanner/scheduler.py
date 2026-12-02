@@ -77,13 +77,40 @@ class WeightedScheduler:
         self.rebuild()
 
     def interval_for(self, artifact: ArtifactConfig) -> float:
+        """Poll cadence strictly driven by the liquidity tier weight.
+
+        Tier weights S=5, A=4, B=3, C=2, D=1 (see ``ArtifactRegistry.weight_for``):
+
+            interval = base_interval * illiquid_mult / weight
+
+        so Tier S is polled ``illiquid_mult/5`` times more often than a flat
+        base and Tier D ``illiquid_mult`` times less often — S/A are scanned
+        several-fold more frequently than C/D. Registries without a tier
+        table (legacy configs/tests) fall back to the explicit profit-
+        threshold weighting below.
+        """
+        weight = self._weight_for(artifact)
+        if weight is not None:
+            return self.base_interval * self.illiquid_mult / max(1, int(weight))
+        # legacy fallback: threshold-derived weighting (no tier table wired)
         if artifact.category == "liquid":
             return self.base_interval
         if artifact.profit_threshold_pct:
-            weight = artifact.profit_threshold_pct / 30.0
+            weight_f = artifact.profit_threshold_pct / 30.0
         else:
-            weight = self.illiquid_default_weight
-        return self.base_interval * self.illiquid_mult * weight
+            weight_f = self.illiquid_default_weight
+        return self.base_interval * self.illiquid_mult * weight_f
+
+    def _weight_for(self, artifact: ArtifactConfig) -> int | None:
+        """Tier poll weight from the registry when it supports the tier API."""
+        getter = getattr(self.registry, "weight_for", None)
+        if getter is None:
+            return None
+        try:
+            weight = int(getter(artifact.item_id))
+        except Exception:
+            return None
+        return weight if weight >= 1 else None
 
     def _is_active(self, item_id: str) -> bool:
         if self.activity_provider is None:

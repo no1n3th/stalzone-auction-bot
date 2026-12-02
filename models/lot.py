@@ -57,6 +57,17 @@ class Lot(BaseModel):
         return hashlib.sha256(raw.encode()).hexdigest()[:32]
 
     @property
+    def content_signature(self) -> str:
+        """Content dedup key: ``(item_id, quality, upgrade, round(price))``.
+
+        Ignores ``lot_id`` / ``amount`` so the very same listing re-posted a
+        minute later under a new lot id is recognised as a duplicate and
+        suppressed for the whole notification cooldown window (anti-spam).
+        """
+        raw = f"c:{self.item_id}:{self.quality}:{self.upgrade}:{round(self.price)}"
+        return hashlib.sha256(raw.encode()).hexdigest()[:32]
+
+    @property
     def is_expired(self) -> bool:
         if self.end_time is None:
             return False
