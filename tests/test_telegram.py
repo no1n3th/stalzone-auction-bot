@@ -40,6 +40,7 @@ class RecordingBot:
 
 def make_settings(**kw: Any) -> Settings:
     base = {
+        "_env_file": None,  # hermetic: repo .env must not leak into tests
         "client_id": "cid",
         "client_secret": "csecret",
         "telegram_bot_token": "ttoken",
@@ -187,9 +188,9 @@ class TestSubscribeCommand:
             def session(self) -> FakeSessionCM:
                 return FakeSessionCM()
 
-        import notify.telegram_bot as tb_mod
+        import database.repositories.telegram as tg_repo_mod
 
-        tb_mod.TelegramSubscriberRepository = FakeRepo  # type: ignore[attr-defined]
+        tg_repo_mod.TelegramSubscriberRepository = FakeRepo  # type: ignore[misc]
         container = type("C", (), {"db": FakeDB()})()
         dp = build_dispatcher(s, container)
         handler = None

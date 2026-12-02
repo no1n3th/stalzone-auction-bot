@@ -13,13 +13,15 @@ from notify.discord import DiscordNotifier
 
 
 def make_settings(**kw) -> Settings:
-    return Settings(database_url="sqlite+aiosqlite:///:memory:", **kw)
+    # _env_file=None: keep tests hermetic (repo .env must not leak webhooks/tokens in)
+    return Settings(_env_file=None, database_url="sqlite+aiosqlite:///:memory:", **kw)
 
 
 class FakeResponse:
-    def __init__(self, status=200, payload=None):
+    def __init__(self, status=200, payload=None, headers=None):
         self.status = status
         self._payload = payload or {}
+        self.headers: dict[str, str] = headers or {}
 
     async def json(self):
         return self._payload

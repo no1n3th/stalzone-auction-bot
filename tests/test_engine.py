@@ -48,6 +48,7 @@ class FakeDB:
 
 def make_settings(tmp_path) -> Settings:
     return Settings(
+        _env_file=None,
         database_url="sqlite+aiosqlite:///:memory:",
         artifacts_config_path="config/artifacts.yaml",
         seasons_config_path="config/seasons.yaml",

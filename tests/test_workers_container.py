@@ -89,7 +89,7 @@ class TestProviders:
         from config.settings import Settings
         from scanner.providers import thresholds_from_settings
 
-        s = Settings(database_url="sqlite+aiosqlite:///:memory:")
+        s = Settings(_env_file=None, database_url="sqlite+aiosqlite:///:memory:")
         t = thresholds_from_settings(s)
         assert t[0] == 10.0 and t[5] == 23.0
 
@@ -136,6 +136,7 @@ class TestSmallUtils:
         from utils.logging_config import _collect_secrets, configure_logging
 
         s = Settings(
+            _env_file=None,
             database_url="sqlite+aiosqlite:///:memory:", client_secret="verysecretvalue123"
         )
         secrets = _collect_secrets(s)
@@ -199,6 +200,7 @@ class TestWorkers:
                 return _CM()
 
         settings = Settings(
+            _env_file=None,
             database_url="sqlite+aiosqlite:///:memory:",
             meta_check_interval_sec=0.01,
             meta_exit_min_lots=10,
@@ -269,6 +271,7 @@ class TestWorkers:
                 return _CM()
 
         settings = Settings(
+            _env_file=None,
             database_url="sqlite+aiosqlite:///:memory:", season_check_interval_sec=0.01
         )
         seasons_registry = SeasonRegistry(pathlib.Path("config/seasons.yaml"))
@@ -307,7 +310,7 @@ class TestWorkers:
 
                 return _CM()
 
-        settings = Settings(database_url="sqlite+aiosqlite:///:memory:", history_retention_days=90)
+        settings = Settings(_env_file=None, database_url="sqlite+aiosqlite:///:memory:", history_retention_days=90)
         container = SimpleNamespace(settings=settings, db=FakeDB())
         stop = asyncio.Event()
         task = asyncio.create_task(retention_worker(container, stop))
@@ -320,6 +323,7 @@ class TestWorkers:
         from scanner.workers import oom_monitor_worker
 
         settings = Settings(
+            _env_file=None,
             database_url="sqlite+aiosqlite:///:memory:", oom_check_interval_sec=0.01
         )
         container = SimpleNamespace(
@@ -352,8 +356,11 @@ class TestContainer:
         from utils.container import AppContainer
 
         settings = Settings(
+            _env_file=None,
             database_url=f"sqlite+aiosqlite:///{tmp_path}/data/test.db",
             metrics_enabled=False,
+            discord_webhook_url="",
+            telegram_bot_token="",
         )
         container = AppContainer(settings)
         await container.start(with_workers=False)

@@ -62,7 +62,7 @@ class FakeSession:
 
 
 def make_settings(**kw: Any) -> Settings:
-    base = {"client_id": "cid", "client_secret": "csecret"}
+    base = {"_env_file": None, "client_id": "cid", "client_secret": "csecret"}
     base.update(kw)
     return Settings(**base)
 

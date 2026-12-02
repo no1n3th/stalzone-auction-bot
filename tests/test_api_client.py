@@ -56,6 +56,7 @@ class FakeSession:
 
 def make_client(session, **over) -> StalcraftClient:
     settings = Settings(
+        _env_file=None,
         database_url="sqlite+aiosqlite:///:memory:",
         client_id="id",
         client_secret="secret",
@@ -158,6 +159,7 @@ class TestGetJson:
         breaker.on_failure()
         assert not breaker.allow()
         settings = Settings(
+            _env_file=None,
             database_url="sqlite+aiosqlite:///:memory:", client_id="i", client_secret="s"
         )
         client = StalcraftClient(settings, s, breaker=breaker)
@@ -173,6 +175,7 @@ class TestGetJson:
         ]
         limiter = TokenBucket(capacity=400, refill_rate=6.0)
         settings = Settings(
+            _env_file=None,
             database_url="sqlite+aiosqlite:///:memory:", client_id="i", client_secret="s"
         )
         client = StalcraftClient(settings, s, rate_limiter=limiter)
