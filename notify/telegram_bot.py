@@ -7,6 +7,7 @@ notifier nor the dispatcher start, and the app keeps running with Discord only.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
@@ -92,6 +93,28 @@ class TelegramNotifier(BaseNotifier):
         self._sent = 0
         self._failed = 0
 
+    def render_event(self, event: Any, item_name: str = "") -> str:
+        """BaseNotifier hook: Telegram renders events as HTML text with emoji."""
+        try:
+            from notify.discord import EVENT_STYLE
+
+            style = EVENT_STYLE.get(event.event_type, {"emoji": "\U0001F514"})
+            emoji = str(style.get("emoji", "\U0001F514"))
+        except Exception:
+            emoji = "\U0001F514"
+        lines = [f"{emoji} <b>{escape(str(event.title))}</b>"]
+        subject = item_name or str(event.item_id)
+        if subject:
+            lines.append(escape(subject))
+        parts = [
+            f"{escape(str(k))}: <code>{escape(str(v))}</code>"
+            for k, v in event.fields.items()
+            if k != "items"
+        ]
+        if parts:
+            lines.append(" | ".join(parts))
+        return "\n".join(lines)[:TG_MESSAGE_LIMIT]
+
     # ---------- queue ----------
     async def enqueue(
         self,
@@ -129,23 +152,23 @@ class TelegramNotifier(BaseNotifier):
             return True
         text = render_event_html(payload["renderable"])
         chart_png = payload.get("chart_png")
+        photo: Any = None
+        if chart_png:
+            from aiogram.types import BufferedInputFile
+
+            photo = BufferedInputFile(bytes(chart_png), filename="chart.png")
         ok = True
         for chat_id in await self.targets():
             attempts_left = 3  # initial + retries on transient flood errors
             while True:
                 await self.throttle.acquire()
                 try:
-                    if chart_png:
+                    if photo is not None:
                         caption = text[:TG_CAPTION_LIMIT]
-                        await self.bot.send_photo(
-                            chat_id,
-                            photo=("chart.png", chart_png, "image/png"),
-                            caption=caption,
-                            parse_mode="HTML",
-                        )
+                        await self.bot.send_photo(chat_id, photo=photo, caption=caption)
                     else:
                         await self.bot.send_message(
-                            chat_id, text, parse_mode="HTML", disable_web_page_preview=True
+                            chat_id, text, link_preview_options=None
                         )
                     self._sent += 1
                     break
@@ -183,9 +206,9 @@ class TelegramNotifier(BaseNotifier):
                     self._failed += 1
                     if self.dlq_factory is not None:
                         try:
-                            await self.dlq_factory(
-                                {k: v for k, v in payload.items() if k != "chart_png"}
-                            )
+                            entry = {k: v for k, v in payload.items() if k != "chart_png"}
+                            entry["channel"] = self.channel
+                            await self.dlq_factory(entry)
                         except Exception as exc:
                             log.error("telegram_dlq_push_failed", error=str(exc))
                 await asyncio.sleep(self.settings.notify_send_interval_sec / 10.0)
@@ -238,7 +261,7 @@ def build_dispatcher(
 
     @dp.message(Command("start", "help"))
     async def cmd_start(message: Message) -> None:
-        await message.answer(_START_HELP, parse_mode="HTML")
+        await message.answer(_START_HELP)
 
     @dp.message(Command("status"))
     async def cmd_status(message: Message) -> None:
@@ -260,7 +283,7 @@ def build_dispatcher(
             f"Ошибки авторизации API: {int(mget('auth_errors'))}",
             f"Очереди нотификаторов: {', '.join(queues) or 'нет активных каналов'}",
         ]
-        await message.answer("\n".join(lines), parse_mode="HTML")
+        await message.answer("\n".join(lines))
 
     @dp.message(Command("items"))
     async def cmd_items(message: Message) -> None:
@@ -276,7 +299,7 @@ def build_dispatcher(
             display = names.get(art.item_id, art.name)
             body_lines.append(f"• <code>{escape(art.item_id)}</code> — {escape(display)}")
         text = head + "\n".join(body_lines)
-        await message.answer(text[:TG_MESSAGE_LIMIT], parse_mode="HTML")
+        await message.answer(text[:TG_MESSAGE_LIMIT])
 
     @dp.message(Command("last"))
     async def cmd_last(message: Message, command: CommandObject) -> None:
@@ -303,7 +326,7 @@ def build_dispatcher(
             lines.append(
                 f"<code>{ts}</code> [{escape(row.event_type)}] {escape(row.item_id)}"
             )
-        await message.answer("\n".join(lines)[:TG_MESSAGE_LIMIT], parse_mode="HTML")
+        await message.answer("\n".join(lines)[:TG_MESSAGE_LIMIT])
 
     @dp.message(Command("subscribe"))
     async def cmd_subscribe(message: Message, command: CommandObject) -> None:
@@ -328,22 +351,66 @@ def build_dispatcher(
     return dp
 
 
-async def run_telegram_bot(settings: Settings, container_ref: Any, stop: asyncio.Event) -> None:
-    """Long-polling bot loop that exits cleanly when ``stop`` is set."""
-    from aiogram import Bot
-    from aiogram.client.default import DefaultBotProperties
-    from aiogram.polling import Polling
+class TelegramBot:
+    """Wrapper running the aiogram Dispatcher as a background asyncio task."""
 
-    bot = Bot(
-        token=settings.telegram_bot_token,
-        default=DefaultBotProperties(parse_mode="HTML"),
-    )
-    dispatcher = build_dispatcher(settings, container_ref)
-    poller = Polling(bot, allowed_updates=["message"], handle_signals=False)
-    poller.start_polling(dispatcher, handle_signals=False)
-    try:
-        await stop.wait()
-    finally:
-        poller.stop()
-        await bot.session.close()
-        log.info("telegram_bot_stopped")
+    def __init__(self, settings: Settings, container_ref: Any) -> None:
+        self.settings = settings
+        self.container_ref = container_ref
+        self._task: asyncio.Task[None] | None = None
+        self._bot: Any = None
+
+    @property
+    def bot(self) -> Any:
+        return self._bot
+
+    def start(self) -> None:
+        if not self.settings.telegram_bot_token:
+            log.info("telegram_bot_disabled_no_token")
+            return
+        self._task = asyncio.create_task(
+            self._run(), name="telegram_bot"
+        )
+
+    async def _run(self) -> None:
+        from aiogram import Bot
+        from aiogram.client.default import DefaultBotProperties, LinkPreviewOptions
+
+        stop: asyncio.Event = self.container_ref.stop_event
+        self._bot = Bot(
+            token=self.settings.telegram_bot_token,
+            default=DefaultBotProperties(
+                parse_mode="HTML",
+                link_preview_options=LinkPreviewOptions(is_disabled=True),
+            ),
+        )
+        dispatcher = build_dispatcher(self.settings, self.container_ref)
+        watcher = asyncio.create_task(stop.wait(), name="telegram_stop_watch")
+        polling = asyncio.create_task(
+            dispatcher.start_polling(self._bot, allowed_updates=["message"], handle_signals=False),
+            name="telegram_polling",
+        )
+        try:
+            done, pending = await asyncio.wait(
+                {watcher, polling}, return_when=asyncio.FIRST_COMPLETED
+            )
+            for task in pending:
+                task.cancel()
+            for task in pending:
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await task
+            for task in done:
+                exc = task.exception()
+                if exc is not None and task is polling:
+                    log.error("telegram_polling_crashed", error=str(exc))
+        finally:
+            await self._bot.session.close()
+            self._bot = None
+            log.info("telegram_bot_stopped")
+
+    async def stop(self) -> None:
+        if self._task is not None:
+            self._task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await self._task
+            self._task = None

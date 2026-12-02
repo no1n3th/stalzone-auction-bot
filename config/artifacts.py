@@ -22,8 +22,9 @@ class ArtifactConfig(BaseModel, frozen=True):
 
     @field_validator("item_id")
     @classmethod
-    def _id_lower(cls, v: str) -> str:
-        v = v.strip().lower()
+    def _id_not_empty(cls, v: str) -> str:
+        # Stalzone EXBO item ids are CASE-SENSITIVE: never normalize the case.
+        v = v.strip()
         if not v:
             raise ValueError("item_id must not be empty")
         return v
@@ -107,7 +108,7 @@ class ArtifactRegistry:
         return self.reload(force=False)
 
     def get(self, item_id: str) -> ArtifactConfig | None:
-        return self._by_id.get(item_id.lower())
+        return self._by_id.get(item_id)
 
     def all(self) -> list[ArtifactConfig]:
         return list(self._by_id.values())

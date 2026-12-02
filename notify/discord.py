@@ -111,6 +111,10 @@ class DiscordNotifier(BaseNotifier):
         embed.setdefault("color", style["color"])
         return embed
 
+    def render_event(self, event: NotificationEvent, item_name: str = "") -> dict[str, Any]:
+        """BaseNotifier hook: Discord renders events as rich embeds."""
+        return self.build_event_embed(event, item_name=item_name)
+
     def build_event_embed(self, event: NotificationEvent, item_name: str = "") -> dict[str, Any]:
         style = EVENT_STYLE.get(event.event_type, {"emoji": "🔔", "color": 0x7289DA})
         fields = [
@@ -216,9 +220,9 @@ class DiscordNotifier(BaseNotifier):
                 self._failed += 1
                 if self.dlq_factory is not None:
                     try:
-                        await self.dlq_factory(
-                            {k: v for k, v in payload.items() if k != "chart_png"}
-                        )
+                        entry = {k: v for k, v in payload.items() if k != "chart_png"}
+                        entry["channel"] = self.channel
+                        await self.dlq_factory(entry)
                     except Exception as exc:
                         log.error("dlq_push_failed", error=str(exc))
             await asyncio.sleep(self.settings.notify_send_interval_sec / 10.0)

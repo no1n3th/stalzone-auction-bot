@@ -1,4 +1,21 @@
-"""Async Stalcraft API client: OAuth2 client-credentials, retries, rate-limit sync."""
+"""Async Stalzone API client (eapi.stalzone.com).
+
+Authentication follows the Stalzone / EXBO app-registration docs:
+
+* ``auth_method == "secret"`` (recommended): Secret Based Auth — every request
+  carries ``Client-Id`` / ``Client-Secret`` headers, no OAuth tokens at all.
+* ``auth_method == "token"`` (compat): OAuth2 ``client_credentials`` grant
+  against ``exbo_url`` with a mandatory empty ``scope=""``.
+
+A 401 response means the manually managed secret was revoked, so it is fatal:
+the client logs an error, bumps the ``auth_errors`` metric and raises
+:class:`TokenInvalidError` instead of retrying. Rate limiting (TokenBucket),
+circuit breaking and 429/5xx backoff behave exactly as before.
+
+The item database lives in the EXBO-Studio/stalzone-database GitHub repo with
+a per-category layout (``ru/items/<category>/<subcat>/<id>.json``); ids are
+CASE-SENSITIVE and must never be lower-cased.
+"""
 
 from __future__ import annotations
 
@@ -18,48 +35,62 @@ from utils.rate_limiter import TokenBucket
 
 log = structlog.get_logger(__name__)
 
-ITEMS_DB_REPO_API = (
-    "https://api.github.com/repositories/589389462"  # EXBO-Studio/stalcraft-database
-)
-ITEMS_DB_RAW = (
-    "https://raw.githubusercontent.com/EXBO-Studio/stalcraft-database/main/ru/listing.json"
-)
+ITEMS_DB_REPO = "EXBO-Studio/stalzone-database"
+ITEMS_DB_REF = "main"
+GITHUB_TREE_API = f"https://api.github.com/repos/{ITEMS_DB_REPO}/git/trees/{ITEMS_DB_REF}"
+ITEMS_DB_RAW_BASE = f"https://raw.githubusercontent.com/{ITEMS_DB_REPO}/{ITEMS_DB_REF}"
 
 
 class TokenInvalidError(Exception):
-    pass
+    """Fatal authentication failure: the app secret was revoked/expired."""
 
 
 class StalcraftClient:
+    """Stalzone auction API client (kept under the historical class name)."""
+
     def __init__(
         self,
         settings: Settings,
         session: aiohttp.ClientSession,
         rate_limiter: TokenBucket | None = None,
         breaker: CircuitBreaker | None = None,
+        metrics: Any = None,
     ) -> None:
         self.settings = settings
         self.session = session
         self.rate_limiter = rate_limiter
         self.breaker = breaker
+        self.metrics = metrics
         self._token: str | None = None
         self._token_expires_at: float = 0.0
         self._token_lock = asyncio.Lock()
 
     # ---------- auth ----------
+    def _inc_auth_error(self) -> None:
+        if self.metrics is not None:
+            try:
+                self.metrics.inc("auth_errors")
+            except Exception:  # pragma: no cover - metrics must never break flow
+                pass
+
     async def _fetch_token(self) -> str:
+        """OAuth2 client_credentials fallback (auth_method == "token").
+
+        Per the EXBO docs the ``scope`` parameter is REQUIRED and must be empty.
+        """
         auth = base64.b64encode(
             f"{self.settings.client_id}:{self.settings.client_secret}".encode()
         ).decode()
         async with self.session.post(
             self.settings.exbo_url,
-            data={"grant_type": "client_credentials", "scope": "read"},
+            data={"grant_type": "client_credentials", "scope": ""},
             headers={
                 "Authorization": f"Basic {auth}",
                 "Content-Type": "application/x-www-form-urlencoded",
             },
         ) as resp:
             if resp.status in (400, 401):
+                self._inc_auth_error()
                 raise TokenInvalidError(f"oauth token rejected: {resp.status}")
             resp.raise_for_status()
             data = await resp.json()
@@ -76,37 +107,40 @@ class StalcraftClient:
                 return await self._fetch_token()
             return self._token
 
-    async def invalidate_token(self) -> None:
-        async with self._token_lock:
-            self._token = None
-            self._token_expires_at = 0.0
+    async def _auth_headers(self) -> dict[str, str]:
+        """Per-request auth headers for the configured auth method."""
+        if self.settings.auth_method == "secret":
+            return {
+                "Client-Id": self.settings.client_id,
+                "Client-Secret": self.settings.client_secret,
+            }
+        return {"Authorization": f"Bearer {await self.token()}"}
 
     # ---------- low-level GET ----------
     async def _get_json(self, path: str, params: dict[str, Any] | None = None) -> Any:
-        url = f"{self.settings.base_api_url}/{self.settings.region}/{path.lstrip('/')}"
+        url = f"{self.settings.base_api_url.rstrip('/')}/{path.lstrip('/')}"
         retries = self.settings.api_max_retries
         for attempt in range(retries + 1):
             if self.breaker is not None and not self.breaker.allow():
                 raise RuntimeError("circuit breaker open")
             if self.rate_limiter is not None:
                 await self.rate_limiter.acquire()
-            token = await self.token()
+            headers = await self._auth_headers()
             try:
                 async with self.session.get(
                     url,
                     params=params,
-                    headers={"Authorization": f"Bearer {token}"},
+                    headers=headers,
                     timeout=aiohttp.ClientTimeout(total=self.settings.api_timeout_sec),
                 ) as resp:
                     if self.rate_limiter is not None:
                         await self.rate_limiter.update_from_headers(resp.headers)
                     if resp.status == 401:
-                        # token invalidated -> drop it, alert, refetch once
-                        await self.invalidate_token()
-                        log.error("api_401_token_invalidated", path=path)
-                        if attempt == 0:
-                            continue
-                        raise TokenInvalidError("401 after token refresh")
+                        # Secrets are revoked manually and never recover on
+                        # their own: fail fast, do NOT refetch/retry.
+                        self._inc_auth_error()
+                        log.error("api_401_fatal_auth", path=path)
+                        raise TokenInvalidError(f"authentication rejected (HTTP 401): {path}")
                     if resp.status == 429:
                         retry_after = float(resp.headers.get("Retry-After", "1"))
                         log.warning("api_429_backoff", retry_after=retry_after)
@@ -132,10 +166,14 @@ class StalcraftClient:
 
     # ---------- auction ----------
     async def get_lots(self, item_id: str, limit: int = 200) -> list[dict[str, Any]]:
-        """GET /{region}/auction/{item_id}/lots (limit <= 200)."""
+        """GET /{region}/auction/{item_id}/lots (limit <= 200).
+
+        Item ids are case-sensitive and passed through verbatim.
+        """
         limit = max(1, min(limit, 200))
         data = await self._get_json(
-            f"auction/{item_id}/lots", params={"limit": limit, "sort": "buyout_price"}
+            self.settings.auction_lots_path(item_id),
+            params={"limit": limit, "sort": "buyout_price"},
         )
         if isinstance(data, dict):
             lots: list[dict[str, Any]] = data.get("lots", data.get("data")) or []
@@ -143,37 +181,143 @@ class StalcraftClient:
         return list(data or [])
 
     async def get_history(self, item_id: str, limit: int = 200) -> list[dict[str, Any]]:
-        """GET /{region}/auction/{item_id}/history."""
+        """GET /{region}/auction/{item_id}/history (case-sensitive item id)."""
         limit = max(1, min(limit, 200))
-        data = await self._get_json(f"auction/{item_id}/history", params={"limit": limit})
+        data = await self._get_json(
+            self.settings.auction_history_path(item_id), params={"limit": limit}
+        )
         if isinstance(data, dict):
             prices: list[dict[str, Any]] = data.get("prices", data.get("data")) or []
             return list(prices)
         return list(data or [])
 
-    # ---------- items db ----------
-    async def sync_items_db(self, dest: Path) -> int:
-        """Refresh the local items cache from stalcraft-database listing.json."""
-        async with self.session.get(ITEMS_DB_RAW) as resp:
-            resp.raise_for_status()
-            data = await resp.json(content_type=None)
-        out: dict[str, dict[str, Any]] = {}
-        categories = data if isinstance(data, list) else data.get("data", [])
-        for entry in categories:
-            for item in entry.get("items", []):
-                item_id = str(item.get("id", "")).lower()
-                name = item.get("name")
-                if isinstance(name, dict):
-                    name = name.get("ru") or next(iter(name.values()), item_id)
-                if item_id:
-                    out[item_id] = {"name": str(name or item_id)}
+    # ---------- items db (EXBO-Studio/stalzone-database) ----------
+    @staticmethod
+    def _parse_tree_entry(path: str) -> tuple[str, str] | None:
+        """Return ``(id, category_path)`` for a ru/items JSON blob path."""
+        parts = path.split("/")
+        if len(parts) < 4 or parts[0] != "ru" or parts[1] != "items" or not path.endswith(".json"):
+            return None
+        item_id = Path(path).stem
+        category_path = "/".join(parts[2:-1])  # <category>[/<subcat>...]
+        return item_id, category_path
+
+    async def sync_items_db(self, dest: Path, sha_cache_path: Path | None = None) -> int:
+        """Incrementally refresh the local items cache via the GitHub Trees API.
+
+        Only blobs whose SHA changed since the previous run are downloaded;
+        any GitHub failure falls back to the existing local ``items_db.json``.
+        """
+        sha_file = sha_cache_path or dest.with_name("items_db_sha.json")
+        cached_db: dict[str, dict[str, Any]] = {}
+        if dest.exists():
+            try:
+                loaded = json.loads(dest.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    cached_db = {str(k): dict(v) for k, v in loaded.items() if isinstance(v, dict)}
+            except (OSError, json.JSONDecodeError):
+                pass
+        old_sha: dict[str, str] = {}
+        try:
+            old_sha = json.loads(sha_file.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            pass
+
+        entries: list[dict[str, Any]] = []
+        try:
+            async with self.session.get(
+                GITHUB_TREE_API,
+                params={"recursive": "1"},
+                headers={"Accept": "application/vnd.github+json"},
+                timeout=aiohttp.ClientTimeout(total=self.settings.api_timeout_sec),
+            ) as resp:
+                if resp.status == 403:
+                    raise RuntimeError("github api rate limited")
+                resp.raise_for_status()
+                tree_doc = await resp.json(content_type=None)
+            entries = [
+                e for e in tree_doc.get("tree", []) if e.get("type") == "blob"
+            ]
+        except Exception as exc:
+            log.warning("items_db_github_unavailable_fallback_local", error=str(exc))
+            return len(cached_db)
+
+        new_sha: dict[str, str] = {}
+        downloads: list[tuple[str, str, str]] = []  # (item_id, category_path, url)
+        for entry in entries:
+            parsed = self._parse_tree_entry(str(entry.get("path", "")))
+            if parsed is None:
+                continue
+            item_id, category_path = parsed
+            blob_sha = str(entry.get("sha", ""))
+            key = f"{item_id}\x00{category_path}"
+            new_sha[key] = blob_sha
+            unchanged = (
+                blob_sha
+                and old_sha.get(key) == blob_sha
+                and item_id in cached_db
+                and cached_db[item_id].get("category") == category_path
+            )
+            if not unchanged:
+                url = (
+                    f"{ITEMS_DB_RAW_BASE}/ru/items/{category_path}/{item_id}.json"
+                )
+                downloads.append((item_id, category_path, url))
+
+        for item_id, category_path, url in downloads:
+            try:
+                async with self.session.get(
+                    url, timeout=aiohttp.ClientTimeout(total=self.settings.api_timeout_sec)
+                ) as resp:
+                    if resp.status != 200:
+                        continue
+                    item = await resp.json(content_type=None)
+            except (TimeoutError, aiohttp.ClientError, json.JSONDecodeError):
+                continue
+            if not isinstance(item, dict):
+                continue
+            name = _extract_item_name(item, fallback=item_id)
+            cached_db[item_id] = {
+                "name": name,
+                "category": category_path,
+                "icon_url": icon_url_for(item_id, category_path),
+            }
+
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
-        log.info("items_db_synced", count=len(out))
-        return len(out)
+        dest.write_text(json.dumps(cached_db, ensure_ascii=False, indent=1), encoding="utf-8")
+        try:
+            sha_file.parent.mkdir(parents=True, exist_ok=True)
+            sha_file.write_text(json.dumps(new_sha, ensure_ascii=False), encoding="utf-8")
+        except OSError:
+            log.warning("items_db_sha_cache_write_failed", path=str(sha_file))
+        log.info("items_db_synced", count=len(cached_db), updated=len(downloads))
+        return len(cached_db)
+
+
+def _extract_item_name(item: dict[str, Any], fallback: str = "") -> str:
+    """Take the RU display name from ``name.lines.ru`` (fallback ``name.lines.en``)."""
+    lines = item.get("name")
+    if isinstance(lines, dict):
+        lines = lines.get("lines") if isinstance(lines.get("lines"), dict) else None
+    if isinstance(lines, dict):
+        ru = lines.get("ru")
+        if isinstance(ru, list) and ru:
+            return str(ru[0])
+        if isinstance(ru, str) and ru:
+            return ru
+        en = lines.get("en")
+        if isinstance(en, list) and en:
+            return str(en[0])
+        if isinstance(en, str) and en:
+            return en
+    raw = item.get("name")
+    if isinstance(raw, str) and raw:
+        return raw
+    return str(item.get("id") or fallback)
 
 
 def load_items_db_cache(path: Path) -> dict[str, str]:
+    """Load ``id -> name`` from the items db cache (ids keep their case)."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         return {str(k): str(v.get("name", k)) for k, v in data.items()}
@@ -181,11 +325,23 @@ def load_items_db_cache(path: Path) -> dict[str, str]:
         return {}
 
 
-def get_icon_url(item_id: str) -> str:
-    return (
-        "https://raw.githubusercontent.com/EXBO-Studio/stalcraft-database"
-        f"/main/icons/{item_id}.png"
-    )
+def load_items_db_full(path: Path) -> dict[str, dict[str, Any]]:
+    """Load the full ``id -> {name, category, icon_url}`` mapping."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return {str(k): dict(v) for k, v in data.items() if isinstance(v, dict)}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def icon_url_for(item_id: str, category_path: str) -> str:
+    """Icon URL for an item: ru/icons/<category>/<subcat>/<id>.png (case-sensitive)."""
+    return f"{ITEMS_DB_RAW_BASE}/ru/icons/{category_path}/{item_id}.png"
+
+
+def get_icon_url(item_id: str, category_path: str = "amulet") -> str:
+    """Public helper: build the raw icon URL for an item id (never lower-cased)."""
+    return icon_url_for(item_id, category_path)
 
 
 # ---------- cgroup memory helpers (OOM watchdog) ----------

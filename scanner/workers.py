@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 from collections.abc import Set as ABSet
 from typing import Any
 
@@ -110,17 +111,14 @@ class _ConfigSeasonStateStore:
 
 
 async def _publish_events(container: Any, events: list[NotificationEvent]) -> None:
+    """Persist to the bus, then fan out to every active notifier channel."""
     for event in events:
         await container.bus.publish(event)
-        if container.notifier is not None:
-            embed = container.notifier.build_event_embed(
-                event, item_name=container.item_names.get(event.item_id, event.item_id)
-            )
-            await container.notifier.enqueue(
-                event.lot_signature or f"{event.event_type.value}:{event.item_id}:{event.title}",
-                embed,
-                event.detected_at,
-            )
+        key = event.lot_signature or f"{event.event_type.value}:{event.item_id}:{event.title}"
+        name = container.item_names.get(event.item_id, event.item_id)
+        for notifier in container.notifiers:
+            renderable = notifier.render_event(event, item_name=name)
+            await notifier.enqueue(key, renderable, event.detected_at)
 
 
 async def meta_monitor_worker(container: Any, stop: asyncio.Event) -> None:
@@ -249,12 +247,6 @@ async def oom_monitor_worker(container: Any, stop: asyncio.Event) -> None:
         await interruptible_sleep(settings.oom_check_interval_sec, stop)
 
 
-async def alerting_worker(container: Any, stop: asyncio.Event) -> None:
-    """Ops alerts (e.g. 401 token invalidation) to a separate webhook."""
-    while not stop.is_set():
-        await interruptible_sleep(60.0, stop)
-
-
 async def items_db_worker(container: Any, stop: asyncio.Event) -> None:
     """Daily refresh of the item names cache from stalcraft-database."""
     settings = container.settings
@@ -274,15 +266,18 @@ async def items_db_worker(container: Any, stop: asyncio.Event) -> None:
 async def dlq_replay_worker(container: Any, stop: asyncio.Event) -> None:
     while not stop.is_set():
         try:
-            if container.notifier is not None:
+            if container.notifiers:
                 async with container.db.session() as session:
                     repo = DLQRepository(session)
                     due = await repo.due(limit=10)
                 for row in due:
                     payload = row.payload
-                    import json
-
-                    sent, _failed = await container.notifier.replay_dlq([json.loads(payload)])
+                    notifier = next(
+                        (n for n in container.notifiers if n.channel == row.channel), None
+                    )
+                    if notifier is None:
+                        continue
+                    sent, _failed = await notifier.replay_dlq([json.loads(payload)])
                     async with container.db.session() as session:
                         repo = DLQRepository(session)
                         if sent:

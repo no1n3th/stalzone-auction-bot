@@ -73,7 +73,7 @@ class DLQRow(Base, TimestampMixin):
     __tablename__ = "dlq"
 
     id: Mapped[int] = mapped_column(BigId, primary_key=True, autoincrement=True)
-    kind: Mapped[str] = mapped_column(String(32), default="discord")
+    channel: Mapped[str] = mapped_column(String(32), default="discord")
     payload: Mapped[str] = mapped_column(Text)
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     next_retry_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -106,46 +106,6 @@ class FeatureFlagRow(Base):
     enabled: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
-class UserRow(Base, TimestampMixin):
-    __tablename__ = "users"
-
-    username: Mapped[str] = mapped_column(String(64), primary_key=True)
-    password_hash: Mapped[str] = mapped_column(String(256))
-    is_admin: Mapped[bool] = mapped_column(Boolean, default=False)
-
-
-class NoteRow(Base, TimestampMixin):
-    """Legacy free-form notes (source for the notes -> deals migration)."""
-
-    __tablename__ = "notes"
-
-    id: Mapped[int] = mapped_column(BigId, primary_key=True, autoincrement=True)
-    username: Mapped[str] = mapped_column(String(64), index=True)
-    text: Mapped[str] = mapped_column(Text, default="")
-    migrated: Mapped[bool] = mapped_column(Boolean, default=False)
-
-
-class DealRow(Base, TimestampMixin):
-    __tablename__ = "deals"
-    __table_args__ = (Index("ix_deals_user_status", "username", "status"),)
-
-    id: Mapped[int] = mapped_column(BigId, primary_key=True, autoincrement=True)
-    username: Mapped[str] = mapped_column(String(64), index=True)
-    item_id: Mapped[str] = mapped_column(String(32), index=True)
-    rarity: Mapped[int] = mapped_column(Integer, default=0)
-    upgrade: Mapped[int] = mapped_column(Integer, default=0)
-    amount: Mapped[int] = mapped_column(Integer, default=1)
-    buy_price: Mapped[float] = mapped_column(Float)
-    sell_price: Mapped[float | None] = mapped_column(Float, nullable=True)
-    status: Mapped[str] = mapped_column(String(16), default="open")  # open|closed
-    note: Mapped[str] = mapped_column(Text, default="")
-    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, onupdate=utcnow
-    )
-    version: Mapped[int] = mapped_column(Integer, default=1)  # optimistic locking
-
-
 class MarketSnapshotRow(Base, TimestampMixin):
     __tablename__ = "market_snapshots"
     __table_args__ = (Index("ix_market_item_q_u", "item_id", "quality", "upgrade"),)
@@ -166,6 +126,18 @@ class NotificationRow(Base, TimestampMixin):
     event_type: Mapped[str] = mapped_column(String(32))
     item_id: Mapped[str] = mapped_column(String(32), default="", index=True)
     payload: Mapped[str] = mapped_column(Text, default="{}")
+
+
+class TelegramSubscriberRow(Base):
+    """Chat ids subscribed to Telegram broadcasts via /subscribe <secret>."""
+
+    __tablename__ = "telegram_subscribers"
+
+    chat_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    username: Mapped[str] = mapped_column(String(64), default="")
+    subscribed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow
+    )
 
 
 class MetaStateRow(Base):
