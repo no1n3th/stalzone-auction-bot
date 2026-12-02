@@ -66,7 +66,8 @@ class TestHtmlRendering:
         assert "&amp; alert" in html
         assert "&lt;script&gt;" in html and "<script>" not in html
         assert "Amulet &lt;Kun&gt;" in html
-        assert "price: <code>100&lt;b&gt;</code>" in html
+        # RU human label for the technical key + signed pct without "+-"
+        assert "Цена выкупа: <code>100&lt;b&gt;</code>" in html
 
     def test_render_lot_card_compact(self) -> None:
         """Lot events carry the canonical card payload — rendered without emoji walls."""
@@ -77,7 +78,7 @@ class TestHtmlRendering:
         card = {
             "card": True,
             "title": "Выгодный лот обнаружен",
-            "icon_url": "https://raw.githubusercontent.com/EXBO-Studio/stalcraft-database/main/ru/icons/amulet/y5vw.png",
+            "icon_url": "https://raw.githubusercontent.com/EXBO-Studio/stalzone-database/main/ru/icons/amulet/y5vw.png",
             "fields": [
                 {"name": "Предмет", "value": "`Скорлупа (+0)`", "inline": False},
                 {"name": "Цена выкупа", "value": "**700 руб.**", "inline": False},
@@ -142,7 +143,7 @@ class TestSending:
         card = {
             "card": True,
             "title": "Выгодный лот обнаружен",
-            "icon_url": "https://raw.githubusercontent.com/EXBO-Studio/stalcraft-database/main/ru/icons/amulet/y5vw.png",
+            "icon_url": "https://raw.githubusercontent.com/EXBO-Studio/stalzone-database/main/ru/icons/amulet/y5vw.png",
             "fields": [{"name": "Предмет", "value": "`Скорлупа (+0)`"}],
             "footer": "Мониторинг аукциона • База: 5 шт. • 2.12.2026 15:30",
         }

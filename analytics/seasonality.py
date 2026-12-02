@@ -9,6 +9,20 @@ from typing import Protocol
 from config.seasons import SeasonConfig, SeasonRegistry
 from models.events import EventType, NotificationEvent
 
+#: Human-readable (Russian) season names — live notifications used to leak
+#: the raw English keys ("winter", "spring") into the channel feed.
+SEASON_RU: dict[str, str] = {
+    "winter": "Зима",
+    "spring": "Весна",
+    "summer": "Лето",
+    "autumn": "Осень",
+}
+
+
+def season_name_ru(name: str) -> str:
+    """``winter`` -> ``Зима``; unknown names are returned unchanged."""
+    return SEASON_RU.get(str(name).strip().lower(), str(name))
+
 
 class SeasonStateStore(Protocol):
     async def get(self, key: str) -> str | None: ...
@@ -99,7 +113,7 @@ class SeasonEngine:
                 item_id=item_id,
                 title=f"Сезонная просадка (dip buy): {item_id} q{quality} +{upgrade}",
                 fields={
-                    "season": season.name,
+                    "season": season_name_ru(season.name),
                     "quality": quality,
                     "upgrade": upgrade,
                     "price": current_price,
@@ -121,7 +135,7 @@ class SeasonEngine:
             item_id=item_id,
             title=f"Сезонное падение: {item_id} q{quality} +{upgrade}",
             fields={
-                "season": seasons[0].name,
+                "season": season_name_ru(seasons[0].name),
                 "quality": quality,
                 "upgrade": upgrade,
                 "drop_pct": round(drop_pct, 1),
@@ -144,9 +158,9 @@ class SeasonEngine:
                     NotificationEvent(
                         event_type=EventType.SEASON_PREWARN,
                         item_id="",
-                        title=f"Скоро сезон: {season.name}",
+                        title=f"Скоро сезон: {season_name_ru(season.name)}",
                         fields={
-                            "season": season.name,
+                            "season": season_name_ru(season.name),
                             "starts": season.start,
                             "items": list(season.item_ids),
                             "prewarn_days": self.prewarn_days,
@@ -165,9 +179,9 @@ class SeasonEngine:
                         NotificationEvent(
                             event_type=EventType.SEASON_START,
                             item_id="",
-                            title=f"Сезон начался: {season.name}",
+                            title=f"Сезон начался: {season_name_ru(season.name)}",
                             fields={
-                                "season": season.name,
+                                "season": season_name_ru(season.name),
                                 "items": list(season.item_ids),
                                 "window_days": self.seasonal_window_days,
                                 "fast_adapt_weight": self.fast_adapt_weight,
@@ -182,9 +196,9 @@ class SeasonEngine:
                         NotificationEvent(
                             event_type=EventType.SEASON_END,
                             item_id="",
-                            title=f"Сезон завершён: {season.name}",
+                            title=f"Сезон завершён: {season_name_ru(season.name)}",
                             fields={
-                                "season": season.name,
+                                "season": season_name_ru(season.name),
                                 "items": list(season.item_ids),
                                 "note": "стандартные правила восстановлены",
                             },

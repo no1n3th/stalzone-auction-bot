@@ -22,8 +22,23 @@ class TestArtifactsConfig:
     def test_real_config_loads(self):
         reg = ArtifactRegistry(ROOT / "config/artifacts.yaml")
         assert len(reg) == 104
-        assert len(reg.liquid) == 42
-        assert len(reg.illiquid) == 62  # 46 + 16 unclassified default to illiquid
+        # 5-tier liquidity system: S(12)+A(24)+B(26) are liquid, C(18)+D(24) illiquid
+        assert len(reg.liquid) == 62
+        assert len(reg.illiquid) == 42
+        # tier table wiring: weights strictly decrease S -> D, unknown -> D
+        assert reg.weight_for("ljn2") == 5 and reg.tier_for("ljn2") == "S"  # Морозец
+        assert reg.weight_for("jky6") == 4 and reg.tier_for("jky6") == "A"  # Изюм
+        assert reg.weight_for("qo59") == 3 and reg.tier_for("qo59") == "B"  # Жвачка
+        assert reg.weight_for("zy7y") == 2 and reg.tier_for("zy7y") == "C"  # Ежик
+        assert reg.weight_for("y5vw") == 1 and reg.tier_for("y5vw") == "D"  # Скорлупа
+        assert reg.weight_for("zzzz") == 1 and reg.tier_for("zzzz") == "D"  # fallback
+        # base thresholds per tier (+0/+15 -> x1.0, +1..+14 -> x1.6)
+        assert reg.threshold_for("ljn2", 0, 1000.0, upgrade=0) == 8.0
+        assert reg.threshold_for("jky6", 0, 1000.0, upgrade=15) == 12.0
+        assert reg.threshold_for("jky6", 0, 1000.0, upgrade=5) == pytest.approx(19.2)
+        assert reg.threshold_for("qo59", 0, 1000.0, upgrade=10) == pytest.approx(32.0)
+        assert reg.threshold_for("zy7y", 0, 1000.0, upgrade=13) == pytest.approx(56.0)
+        assert reg.threshold_for("zzzz", 0, 1000.0, upgrade=7) == pytest.approx(96.0)
 
     def test_validation(self, tmp_path):
         bad = tmp_path / "bad.yaml"

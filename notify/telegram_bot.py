@@ -150,6 +150,9 @@ class TelegramNotifier(BaseNotifier):
         self.throttle = _SlidingWindowThrottle(settings.telegram_rate_per_sec)
         self._sent = 0
         self._failed = 0
+        #: item_id -> RU name map (wired by the container); empty DB keeps the
+        #: safe fallback to raw ids in season notifications.
+        self.item_names: dict[str, str] = {}
 
     def invalidate_subscribers(self) -> None:
         """Drop the cached subscriber list (call after /subscribe changes)."""
@@ -184,19 +187,41 @@ class TelegramNotifier(BaseNotifier):
         card = fields.get("card") if isinstance(fields, dict) else None
         if isinstance(card, dict):
             return json.dumps(card, ensure_ascii=False)[:TG_MESSAGE_LIMIT]
+        from notify.discord import (
+            EVENT_FIELD_LABELS_RU,
+            _HIDDEN_EVENT_FIELDS,
+            resolve_item_names,
+        )
+
         lines = [f"<b>{escape(str(event.title))}</b>"]
         subject = item_name or str(getattr(event, "item_id", ""))
         if subject:
             lines.append(escape(subject))
         for key, value in fields.items():
-            if key == "items" or value is None:
+            # human RU labels, technical fields hidden, ids resolved to names
+            if key in _HIDDEN_EVENT_FIELDS or value is None:
                 continue
-            name = escape(str(key))
-            if isinstance(value, float):
+            label = EVENT_FIELD_LABELS_RU.get(str(key).strip().lower(), str(key))
+            key_l = str(key).strip().lower()
+            if isinstance(value, (list, tuple)):
+                text = escape(resolve_item_names(list(value), self.item_names))
+            elif "pct" in key_l or "процент" in key_l:
+                # signed percent without the broken "+-" prefix
+                from utils.notify_card import signed_pct
+
+                try:
+                    text = escape(signed_pct(float(value)))
+                except (TypeError, ValueError):
+                    text = escape(str(value))
+            elif isinstance(value, float):
                 text = f"{value:,.0f}".replace(",", " ")
             else:
                 text = escape(str(value))
-            lines.append(f"{name}: <code>{text}</code>")
+            lines.append(f"{escape(label)}: <code>{text}</code>")
+        if "items" in fields:
+            lines.append(
+                f"Предметы сезона: <code>{escape(resolve_item_names(list(fields['items']), self.item_names))}</code>"
+            )
         return "\n".join(lines)[:TG_MESSAGE_LIMIT]
 
     # ---------- queue ----------

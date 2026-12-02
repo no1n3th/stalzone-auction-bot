@@ -70,7 +70,7 @@ class AuctionScanner:
         self.market_lots: dict[str, list[Lot]] = {}  # shared with meta worker
         #: item_id -> display name from the items DB cache (optional)
         self.item_names: dict[str, str] = {}
-        #: item_id -> icon URL (EXBO stalcraft-database), wired by the container
+        #: item_id -> icon URL (EXBO stalzone-database), wired by the container
         self.item_icons: dict[str, str] = {}
 
     def item_display_name(self, item_id: str) -> str:
@@ -82,7 +82,7 @@ class AuctionScanner:
 
         Prefers the icon path already present in the local items DB / synced
         tree (``item_icons``); otherwise builds the canonical GitHub raw URL
-        ``.../stalcraft-database/main/ru/icons/<category>/<id>.png``.
+        ``.../stalzone-database/main/ru/icons/<category>/<id>.png``.
         """
         stored = self.item_icons.get(item_id) or ""
         if stored:
@@ -109,12 +109,14 @@ class AuctionScanner:
                 log.debug("lot_parse_skipped", item_id=item_id, error=str(exc))
         self.market_lots[item_id] = lots
 
-        # group market minimums per (quality, upgrade)
+        # group market minimums per (quality, upgrade) + all live prices
         market_min: dict[tuple[int, int], float] = {}
+        market_group: dict[tuple[int, int], list[float]] = {}
         for lot in lots:
             key = (lot.quality, lot.upgrade)
             if lot.price <= 0:
                 continue
+            market_group.setdefault(key, []).append(lot.price)
             if key not in market_min or lot.price < market_min[key]:
                 market_min[key] = lot.price
 
@@ -151,7 +153,15 @@ class AuctionScanner:
             meta_repo = MetaStateRepository(session)
             invalid_keys = await meta_repo.invalidated_keys()
             sent_repo = SentLotsRepository(session, cooldown_min=self.settings.notify_cooldown_min)
-            sent_sigs = {lot.signature for lot in lots if await sent_repo.is_sent(lot.signature)}
+            sent_sigs: set[str] = set()
+            sent_content_sigs: set[str] = set()
+            for lot in lots:
+                if await sent_repo.is_sent(lot.signature):
+                    sent_sigs.add(lot.signature)
+                # content dedup: identical (item_id, quality, upgrade, price)
+                # reposts under fresh lot ids must not spam the channel
+                if await sent_repo.is_sent(lot.content_signature):
+                    sent_content_sigs.add(lot.content_signature)
 
         invalidated: set[tuple[int, int]] = set()
         for state_key in invalid_keys:
@@ -172,12 +182,15 @@ class AuctionScanner:
             avg_cache=avg_cache,
             samples=samples,
             market_min=market_min,
+            market_group=market_group,
             invalidated=invalidated,
             min_sample_size=self.settings.min_sample_size,
             mid_low_mult=self.settings.mid_low_multiplier,
             mid_high_mult=self.settings.mid_high_multiplier,
             mid_top_mult=self.settings.mid_top_multiplier,
             sent_checker=lambda sig: sig in sent_sigs,
+            content_sent_checker=lambda sig: sig in sent_content_sigs,
+            threshold_provider=self.registry.threshold_for,
         )
 
         for lot in lots:
@@ -195,9 +208,15 @@ class AuctionScanner:
             if (lot_.quality, lot_.upgrade) == (lot.quality, lot.upgrade) and lot_.price > 0
         )
         next_price = others[1] if len(others) > 1 else None
+        # stock (+0) average of the same quality: reference for +1..+14 lots
+        base_avg_price = ctx.avg(lot.quality, 0) if lot.upgrade > 0 else None
 
         async with self.db.session() as session:
-            await SentLotsRepository(session).mark_sent(lot.signature, lot.item_id, lot.price)
+            sent_repo = SentLotsRepository(session, cooldown_min=self.settings.notify_cooldown_min)
+            await sent_repo.mark_sent(lot.signature, lot.item_id, lot.price)
+            # content signature too: identical reposts under fresh lot ids are
+            # suppressed until notify_cooldown_min passes (anti-spam dedup)
+            await sent_repo.mark_sent(lot.content_signature, lot.item_id, lot.price)
             # sale-history rows for this exact (item, quality, upgrade) tier:
             # shown in the card footer and gates the chart attachment (>30).
             history = HistoryRepository(
@@ -231,6 +250,7 @@ class AuctionScanner:
                 fee_pct=self.settings.fee_pct,
                 db_records_count=db_records_count,
                 has_own_avg=has_own_avg,
+                base_avg_price=base_avg_price,
             ),
             "footer": footer_text(db_records_count, datetime.now(UTC)),
         }
@@ -250,6 +270,7 @@ class AuctionScanner:
                 "next_price": next_price,
                 "fee_pct": self.settings.fee_pct,
                 "db_records_count": db_records_count,
+                "base_avg_price": base_avg_price,
                 "has_chart": has_chart,
             },
             lot_signature=lot.signature,
@@ -273,6 +294,7 @@ class AuctionScanner:
                     db_records_count=db_records_count,
                     has_chart=chart_png is not None,
                     detected_at=event.detected_at,
+                    base_avg_price=base_avg_price,
                 )
                 await discord.enqueue(lot.signature, embed, event.detected_at, chart_png)
             for notifier in self.notifiers:

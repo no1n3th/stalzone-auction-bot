@@ -43,7 +43,7 @@ class TestEmbeds:
             avg_price=1000.0,
             next_price=900.0,
             market_min=700.0,
-            icon_url="https://raw.githubusercontent.com/EXBO-Studio/stalcraft-database/main/ru/icons/amulet/y5vw.png",
+            icon_url="https://raw.githubusercontent.com/EXBO-Studio/stalzone-database/main/ru/icons/amulet/y5vw.png",
             db_records_count=42,
             has_chart=True,
         )
@@ -70,8 +70,10 @@ class TestEmbeds:
         # next profit: 900*0.95 - 700 = 155 -> +155 руб. (+22.1%)
         assert fields["Профит со следующего (-5%)"] == "**+155 руб. (+22.1%)**"
         assert fields["Средняя цена (БД)"] == "1 000 руб."
-        # avg profit: 1000*0.95 - 700 = 250 -> +250 руб. (35.7%)
-        assert fields["Профит от средней (-5%)"] == "+250 руб. (35.7%)"
+        # avg profit: 1000*0.95 - 700 = 250 -> +250 руб. (+35.7%)
+        # signed_pct never emits "+-" and always marks positive percents with "+"
+        assert fields["Профит от средней (-5%)"] == "+250 руб. (+35.7%)"
+        assert "+-" not in fields["Профит от средней (-5%)"]
         footer = embed["footer"]["text"]
         assert footer.startswith("Мониторинг аукциона • База: 42 шт. • ")
         # chart renders *inside* the card via attachment://
@@ -98,11 +100,52 @@ class TestEmbeds:
         embed = notifier.build_embed(lot, "X", None, None, None, db_records_count=7)
         fields = {f["name"]: f["value"] for f in embed["fields"]}
         assert fields["Средняя цена (БД)"] == "Н/Д"
-        # заточенный лот без своей статистики продаж — наценка к базе "+0"
-        assert fields["Профит от средней (-5%)"] == "+0"
+        # заточенный лот без какой-либо статистики — понятный текст, не "+0"
+        assert fields["Профит от средней (-5%)"] == "Н/Д (цена к стоку +0)"
         assert fields["Следующий лот"] == "Нет конкурентов"
         assert fields["Профит со следующего (-5%)"] == "—"
         assert notifier.build_embed(lot, "X", None, None)["title"] == "Выгодный лот обнаружен"
+
+    def test_upgraded_lot_inherited_stock_avg(self):
+        """Заточка +1..+14 без своей истории: средняя взята от стока (+0) —
+        в поле «Профит от средней» должен быть понятный текст, а не обрезанное
+        или вводящее в заблуждение значение (например \"+0\")."""
+        notifier = DiscordNotifier(make_settings(), session=SimpleNamespace())
+        lot = Lot(item_id="y5vw", price=950.0, quality=2, upgrade=5)
+        embed = notifier.build_embed(lot, "X", avg_price=1000.0, next_price=None)
+        fields = {f["name"]: f["value"] for f in embed["fields"]}
+        # без базы +0 — явный маркер Н/Д (никогда "+-0"/обрезанное "+0")
+        assert fields["Профит от средней (-5%)"] == "Н/Д (цена к стоку +0)"
+        assert "+-" not in fields["Профит от средней (-5%)"]
+        # с известной базой +0 — понятная наценка к базе
+        embed2 = notifier.build_embed(
+            lot, "X", avg_price=1000.0, next_price=None, base_avg_price=900.0
+        )
+        fields2 = {f["name"]: f["value"] for f in embed2["fields"]}
+        assert fields2["Профит от средней (-5%)"].startswith("Нет своей статистики")
+        assert "(цена к базе +0" in fields2["Профит от средней (-5%)"]
+
+    def test_signed_helpers_no_plus_minus(self):
+        from utils.notify_card import signed_money, signed_pct
+
+        assert signed_money(-5750) == "-5 750 руб."
+        assert signed_money(155) == "+155 руб."
+        assert signed_money(0) == "+0"
+        assert "+-" not in signed_money(-5750)
+        assert signed_pct(-2.7) == "-2.7%"
+        assert signed_pct(22.14) == "+22.1%"
+        assert signed_pct(0) == "0.0%"
+        assert "+-" not in signed_pct(-2.7)
+
+    def test_footer_text_moscow_time(self):
+        from datetime import datetime as dt
+
+        from utils.notify_card import footer_text
+
+        when = dt(2026, 12, 2, 13, 6, tzinfo=__import__("datetime").UTC)
+        text = footer_text(10, when)
+        assert "16:06" in text  # UTC 13:06 -> MSK 16:06
+        assert "13:06" not in text
 
     def test_event_embed(self):
         notifier = DiscordNotifier(make_settings(), session=SimpleNamespace())
@@ -110,12 +153,15 @@ class TestEmbeds:
             event_type=EventType.DUMP,
             item_id="y5vw",
             title="Дамп",
-            fields={"drop_pct": 25.0},
+            fields={"drop_pct": 25.0, "card": {"x": 1}, "icon_url": "http://i"},
             detected_at=datetime.now(UTC),
         )
         embed = notifier.build_event_embed(event)
         assert "Дамп" in embed["title"]
-        assert embed["fields"][0]["name"] == "drop_pct"
+        names = [f["name"] for f in embed["fields"]]
+        # technical keys are translated to human RU labels and hidden fields removed
+        assert names == ["Падение"]
+        assert embed["fields"][0]["value"] == "+25.0%"
 
 
 class TestSending:

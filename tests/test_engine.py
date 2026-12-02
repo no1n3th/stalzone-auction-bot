@@ -171,7 +171,7 @@ class TestScannerEngine:
         assert event.fields["has_chart"] is False  # chart_enabled=False in settings
         icon = event.fields["icon_url"]
         assert icon.startswith(
-            "https://raw.githubusercontent.com/EXBO-Studio/stalcraft-database/main/ru/icons/"
+            "https://raw.githubusercontent.com/EXBO-Studio/stalzone-database/main/ru/icons/"
         )
         assert icon.endswith(".png")
         card = event.fields["card"]
@@ -188,7 +188,7 @@ class TestScannerEngine:
         scanner.item_icons = {"y5vw": "https://stalzone.com/items/icons/amulet/k3yv.png"}
         url = scanner.resolve_icon_url("y5vw", "amulet")
         assert url.startswith(
-            "https://raw.githubusercontent.com/EXBO-Studio/stalcraft-database/main/ru/icons/"
+            "https://raw.githubusercontent.com/EXBO-Studio/stalzone-database/main/ru/icons/"
         )
         assert url.endswith(".png")
         # no local entry -> canonical EXBO fallback URL built from the id
@@ -217,19 +217,22 @@ class TestScannerEngine:
             async def replay_dlq(self, payloads):
                 return (0, 0)
 
-        def make_lots(tag: str):
+        def make_lots(tag: str, price: float):
             return [
                 {
                     "id": f"lot-chart-{tag}",
-                # y5vw is illiquid with profit_threshold_pct=200: the lot must
-                # be cheap enough (300 vs avg 1000 -> ~216%) to pass ProfitFilter.
-                "buyoutPrice": 300,
+                # y5vw is Tier D (illiquid) with profit_threshold_pct=60: the
+                # lot must be cheap enough (300/290 vs avg 1000 -> >200%) to
+                # pass ProfitFilter. The second run uses a different price so
+                # the content-signature dedup ((item_id, quality, upgrade,
+                # round(price))) does not suppress the repeat notification.
+                "buyoutPrice": price,
                 "amount": 1,
                     "additional": {"qlt": 4, "ptn": 0},
                 }
             ]
 
-        async def run_scan(count: int):
+        async def run_scan(count: int, price: float):
             settings = make_settings(tmp_path)
             settings.chart_enabled = True
             # rows_per_item must exceed the seeded count, otherwise the
@@ -239,7 +242,7 @@ class TestScannerEngine:
             )
             notifier = CapturingNotifier()
             scanner, _bus, _m = make_scanner(
-                settings, session_factory, make_lots(str(count)), tmp_path, notifiers=[notifier]
+                settings, session_factory, make_lots(str(count), price), tmp_path, notifiers=[notifier]
             )
             render_calls: list = []
 
@@ -252,12 +255,14 @@ class TestScannerEngine:
             return notifier, render_calls
 
         # exactly 30 records -> NO chart (rule is strict > 30)
-        notifier30, calls30 = await run_scan(30)
+        notifier30, calls30 = await run_scan(30, price=300)
         assert calls30 == []
         assert notifier30.captured == [None]
 
-        # 31 records -> chart attached with a human title + rarity colour path
-        notifier31, calls31 = await run_scan(31)
+        # 31 records -> chart attached with a human title + rarity colour path.
+        # Different price than the first run so content-signature dedup allows
+        # the second notification through.
+        notifier31, calls31 = await run_scan(31, price=290)
         assert len(calls31) == 1
         assert notifier31.captured == [b"PNGDATA"]
 
