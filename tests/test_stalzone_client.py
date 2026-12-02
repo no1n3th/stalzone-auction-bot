@@ -32,6 +32,11 @@ class FakeResp:
     async def json(self, content_type: Any = "application/json") -> Any:
         return self._body
 
+    async def read(self) -> bytes:
+        if isinstance(self._body, (bytes, bytearray)):
+            return bytes(self._body)
+        return b"not-a-zip"
+
     def raise_for_status(self) -> None:
         if self.status >= 400:
             import aiohttp
@@ -52,6 +57,12 @@ class FakeSession:
 
     def get(self, url: str, params: Any = None, headers: Any = None, timeout: Any = None):
         self.get_calls.append({"url": url, "params": params, "headers": headers})
+        # The cold-start ZIP archive probe always fails in tests so the
+        # sync falls back to deterministic per-file blob downloads.
+        from api.client import ITEMS_DB_ZIP_URL
+
+        if url == ITEMS_DB_ZIP_URL:
+            return FakeResp(404)
         resp = self._get_seq.pop(0) if self._get_seq else FakeResp(500)
         return resp
 
@@ -155,8 +166,11 @@ class TestItemsDbSync:
         client = StalcraftClient(s, session)  # type: ignore[arg-type]
         dest = tmp_path / "items_db.json"
         sha_file = tmp_path / "sha.json"
-        count = await client.sync_items_db(dest, sha_cache_path=sha_file)
+        result = await client.sync_items_db(dest, sha_cache_path=sha_file)
+        assert isinstance(result, tuple)
+        count, new_ids = result
         assert count == 2
+        assert sorted(new_ids) == ["KVUn", "Water"]
         db = json.loads(dest.read_text(encoding="utf-8"))
         assert "KVUn" in db and "Water" in db  # case preserved
         assert db["KVUn"]["name"] == "Amulet Kun"  # ru preferred
@@ -175,12 +189,14 @@ class TestItemsDbSync:
         sha_file = tmp_path / "sha.json"
         session1 = FakeSession([FakeResp(200, tree), FakeResp(200, item)])
         client = StalcraftClient(s, session1)  # type: ignore[arg-type]
-        await client.sync_items_db(dest, sha_cache_path=sha_file)
+        count1, new1 = await client.sync_items_db(dest, sha_cache_path=sha_file)
+        assert count1 == 1 and new1 == ["KVUn"]
         # second run: only the tree request, blob download skipped
         session2 = FakeSession([FakeResp(200, tree)])
         client2 = StalcraftClient(s, session2)  # type: ignore[arg-type]
-        count = await client2.sync_items_db(dest, sha_cache_path=sha_file)
-        assert count == 1
+        count2, new2 = await client2.sync_items_db(dest, sha_cache_path=sha_file)
+        assert count2 == 1
+        assert new2 == []  # no new items on an unchanged tree
         assert len(session2.get_calls) == 1
 
     async def test_github_failure_falls_back_to_local(self, tmp_path: Any) -> None:
@@ -189,8 +205,9 @@ class TestItemsDbSync:
         dest.write_text(json.dumps({"OldItem": {"name": "old"}}), encoding="utf-8")
         session = FakeSession([FakeResp(403)])
         client = StalcraftClient(s, session)  # type: ignore[arg-type]
-        count = await client.sync_items_db(dest, sha_cache_path=tmp_path / "sha.json")
+        count, new_ids = await client.sync_items_db(dest, sha_cache_path=tmp_path / "sha.json")
         assert count == 1
+        assert new_ids == []
         assert json.loads(dest.read_text(encoding="utf-8")) == {"OldItem": {"name": "old"}}
 
 

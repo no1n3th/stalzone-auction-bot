@@ -509,7 +509,7 @@ class TelegramBot:
         try:
             from aiogram.exceptions import TelegramNetworkError
 
-            network_errors = network_errors + (TelegramNetworkError,)
+            network_errors = (*network_errors, TelegramNetworkError)
         except ImportError:  # pragma: no cover
             pass
         return isinstance(exc, network_errors)

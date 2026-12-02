@@ -9,7 +9,7 @@ sticky active strategy and switches to the next one only on network errors.
 from __future__ import annotations
 
 import asyncio
-from typing import Iterable
+from collections.abc import Iterable
 
 import structlog
 

@@ -72,7 +72,7 @@ class StalcraftClient:
         # we force the underlying private attribute when possible.
         try:
             if getattr(session, "trust_env", False):
-                setattr(session, "_trust_env", False)
+                session._trust_env = False
         except Exception:  # mocked/frozen sessions in tests
             pass
         self.rate_limiter = rate_limiter

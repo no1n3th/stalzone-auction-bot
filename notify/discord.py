@@ -89,7 +89,7 @@ class DiscordNotifier(BaseNotifier):
         try:
             from aiohttp_socks import ProxyConnector, ProxyError
 
-            self.NETWORK_ERRORS = self.NETWORK_ERRORS + (ProxyError,)
+            self.NETWORK_ERRORS = (*self.NETWORK_ERRORS, ProxyError)
             self._proxy_connector_cls: Any = ProxyConnector
         except ImportError:  # aiohttp-socks not installed -> direct only
             self._proxy_connector_cls = None

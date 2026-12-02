@@ -45,16 +45,24 @@ class WeightedScheduler:
         base_interval: float = 60.0,
         illiquid_mult: float = 10.0,
         illiquid_default_weight: float = 6.67,
-        hot_poll_interval_sec: float = 2.0,
-        cold_poll_interval_sec: float = 30.0,
+        hot_poll_interval_sec: float | None = None,
+        cold_poll_interval_sec: float | None = None,
         activity_provider: Callable[[str], bool] | None = None,
     ) -> None:
         self.registry = registry
         self.base_interval = base_interval
         self.illiquid_mult = illiquid_mult
         self.illiquid_default_weight = illiquid_default_weight
-        self.hot_poll_interval_sec = max(0.5, hot_poll_interval_sec)
-        self.cold_poll_interval_sec = max(self.hot_poll_interval_sec, cold_poll_interval_sec)
+        # Adaptive hot/cold tiers are opt-in: only enabled when explicitly
+        # configured (e.g. from settings in AppContainer). When unset the
+        # scheduler keeps its classic pure-weighted behaviour.
+        self.hot_poll_interval_sec = (
+            max(0.5, hot_poll_interval_sec) if hot_poll_interval_sec is not None else None
+        )
+        self.cold_poll_interval_sec: float | None = None
+        if cold_poll_interval_sec is not None:
+            floor = self.hot_poll_interval_sec or 2.0
+            self.cold_poll_interval_sec = max(floor, cold_poll_interval_sec)
         #: item_id -> True when the item currently has active lots / recent sales
         self.activity_provider = activity_provider
         self._heap: list[_ScheduledItem] = []
@@ -79,15 +87,22 @@ class WeightedScheduler:
             return False
 
     def effective_interval(self, item_id: str) -> float:
-        """Adaptive poll interval for one item (hot vs cold priority tiers)."""
+        """Adaptive poll interval for one item (hot vs cold priority tiers).
+
+        When the adaptive tiers are disabled (constructor args left as None)
+        this simply returns the classic weighted ``interval_for`` value.
+        """
         base = self.interval_for(self.registry.get(item_id) or _ZERO_ART)
+        if self.hot_poll_interval_sec is None and self.cold_poll_interval_sec is None:
+            return base
+        hot = self.hot_poll_interval_sec if self.hot_poll_interval_sec is not None else 2.0
+        cold = self.cold_poll_interval_sec if self.cold_poll_interval_sec is not None else base
         if self._is_active(item_id):
             # hot: most aggressive cadence allowed for this item's tier
-            return min(base, self.hot_poll_interval_sec)
+            return min(base, hot)
         # cold: never faster than the configured floor, but keep heavy
         # illiquid items on their long weighted interval
-        return max(min(base, self.cold_poll_interval_sec), self.hot_poll_interval_sec) \
-            if base <= self.cold_poll_interval_sec else base
+        return max(min(base, cold), hot) if base <= cold else base
 
     def rebuild(self) -> None:
         self._heap = []

@@ -76,7 +76,7 @@ class TokenBucket:
                     ):
                         self._tokens = min(self._tokens, rem)
                     else:
-                        self._tokens = min(self._tokens, max(self._tokens, rem))
+                        self._tokens = max(self._tokens, rem)
                     self._last_remaining_ts = now
                     self._updated = now
                     ratio = rem / max(self._base_capacity, 1.0)
