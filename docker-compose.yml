@@ -1,27 +1,19 @@
-services:
+﻿services:
   byedpi:
     build: ./docker/byedpi
     container_name: byedpi
+    profiles: ["byedpi"]
     restart: unless-stopped
     dns:
       - 1.1.1.1
       - 8.8.8.8
-    # Override individual DPI-bypass strategies via env if needed:
-    # environment:
-    #   BYEDPI_ALT1: "--ip 0.0.0.0 --port 1081 --split 1 --disorder 1"
 
   stalzone:
     build: .
     container_name: stalzone
-    depends_on:
-      byedpi:
-        condition: service_healthy
     env_file:
       - path: .env
         required: false
-    environment:
-      # Split routing: Stalzone API direct, Discord/Telegram via local byedpi SOCKS5 pool.
-      NOTIFY_PROXY_URLS: ${NOTIFY_PROXY_URLS:-socks5://byedpi:1081,socks5://byedpi:1082,socks5://byedpi:1083,socks5://byedpi:1084,socks5://byedpi:1085}
     dns:
       - 1.1.1.1
       - 8.8.8.8
@@ -29,7 +21,6 @@ services:
       - stalzone-data:/app/data
       - stalzone-logs:/app/logs
     restart: unless-stopped
-    # Бюджет памяти прод-сервера: 0.5 ГБ
     mem_limit: 480m
 
 volumes:
