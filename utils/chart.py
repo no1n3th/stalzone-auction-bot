@@ -1,8 +1,15 @@
 """Price chart renderer (matplotlib Agg; call via asyncio.to_thread).
 
-Produces Russian-labelled charts: readable title (``Фаренгейт • Редкая • +0``),
-space-separated Y ticks (``170 000``), ``ДД.ММ ЧЧ:ММ`` X labels and a legend
-with the current lot, sale min/max/avg lines and the sales volume bars.
+Stalzone dark-theme cards: background ``#18191C``, plot area ``#202225``,
+dashed ``#2F3136`` grid, light-grey axis text. The price line, markers and a
+soft ``fill_between`` band use the item rarity colour (``#3498DB`` Особый,
+``#B538D6`` Редкий, ``#E74C3C`` Исключительный ... — see utils.notify_card),
+the current buyout is a bright dashed horizontal with a price badge, and the
+sales-volume bars stay unobtrusive (``alpha=0.22``) on a twin axis.
+
+Titles are human-readable (``Кристалл Изнанки • Исключительный (+15)``); the
+X axis picks its date format from the data span (``%d.%m %H:%M`` under two
+days, otherwise ``%d.%m``) and caps tick count so labels never duplicate.
 """
 
 from __future__ import annotations
@@ -17,6 +24,35 @@ matplotlib.use("Agg")
 import matplotlib.dates as mdates  # noqa: E402
 import matplotlib.pyplot as plt  # noqa: E402
 import matplotlib.ticker as mticker  # noqa: E402
+
+#: Stalzone dark palette
+BG_COLOR = "#18191C"        # figure background
+AXES_BG = "#202225"         # plot area background
+GRID_COLOR = "#2F3136"      # grid lines / spines
+TEXT_PRIMARY = "#DCDDDE"    # titles, axis labels
+TEXT_SECONDARY = "#B9BBBE"  # tick labels, legend
+CURRENT_LOT_COLOR = "#F39C12"  # buyout dashed line + badge
+VOLUME_COLOR = "#8E9297"       # translucent volume bars
+
+
+def _apply_dark_theme(fig: plt.Figure, ax: plt.Axes, ax2: plt.Axes | None = None) -> None:
+    """Paint the whole figure in the Stalzone dark theme."""
+    fig.patch.set_facecolor(BG_COLOR)
+    for axis in (ax, ax2):
+        if axis is None:
+            continue
+        axis.set_facecolor(AXES_BG)
+        axis.tick_params(
+            colors=TEXT_SECONDARY,
+            labelcolor=TEXT_SECONDARY,
+            edgecolor=GRID_COLOR,
+        )
+        axis.yaxis.label.set_color(TEXT_PRIMARY)
+        axis.xaxis.label.set_color(TEXT_PRIMARY)
+        axis.title.set_color(TEXT_PRIMARY)
+        for spine in axis.spines.values():
+            spine.set_color(GRID_COLOR)
+            spine.set_linewidth(0.8)
 
 
 def _as_ts(value: object) -> float | None:
@@ -47,11 +83,15 @@ def render_price_chart(
     daily: list[tuple[object, float, int]],
     current_price: float | None = None,
     current_time: object | None = None,
+    rarity_color: str = "#3498DB",
 ) -> bytes:
     """Price history line + volume bars + min/max markers + current lot marker.
 
     ``daily`` rows are ``(timestamp-or-date, avg_price, volume)``; real
     timestamps keep intra-day points from collapsing into one vertical line.
+    ``item_label`` is a human-readable title (``Кристалл Изнанки •
+    Исключительный (+15)``); ``rarity_color`` tints the price curve, its
+    markers and the translucent area fill to match the item rarity.
     """
     fig, ax = plt.subplots(figsize=(8, 4), dpi=110)
     try:
@@ -64,17 +104,20 @@ def render_price_chart(
         pts.sort(key=lambda p: p[0])
 
         ax2: plt.Axes | None = None
+        xs: list[float] = []
         if pts:
             xs = [mdates.date2num(datetime.fromtimestamp(p[0], tz=UTC)) for p in pts]
             prices = [p[1] for p in pts]
             volumes = [p[2] for p in pts]
 
+            ax.fill_between(xs, prices, alpha=0.15, color=rarity_color, zorder=2)
             ax.plot(
                 xs,
                 prices,
                 marker="o",
-                color="#3498db",
-                linewidth=1.6,
+                color=rarity_color,
+                linewidth=1.8,
+                markersize=4,
                 zorder=4,
                 label="Средняя цена",
             )
@@ -85,7 +128,7 @@ def render_price_chart(
                     [xs[i_max]],
                     [prices[i_max]],
                     marker="^",
-                    color="#e74c3c",
+                    color="#E74C3C",
                     s=70,
                     zorder=5,
                     label="Макс. цена продажи",
@@ -94,7 +137,7 @@ def render_price_chart(
                     [xs[i_min]],
                     [prices[i_min]],
                     marker="v",
-                    color="#2ecc71",
+                    color="#2ECC71",
                     s=70,
                     zorder=5,
                     label="Мин. цена продажи",
@@ -104,7 +147,7 @@ def render_price_chart(
                     [xs[i_min]],
                     [prices[i_min]],
                     marker="o",
-                    color="#2ecc71",
+                    color="#2ECC71",
                     s=70,
                     zorder=5,
                     label="Мин./макс. цена продажи",
@@ -117,8 +160,8 @@ def render_price_chart(
                 xs,
                 volumes,
                 width=width,
-                color="#bdc3c7",
-                alpha=0.4,
+                color=VOLUME_COLOR,
+                alpha=0.22,
                 zorder=1,
                 label="Объём продаж",
             )
@@ -134,56 +177,91 @@ def render_price_chart(
                 va="center",
                 transform=ax.transAxes,
                 fontsize=10,
+                color=TEXT_SECONDARY,
             )
 
         if current_price is not None:
             raw_now = _as_ts(current_time)
-            now_ts = mdates.date2num(datetime.fromtimestamp(raw_now, tz=UTC)) if raw_now is not None else (xs[-1] if pts else mdates.date2num(datetime.now(UTC)))
-            ax.axhline(current_price, color="#e67e22", linestyle="--", linewidth=1.2)
+            if raw_now is not None:
+                now_ts = mdates.date2num(datetime.fromtimestamp(raw_now, tz=UTC))
+            elif xs:
+                now_ts = xs[-1]
+            else:
+                now_ts = mdates.date2num(datetime.now(UTC))
+            ax.axhline(
+                current_price,
+                color=CURRENT_LOT_COLOR,
+                linestyle="--",
+                linewidth=1.3,
+                zorder=3,
+            )
             ax.scatter(
                 [now_ts],
                 [current_price],
                 marker="D",
-                color="#e67e22",
+                color=CURRENT_LOT_COLOR,
                 s=70,
                 zorder=6,
                 label="Текущий лот (выкуп)",
             )
             ax.annotate(
-                f"{round(current_price):,}".replace(",", " "),
+                f"{round(current_price):,} руб.".replace(",", " "),
                 (now_ts, current_price),
                 textcoords="offset points",
                 xytext=(8, 6),
                 fontsize=8,
-                color="#e67e22",
+                color=TEXT_PRIMARY,
                 fontweight="bold",
                 zorder=7,
+                bbox={
+                    "facecolor": CURRENT_LOT_COLOR,
+                    "edgecolor": "none",
+                    "alpha": 0.9,
+                    "boxstyle": "round,pad=0.25",
+                },
             )
 
-        ax.set_title(item_label, fontsize=11, fontweight="bold")
+        ax.set_title(item_label, fontsize=11, fontweight="bold", pad=10)
         ax.set_ylabel("Цена (₽)", fontsize=9)
         ax.yaxis.set_major_formatter(
             mticker.FuncFormatter(lambda v, _pos: f"{round(v):,}".replace(",", " "))
         )
         if ax2 is not None:
             ax.xaxis_date()
-            fig.autofmt_xdate(rotation=30)
-            ax.xaxis.set_major_locator(mdates.AutoDateLocator(minticks=3, maxticks=7))
-            ax.xaxis.set_major_formatter(mdates.DateFormatter("%d.%m %H:%M"))
+            # day-fraction span: < 2 days -> show hours, otherwise dates only;
+            # bounded tick count so X labels never duplicate or overlap.
+            data_span = (xs[-1] - xs[0]) if len(xs) > 1 else 0.0
+            date_fmt = "%d.%m %H:%M" if 0 < data_span <= 2.0 else "%d.%m"
+            ax.xaxis.set_major_locator(mdates.AutoDateLocator(minticks=3, maxticks=6))
+            ax.xaxis.set_major_formatter(mdates.DateFormatter(date_fmt))
+            ax.xaxis.set_minor_locator(mticker.MaxNLocator(6))
+            fig.autofmt_xdate(rotation=20, ha="right")
         ax.tick_params(labelsize=7)
-        ax.grid(alpha=0.25, linestyle="--")
+        ax.grid(True, which="major", linestyle="--", linewidth=0.5, color=GRID_COLOR, alpha=0.9)
+        ax.set_axisbelow(True)
         if pts or current_price is not None:
             ax.margins(x=0.1, y=0.15)
+        _apply_dark_theme(fig, ax, ax2)
         handles, labels = ax.get_legend_handles_labels()
         if ax2 is not None:
             h2, l2 = ax2.get_legend_handles_labels()
             handles += h2
             labels += l2
         if handles:
-            ax.legend(handles, labels, fontsize=7, loc="best", framealpha=0.85)
+            legend = ax.legend(
+                handles,
+                labels,
+                fontsize=7,
+                loc="best",
+                facecolor=AXES_BG,
+                edgecolor=GRID_COLOR,
+                labelcolor=TEXT_SECONDARY,
+                framealpha=0.9,
+            )
+            legend.get_title().set_color(TEXT_SECONDARY)
         fig.tight_layout()
         buf = io.BytesIO()
-        fig.savefig(buf, format="png")
+        fig.savefig(buf, format="png", facecolor=fig.get_facecolor())
         return buf.getvalue()
     finally:
         plt.close(fig)

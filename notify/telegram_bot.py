@@ -49,13 +49,28 @@ class _SlidingWindowThrottle:
 
 
 def render_event_html(renderable: Any) -> str:
-    """Render a queued payload (event embed dict or plain text) to HTML."""
+    """Render a queued payload (card dict / event embed dict / text) to HTML.
+
+    Lot cards (``"card": true`` — the compact Discord-embed structure built by
+    ``DiscordNotifier.build_embed``) render with the same layout as the
+    Discord reference: bold title, one field per line (markdown-stripped) and
+    the single-line footer. Other dicts keep the generic rendering.
+    """
     if isinstance(renderable, str):
         return renderable[:TG_MESSAGE_LIMIT]
     if not isinstance(renderable, dict):
         return str(renderable)[:TG_MESSAGE_LIMIT]
     title = str(renderable.get("title", "Событие"))
     lines = [f"<b>{escape(title)}</b>"]
+    if renderable.get("card"):
+        for field in renderable.get("fields") or []:
+            name = escape(str(field.get("name", "")))
+            value = _strip_md(str(field.get("value", "")))
+            lines.append(f"{name}: {escape(value)}")
+        footer_text = _footer_text(renderable)
+        if footer_text:
+            lines.append(f"<i>{escape(footer_text)}</i>")
+        return "\n".join(lines)[:TG_MESSAGE_LIMIT]
     description = renderable.get("description")
     if description:
         lines.append(escape(str(description)))
@@ -67,8 +82,23 @@ def render_event_html(renderable: Any) -> str:
         parts.append(f"{name}: <code>{value}</code>")
     if parts:
         lines.append(" | ".join(parts))
+    footer_text = _footer_text(renderable)
+    if footer_text:
+        lines.append(f"<i>{escape(footer_text)}</i>")
     text = "\n".join(lines)
     return text[:TG_MESSAGE_LIMIT]
+
+
+def _footer_text(renderable: dict) -> str:
+    footer = renderable.get("footer")
+    if isinstance(footer, dict):
+        return str(footer.get("text", ""))
+    return str(footer) if footer else ""
+
+
+def _strip_md(value: str) -> str:
+    """Drop Discord markdown (``**bold**``, `` `code` ``) for the TG card."""
+    return value.replace("**", "").replace("`", "")
 
 
 class TelegramNotifier(BaseNotifier):
@@ -126,25 +156,31 @@ class TelegramNotifier(BaseNotifier):
         return sorted(chats)
 
     def render_event(self, event: Any, item_name: str = "") -> str:
-        """BaseNotifier hook: Telegram renders events as HTML text with emoji."""
-        try:
-            from notify.discord import EVENT_STYLE
+        """BaseNotifier hook: Telegram renders events as concise HTML cards.
 
-            style = EVENT_STYLE.get(event.event_type, {"emoji": "\U0001F514"})
-            emoji = str(style.get("emoji", "\U0001F514"))
-        except Exception:
-            emoji = "\U0001F514"
-        lines = [f"{emoji} <b>{escape(str(event.title))}</b>"]
-        subject = item_name or str(event.item_id)
+        Profitable-lot events carry the canonical card payload in
+        ``event.fields["card"]`` (the same structure Discord shows: fixed
+        title, ordered fields, single-line footer) — it is forwarded as-is so
+        ``render_event_html`` produces the reference layout without emoji
+        walls. Other event types get a short title + key/value lines.
+        """
+        fields = getattr(event, "fields", None) or {}
+        card = fields.get("card") if isinstance(fields, dict) else None
+        if isinstance(card, dict):
+            return json.dumps(card, ensure_ascii=False)[:TG_MESSAGE_LIMIT]
+        lines = [f"<b>{escape(str(event.title))}</b>"]
+        subject = item_name or str(getattr(event, "item_id", ""))
         if subject:
             lines.append(escape(subject))
-        parts = [
-            f"{escape(str(k))}: <code>{escape(str(v))}</code>"
-            for k, v in event.fields.items()
-            if k != "items"
-        ]
-        if parts:
-            lines.append(" | ".join(parts))
+        for key, value in fields.items():
+            if key == "items" or value is None:
+                continue
+            name = escape(str(key))
+            if isinstance(value, float):
+                text = f"{value:,.0f}".replace(",", " ")
+            else:
+                text = escape(str(value))
+            lines.append(f"{name}: <code>{text}</code>")
         return "\n".join(lines)[:TG_MESSAGE_LIMIT]
 
     # ---------- queue ----------
