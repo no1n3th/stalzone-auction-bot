@@ -25,8 +25,8 @@ from models.lot import Lot
 from notify.base import BaseNotifier
 from notify.discord import DiscordNotifier
 from notify.feed import NotificationBus
-from scanner.filters import ScanContext, default_chain
-from utils.chart import render_price_chart
+from scanner.filters import ProfitFilter, ScanContext, default_chain
+from utils.chart import MIN_CHART_BUCKETS, aggregate_price_buckets, render_price_chart
 from utils.notify_card import (
     LOT_CARD_TITLE,
     build_lot_card_fields,
@@ -228,17 +228,31 @@ class AuctionScanner:
             db_records_count = await history.sample_size(lot.item_id, lot.quality, lot.upgrade)
 
         icon_url = self.resolve_icon_url(lot.item_id, getattr(ctx.artifact, "category", None))
-        has_chart = self.settings.chart_enabled and db_records_count > CHART_MIN_DB_RECORDS
         item_name = ctx.artifact.name or self.item_display_name(lot.item_id) or lot.item_id
         # sharpened lot with zero sale rows for its exact (quality, upgrade)
         # tier in the DB: the card must not show a foreign (+0) average there
         no_db_sales = db_records_count == 0 and lot.upgrade > 0
+        own_samples = ctx.sample(lot.quality, lot.upgrade)
+        own_avg = ProfitFilter._own_avg(ctx, lot.quality, lot.upgrade)
+        has_own_stats = lot.upgrade == 0 or (
+            own_avg is not None and own_samples >= self.settings.min_sample_size
+        )
+        # Chart gating: more than CHART_MIN_DB_RECORDS sale rows AND at least
+        # MIN_CHART_BUCKETS aggregated time buckets — otherwise the "chart"
+        # degenerates into one lonely point (live bug: 35 same-day rows ->
+        # single column, giant grey volume bar, Y axis from zero).
+        chart_png: bytes | None = None
+        if self.settings.chart_enabled and db_records_count > CHART_MIN_DB_RECORDS:
+            chart_png = await self._render_chart(lot, item_name=item_name)
+        has_chart = chart_png is not None
 
         event_type = EventType.MID_LOT if is_mid else EventType.LOT
         # canonical card payload shared by every channel: Discord renders the
         # same structure through build_embed(), Telegram receives it verbatim
         # via event.fields["card"] (title + ordered fields + single footer).
-        has_own_avg = avg is not None and (not is_mid) and lot.upgrade == 0
+        # Sharpened lots without enough own sale statistics get avg_price=None
+        # so the card never renders the stock (+0) price as their own average.
+        card_avg = avg if has_own_stats else None
         card = {
             "card": True,
             "title": LOT_CARD_TITLE,
@@ -250,10 +264,10 @@ class AuctionScanner:
                 quality=lot.quality,
                 price=lot.price,
                 next_price=next_price,
-                avg_price=avg,
+                avg_price=card_avg,
                 fee_pct=self.settings.fee_pct,
                 db_records_count=db_records_count,
-                has_own_avg=has_own_avg,
+                has_own_avg=has_own_stats,
                 base_avg_price=base_avg_price,
                 no_db_sales=no_db_sales,
             ),
@@ -285,15 +299,12 @@ class AuctionScanner:
         await self.bus.publish(event)
 
         if self.notifiers:
-            chart_png: bytes | None = None
-            if has_chart:
-                chart_png = await self._render_chart(lot, item_name=item_name)
             discord = next((n for n in self.notifiers if isinstance(n, DiscordNotifier)), None)
             if discord is not None:
                 embed = discord.build_embed(
                     lot,
                     item_name=item_name,
-                    avg_price=avg,
+                    avg_price=card_avg,
                     next_price=next_price,
                     market_min=market_min,
                     icon_url=icon_url,
@@ -315,12 +326,29 @@ class AuctionScanner:
         return f"{name} • {rarity_name(quality)} (+{upgrade})"
 
     async def _render_chart(self, lot: Lot, item_name: str = "") -> bytes | None:
+        """Render the price-history chart, or ``None`` when it is pointless.
+
+        Uses raw intra-day sale points (``sale_points``) instead of the daily
+        rollup, so a burst of same-day sales no longer collapses into a single
+        column. After adaptive bucketing the chart is only worth rendering when
+        at least ``MIN_CHART_BUCKETS`` (4) time buckets remain — with fewer
+        points there is no line to speak of and the axes look broken.
+        """
         try:
             async with self.db.session() as session:
                 history = HistoryRepository(
                     session, rows_per_item=self.settings.history_rows_per_item
                 )
-                daily = await history.daily_avg(lot.item_id, lot.quality, lot.upgrade, days=30)
+                try:
+                    points = await history.sale_points(lot.item_id, lot.quality, lot.upgrade, days=30)
+                except AttributeError:  # pragma: no cover - defensive for stubs
+                    points = []
+                if not points:
+                    daily = await history.daily_avg(lot.item_id, lot.quality, lot.upgrade, days=30)
+                    points = [(d, p, v) for d, p, v in daily]
+            buckets = aggregate_price_buckets(points)
+            if len(buckets) < MIN_CHART_BUCKETS:
+                return None
             title = self.chart_title(
                 item_name or self.item_display_name(lot.item_id) or lot.item_id,
                 lot.quality,
@@ -329,7 +357,7 @@ class AuctionScanner:
             return await asyncio.to_thread(
                 render_price_chart,
                 title,
-                daily,
+                buckets,
                 lot.price,
                 None,
                 rarity_hex(lot.quality),

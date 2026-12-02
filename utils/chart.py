@@ -39,6 +39,74 @@ VOLUME_COLOR = "#8E9297"       # translucent volume bars
 #: the whole plot area.
 MAX_BAR_WIDTH_DAYS = 0.4
 
+#: Minimum number of aggregated time buckets required to render a chart at
+#: all. Live bug: 35 sales inside ONE day collapsed to a single point — no
+#: line, no X label, one screen-wide grey volume bar and a Y axis starting at
+#: zero. With fewer than this many buckets ``render_price_chart`` returns
+#: ``None`` and no image is attached to the notification.
+MIN_CHART_BUCKETS = 4
+
+#: Relative Y-axis padding around the real price range (10 %). The axis must
+#: never start at zero: price wiggles between e.g. 480k and 520k have to be
+#: visible on the chart.
+Y_AXIS_PAD_RATIO = 0.10
+
+
+def aggregate_price_buckets(
+    daily: list[tuple[object, float, int]],
+) -> list[tuple[datetime, float, int]]:
+    """Adaptively group ``(timestamp, avg_price, volume)`` rows into buckets.
+
+    Collapsing granularity depends on the observed time span so a real
+    intra-day history never degenerates into one column:
+
+    * span < 3 h   -> 10-minute buckets (labels ``%H:%M``);
+    * span < 48 h  -> hourly buckets (labels ``%H:%M``);
+    * otherwise    -> daily buckets (labels ``%d.%m``).
+
+    Prices are weighted-averaged by volume inside each bucket; the bucket
+    timestamp is the start of its time slot. Rows with unparseable
+    timestamps are dropped (the caller decides what to do with them).
+    """
+    pts: list[tuple[float, float, int]] = []
+    for raw in daily or []:
+        ts = _as_ts(raw[0])
+        if ts is None:
+            continue
+        pts.append((ts, float(raw[1]), max(1, int(raw[2]))))
+    if not pts:
+        return []
+    pts.sort(key=lambda p: p[0])
+    span_h = (pts[-1][0] - pts[0][0]) / 3600.0
+    if span_h < 3.0:
+        step_s = 600.0  # 10 minutes
+    elif span_h < 48.0:
+        step_s = 3600.0  # hour
+    else:
+        step_s = 86400.0  # day
+    buckets: dict[int, list[tuple[float, int]]] = {}
+    order: list[int] = []
+    for ts, price, vol in pts:
+        key = int(ts // step_s)
+        if key not in buckets:
+            buckets[key] = []
+            order.append(key)
+        buckets[key].append((price, vol))
+    out: list[tuple[datetime, float, int]] = []
+    for key in sorted(order):
+        rows = buckets[key]
+        total = sum(v for _, v in rows) or 1
+        avg = sum(p * v for p, v in rows) / total
+        slot_start = key * step_s
+        out.append(
+            (
+                datetime.fromtimestamp(slot_start, tz=UTC),
+                round(avg, 2),
+                int(total),
+            )
+        )
+    return out
+
 
 class _UniqueDateFormatter(mdates.DateFormatter):
     """DateFormatter that blanks out labels duplicating the previous tick."""
@@ -126,23 +194,29 @@ def render_price_chart(
     current_price: float | None = None,
     current_time: object | None = None,
     rarity_color: str = "#3498DB",
-) -> bytes:
+) -> bytes | None:
     """Price history line + volume bars + min/max markers + current lot marker.
 
     ``daily`` rows are ``(timestamp-or-date, avg_price, volume)``; real
     timestamps keep intra-day points from collapsing into one vertical line.
+    The rows are first adaptively bucketed (10 min / hour / day depending on
+    the observed span, see :func:`aggregate_price_buckets`); when fewer than
+    ``MIN_CHART_BUCKETS`` time buckets remain the chart carries no signal and
+    ``None`` is returned so the caller skips attaching an image entirely
+    (live bug: 35 same-day sales rendered as one lonely point with a
+    screen-wide grey volume bar).
     ``item_label`` is a human-readable title (``Кристалл Изнанки •
     Исключительный (+15)``); ``rarity_color`` tints the price curve, its
     markers and the translucent area fill to match the item rarity.
     """
+    buckets = aggregate_price_buckets(daily)
+    if len(buckets) < MIN_CHART_BUCKETS:
+        return None
     fig, ax = plt.subplots(figsize=(8, 4), dpi=110)
     try:
-        pts: list[tuple[float, float, int]] = []
-        for raw in daily or []:
-            ts = _as_ts(raw[0])
-            if ts is None:
-                continue
-            pts.append((ts, float(raw[1]), int(raw[2])))
+        pts: list[tuple[float, float, int]] = [
+            (dt.timestamp(), float(price), int(vol)) for dt, price, vol in buckets
+        ]
         pts.sort(key=lambda p: p[0])
 
         ax2: plt.Axes | None = None
