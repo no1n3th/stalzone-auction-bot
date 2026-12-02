@@ -1,4 +1,4 @@
-﻿services:
+services:
   byedpi:
     build: ./docker/byedpi
     container_name: byedpi
@@ -21,7 +21,7 @@
       - stalzone-data:/app/data
       - stalzone-logs:/app/logs
     restart: unless-stopped
-    mem_limit: 480m
+    mem_limit: 768m
 
 volumes:
   stalzone-data:

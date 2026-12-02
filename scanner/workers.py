@@ -471,7 +471,7 @@ def _hot_register_new_items(container: Any, new_ids: list[str]) -> None:
                     scheduler.add(art)
     scanner = getattr(container, "scanner", None)
     if scanner is not None:
-        scanner.invalidate_caches()
+        if hasattr(scanner, "invalidate_caches"): scanner.invalidate_caches()
     log.info("new_items_hot_tracked", count=len(added), items=added[:20])
 
 
