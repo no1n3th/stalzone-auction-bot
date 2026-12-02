@@ -254,7 +254,7 @@ class TestScannerEngine:
         url_em = scanner.resolve_icon_url("y5m3")
         assert url_em == (
             "https://raw.githubusercontent.com/EXBO-Studio/stalzone-database/"
-            "main/global/icons/artefact/electrophysical/y5m3.png"
+            "main/global/icons/artefact/gravity/y5m3.png"
         )
         # generic 04yr-style id with an explicit biochemical category builds
         # the direct URL straight from the category argument semantics used
