@@ -263,13 +263,30 @@ async def items_db_worker(container: Any, stop: asyncio.Event) -> None:
     def _hydrate() -> None:
         from api.client import load_items_db_cache, load_items_db_full
 
-        container.item_names = load_items_db_cache(path)
+        # MUTATE the shared dicts in place (never rebind): DiscordNotifier /
+        # TelegramNotifier keep a reference to ``container.item_names`` and a
+        # fresh dict assignment would silently detach them (live bug: season
+        # cards rendered raw ids because notifiers saw the stale empty map).
+        names = container.item_names
+        if not isinstance(names, dict):  # defensive: legacy rebinding
+            names = {}
+            container.item_names = names
+        names.clear()
+        names.update(load_items_db_cache(path))
+
+        icons = container.item_icons
+        if not isinstance(icons, dict):
+            icons = {}
+            container.item_icons = icons
         full = load_items_db_full(path)
-        container.item_icons = {
-            iid: (str(meta.get("icon_path") or "") or str(meta.get("icon_url") or ""))
-            for iid, meta in full.items()
-            if meta.get("icon_path") or meta.get("icon_url")
-        }
+        icons.clear()
+        icons.update(
+            {
+                iid: (str(meta.get("icon_path") or "") or str(meta.get("icon_url") or ""))
+                for iid, meta in full.items()
+                if meta.get("icon_path") or meta.get("icon_url")
+            }
+        )
         scanner = getattr(container, "scanner", None)
         if scanner is not None:
             scanner.item_names = container.item_names

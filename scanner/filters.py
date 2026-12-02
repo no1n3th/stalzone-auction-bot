@@ -9,7 +9,6 @@ from config.artifacts import ArtifactConfig
 from models.lot import Lot
 from scanner.pricing import (
     effective_threshold_pct,
-    mid_level_profitable,
     p_ref,
     profit_pct,
 )
@@ -193,31 +192,18 @@ class ProfitFilter(Filter):
             if p0 is not None and lot.price <= p0:
                 return True
             return self._next_competitor_profitable(lot, ctx, threshold)
-        # Sharpened lots WITH enough own sale statistics: direct evaluation
-        # against avg_own only (never the stock +0 average), then the legacy
-        # P_ref mid-level rules based on the base references, and finally the
-        # next live competitor of the very same upgrade level.
+        # Sharpened lots WITH enough own sale statistics: judged ONLY by the
+        # direct comparison against avg_own (the concrete (quality, upgrade)
+        # average from the DB) and by the next live competitor of the very
+        # same level. The stock (+0) average must never leak into the verdict
+        # via the legacy mid_level_profitable/P_ref auto-pass: live runs
+        # produced junk notifications like "Солнце (+10)" за 495 000 руб. при
+        # следующем лоте 495 555 руб. (-4.9% профита!) — such lots are now
+        # rejected unless their own stats or a profitable same-level
+        # competitor clear the raised x1.6 threshold.
         if avg_own is not None and profit_pct(avg_own, lot.price, ctx.fee) >= threshold:
             return True
-        avg0 = ctx.avg(q, 0)
-        avg15 = ctx.avg(q, 15)
-        # legacy P_ref rules are calibrated for the *base* tier threshold;
-        # the x1.6 illiquid-upgrade penalty applies to the direct comparison
-        # against own/stock averages and next competitors only
-        base_threshold = ctx.tier_threshold_for(lot.item_id, q, lot.price, 0)
-        p0 = p_ref(avg0, ctx.fee, base_threshold) if avg0 is not None else None
-        p15 = p_ref(avg15, ctx.fee, base_threshold) if avg15 is not None else None
-        min15 = ctx.market_min.get((q, 15))
-        return self._next_competitor_profitable(lot, ctx, threshold) or mid_level_profitable(
-            lvl,
-            lot.price,
-            p0,
-            p15,
-            min15,
-            low_mult=ctx.mid_low_mult,
-            high_mult=ctx.mid_high_mult,
-            top_mult=ctx.mid_top_mult,
-        )
+        return self._next_competitor_profitable(lot, ctx, threshold)
 
     @staticmethod
     def _own_avg(ctx: ScanContext, quality: int, upgrade: int) -> float | None:

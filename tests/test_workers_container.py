@@ -106,16 +106,114 @@ class TestChart:
     def test_render_chart(self):
         from utils.chart import render_price_chart
 
-        png = render_price_chart(
-            "item", [("2026-09-01", 100.0, 5), ("2026-09-02", 120.0, 3)], current_price=90.0
-        )
+        # >= MIN_CHART_BUCKETS (4) daily points -> real PNG
+        daily = [
+            ("2026-09-01", 100.0, 5),
+            ("2026-09-02", 120.0, 3),
+            ("2026-09-03", 110.0, 4),
+            ("2026-09-04", 130.0, 2),
+        ]
+        png = render_price_chart("item", daily, current_price=90.0)
         assert png[:4] == b"\x89PNG"
+
+    def test_volume_bar_width_capped(self):
+        """Volume bars must never be wider than 0.45 of the grid step (live
+        bug: clustered points merged into one screen-wide grey rectangle)."""
+        from unittest.mock import patch
+
+        import matplotlib.pyplot as plt
+
+        from utils.chart import MAX_BAR_WIDTH_DAYS, render_price_chart
+
+        daily = [
+            ("2026-11-27 10:00:00", 900.0, 4),
+            ("2026-11-28 10:00:00", 1000.0, 6),
+            ("2026-11-29 10:00:00", 1100.0, 3),
+            ("2026-11-30 10:00:00", 1050.0, 2),
+        ]
+        captured: dict = {}
+        original_subplots = plt.subplots
+
+        def spy_subplots(*a, **kw):
+            fig, ax = original_subplots(*a, **kw)
+            captured.setdefault("fig", fig)
+            captured.setdefault("ax", ax)
+            return fig, ax
+
+        with patch("utils.chart.plt.subplots", side_effect=spy_subplots):
+            render_price_chart("t", daily, current_price=950.0)
+        fig = captured["fig"]
+        try:
+            ax = captured["ax"]
+            twin = next(a for a in fig.axes if a is not ax)
+            bars = twin.patches
+            assert bars, "volume bars must be rendered"
+            # day step between hourly/daily buckets -> width <= 0.45 & cap
+            for rect in bars:
+                assert rect.get_width() <= min(0.45, MAX_BAR_WIDTH_DAYS) + 1e-9
+            lo, hi = ax.get_xlim()
+            xs_lo = min(r.get_x() for r in bars)
+            xs_hi = max(r.get_x() + r.get_width() for r in bars)
+            # explicit xlim with edge padding: data never touches the borders
+            assert lo < xs_lo and hi > xs_hi
+        finally:
+            plt.close(fig)
 
     def test_render_empty(self):
+        """Empty history carries no signal -> None (chart must not attach)."""
         from utils.chart import render_price_chart
 
-        png = render_price_chart("item", [], current_price=None)
+        assert render_price_chart("item", [], current_price=None) is None
+
+    def test_render_single_bucket_returns_none(self):
+        """Live bug: 35 sales inside ONE day collapsed to a single point with
+        a screen-wide grey volume bar — fewer than 4 buckets -> None."""
+        from utils.chart import render_price_chart
+
+        same_day = [("2026-11-30 %02d:%02d:00" % (h, m), 30_000_000.0 + h, 1)
+                    for h, m in [(8, 0), (8, 5), (8, 10), (8, 15), (8, 20)]]
+        assert render_price_chart("t", same_day, 29_999_000.0) is None
+        three_buckets = [
+            ("2026-11-30 08:00:00", 100.0, 1),
+            ("2026-11-30 09:00:00", 110.0, 1),
+            ("2026-11-30 10:00:00", 105.0, 1),
+        ]
+        assert render_price_chart("t", three_buckets, 100.0) is None
+
+    def test_y_axis_not_zero_based(self):
+        """Prices around 30M must render on a data-scaled Y axis, not 0..30M."""
+        from unittest.mock import patch
+
+        import matplotlib.pyplot as plt
+
+        from utils.chart import render_price_chart
+
+        daily = [
+            ("2026-11-27 10:00:00", 30_100_000.0, 4),
+            ("2026-11-28 10:00:00", 30_250_000.0, 6),
+            ("2026-11-29 10:00:00", 30_050_000.0, 3),
+            ("2026-11-30 10:00:00", 30_300_000.0, 5),
+        ]
+        captured: dict = {}
+        original_subplots = plt.subplots
+
+        def spy_subplots(*a, **kw):
+            fig, ax = original_subplots(*a, **kw)
+            captured.setdefault("fig", fig)
+            captured.setdefault("ax", ax)
+            return fig, ax
+
+        with patch("utils.chart.plt.subplots", side_effect=spy_subplots):
+            png = render_price_chart("t", daily, current_price=30_200_000.0)
         assert png[:4] == b"\x89PNG"
+        ax = captured["ax"]
+        try:
+            lo, hi = ax.get_ylim()
+            assert lo > 29_000_000.0  # never pinned to zero
+            assert hi < 31_500_000.0
+            assert lo <= 30_050_000.0 and hi >= 30_300_000.0
+        finally:
+            plt.close(captured["fig"])
 
     def test_render_dark_theme_rarity_title(self):
         """Dark Stalzone theme + rarity-coloured curve + human-readable title."""
@@ -133,9 +231,10 @@ class TestChart:
         )
 
         daily = [
-            ("2026-11-28 10:00:00", 900.0, 4),
-            ("2026-11-29 12:00:00", 1000.0, 6),
-            ("2026-11-30 09:00:00", 1100.0, 3),
+            ("2026-11-27 10:00:00", 900.0, 4),
+            ("2026-11-28 12:00:00", 1000.0, 6),
+            ("2026-11-29 09:00:00", 1100.0, 3),
+            ("2026-11-30 09:00:00", 1050.0, 2),
         ]
         title = "Кристалл Изнанки • Исключительный (+15)"
         png = render_price_chart(title, daily, current_price=700.0, rarity_color="#E74C3C")
@@ -188,6 +287,7 @@ class TestChart:
 
         short = [
             ("2026-11-30 08:00:00", 900.0, 4),
+            ("2026-11-30 10:00:00", 950.0, 2),
             ("2026-11-30 20:00:00", 1000.0, 6),
             ("2026-12-01 08:00:00", 1100.0, 3),
         ]
@@ -195,9 +295,39 @@ class TestChart:
             ("2026-11-01 08:00:00", 900.0, 4),
             ("2026-11-10 08:00:00", 1000.0, 6),
             ("2026-11-20 08:00:00", 1100.0, 3),
+            ("2026-11-30 08:00:00", 1050.0, 2),
         ]
         assert render_price_chart("t", short, 800.0)[:4] == b"\x89PNG"
         assert render_price_chart("t", long, 800.0)[:4] == b"\x89PNG"
+
+    def test_aggregate_drops_overpay_outliers(self):
+        """A single 50M flip among ~100k sales must be dropped BEFORE
+        bucketing so it never spikes the chart line or its Y axis."""
+        from datetime import UTC, datetime, timedelta
+
+        from utils.chart import aggregate_price_buckets
+
+        base = datetime(2026, 11, 30, tzinfo=UTC)
+        pts = [(base + timedelta(minutes=10 * i), 100_000.0, 1) for i in range(7)]
+        pts.append((base + timedelta(minutes=80), 50_000_000.0, 1))
+        agg = aggregate_price_buckets(pts)
+        assert len(agg) == 7  # outlier bucket vanished entirely
+        assert all(price < 1_000_000 for _, price, _ in agg)
+        assert all(vol >= 1 and price > 0 for _, price, vol in agg)
+
+    def test_aggregate_keeps_series_when_all_flagged(self):
+        """Degenerate sample where every point exceeds 3x median (flat-ish
+        prices around a tiny median would be pathological) — if nothing
+        survives the filter the original rows are kept, no empty output."""
+        from datetime import UTC, datetime, timedelta
+
+        from utils.chart import aggregate_price_buckets
+
+        base = datetime(2026, 11, 30, tzinfo=UTC)
+        pts = [(base + timedelta(hours=i), 100.0, 1) for i in range(5)]
+        agg = aggregate_price_buckets(pts)
+        assert len(agg) == 5
+        assert [round(p) for _, p, _ in agg] == [100] * 5
 
 
 class TestSmallUtils:

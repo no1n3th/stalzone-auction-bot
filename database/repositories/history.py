@@ -12,6 +12,66 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from database.orm import AuctionHistoryRow, DailyRollupRow
 
 
+def _percentile(sorted_vals: list[float], q: float) -> float:
+    """Linear-interpolated percentile of an already-sorted list (0..1)."""
+    if not sorted_vals:
+        return 0.0
+    if len(sorted_vals) == 1:
+        return sorted_vals[0]
+    pos = (len(sorted_vals) - 1) * max(0.0, min(1.0, q))
+    lo = int(pos)
+    hi = min(lo + 1, len(sorted_vals) - 1)
+    frac = pos - lo
+    return sorted_vals[lo] * (1.0 - frac) + sorted_vals[hi] * frac
+
+
+def _median(vals: list[float]) -> float:
+    return _percentile(sorted(vals), 0.5)
+
+
+def _wavg(pairs: Sequence[tuple[float, int]]) -> float:
+    total = sum(a for _, a in pairs) or 1
+    return sum(p * a for p, a in pairs) / total
+
+
+def _robust_avg(prices: list[float], amounts: list[int] | None = None) -> float | None:
+    """Outlier-resistant average price for one ``(item, quality, upgrade)`` group.
+
+    Live bug: a single overpay sale (e.g. ``50 000 000`` among sales around
+    ``100 000``) dragged the DB average to millions and produced absurd
+    ``+5000 %`` profit notifications. Rules:
+
+    * ``>= 4`` records — Tukey fence: drop points outside
+      ``[Q1 - 1.5*IQR, Q3 + 1.5*IQR]`` AND anything above ``3 x median``;
+      weighted-average the survivors (fall back to the median when the filter
+      would remove everything);
+    * ``2-3`` records — plain median (too few points to trust IQR);
+    * ``1`` record — its own price.
+    """
+    n = len(prices)
+    if n == 0:
+        return None
+    if amounts is None or len(amounts) != n:
+        amounts = [1] * n
+    pairs = [(float(p), max(1, int(a))) for p, a in zip(prices, amounts, strict=True)]
+    if n == 1:
+        return pairs[0][0]
+    vals = sorted(p for p, _ in pairs)
+    med = _percentile(vals, 0.5)
+    if n <= 3:
+        return med
+    q1 = _percentile(vals, 0.25)
+    q3 = _percentile(vals, 0.75)
+    iqr = q3 - q1
+    lo = q1 - 1.5 * iqr
+    hi = q3 + 1.5 * iqr
+    cap = 3.0 * med if med > 0 else float("inf")
+    kept = [(p, a) for p, a in pairs if lo <= p <= hi and p <= cap]
+    if not kept:
+        return med
+    return _wavg(kept)
+
+
 class HistoryRepository:
     def __init__(
         self,
@@ -122,8 +182,11 @@ class HistoryRepository:
             return None
         prices = [float(p) for p, _ in rows]
         amounts = [max(1, int(a)) for _, a in rows]
-        total = sum(amounts)
-        base_avg = sum(p * a for p, a in zip(prices, amounts, strict=True)) / total
+        # Outlier-resistant average: single overpay sales must never drag the
+        # tier baseline to millions (live bug: Магма +0 avg 5.4M -> +5000 %).
+        base_avg = _robust_avg(prices, amounts)
+        if base_avg is None:
+            return None
         if fast_adapt_weight <= 1.0 or len(rows) < 3:
             return base_avg
         recent_n = max(1, len(rows) // 3)
@@ -147,22 +210,39 @@ class HistoryRepository:
     async def get_price_cache(
         self, item_id: str, window_days: int | None = None, fast_adapt_weight: float = 1.0
     ) -> dict[tuple[int, int], float]:
-        """Avg prices for all (quality, upgrade) pairs of the item."""
+        """Avg prices for all (quality, upgrade) pairs of the item.
+
+        Rows are grouped in Python and averaged via :func:`_robust_avg`
+        instead of a bare SQL ``SUM(price*amount)/SUM(amount)``, so one
+        overpay sale can no longer poison the tier baseline.
+        """
         stmt = select(
             AuctionHistoryRow.quality,
             AuctionHistoryRow.upgrade,
-            func.sum(AuctionHistoryRow.price * AuctionHistoryRow.amount),
-            func.sum(AuctionHistoryRow.amount),
+            AuctionHistoryRow.price,
+            AuctionHistoryRow.amount,
+            AuctionHistoryRow.id,
         ).where(AuctionHistoryRow.item_id == item_id)
         if window_days:
             since = datetime.now(UTC) - timedelta(days=window_days)
             stmt = stmt.where(AuctionHistoryRow.created_at >= since)
-        stmt = stmt.group_by(AuctionHistoryRow.quality, AuctionHistoryRow.upgrade)
+        stmt = stmt.order_by(AuctionHistoryRow.created_at.asc(), AuctionHistoryRow.id.asc())
         rows = (await self.session.execute(stmt)).all()
+        groups: dict[tuple[int, int], list[tuple[float, int]]] = {}
+        for quality, upgrade, price, amount, *_ in rows:
+            key = (int(quality), int(upgrade))
+            groups.setdefault(key, []).append((float(price), max(1, int(amount or 1))))
         cache: dict[tuple[int, int], float] = {}
-        for quality, upgrade, total, amount in rows:
-            if amount:
-                cache[(int(quality), int(upgrade))] = float(total) / float(amount)
+        for key, pairs in groups.items():
+            avg = _robust_avg([p for p, _ in pairs], [a for _, a in pairs])
+            if avg is None:
+                continue
+            if fast_adapt_weight > 1.0 and len(pairs) >= 3:
+                recent_n = max(1, len(pairs) // 3)
+                recent_avg = sum(p for p, _ in pairs[-recent_n:]) / recent_n
+                w = fast_adapt_weight
+                avg = (avg + recent_avg * (w - 1.0)) / w
+            cache[key] = avg
         return cache
 
     async def window_avg(

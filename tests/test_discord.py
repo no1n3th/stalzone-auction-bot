@@ -99,31 +99,33 @@ class TestEmbeds:
         lot = Lot(item_id="y5vw", price=100.0, quality=2, upgrade=15)
         embed = notifier.build_embed(lot, "X", None, None, None, db_records_count=7)
         fields = {f["name"]: f["value"] for f in embed["fields"]}
-        assert fields["Средняя цена (БД)"] == "Н/Д"
-        # заточенный лот без какой-либо статистики — понятный текст, не "+0"
-        assert fields["Профит от средней (-5%)"] == "Н/Д (цена к стоку +0)"
+        # заточка без своей статистики: вместо чужой цены стока +0 — явный маркер
+        assert fields["Средняя цена (БД)"] == "Н/Д (нет продаж)"
+        assert fields["Профит от средней (-5%)"] == "Н/Д"
         assert fields["Следующий лот"] == "Нет конкурентов"
         assert fields["Профит со следующего (-5%)"] == "—"
         assert notifier.build_embed(lot, "X", None, None)["title"] == "Выгодный лот обнаружен"
 
     def test_upgraded_lot_inherited_stock_avg(self):
-        """Заточка +1..+14 без своей истории: средняя взята от стока (+0) —
-        в поле «Профит от средней» должен быть понятный текст, а не обрезанное
-        или вводящее в заблуждение значение (например \"+0\")."""
+        """Заточка +1..+14 без своей истории: средняя стока (+0) НИКОГДА не
+        подставляется в карточку как собственная — только «Н/Д (нет продаж)» и
+        «Н/Д» (живой баг: misleading \"Н/Д (цена к стоку +0)\")."""
         notifier = DiscordNotifier(make_settings(), session=SimpleNamespace())
         lot = Lot(item_id="y5vw", price=950.0, quality=2, upgrade=5)
         embed = notifier.build_embed(lot, "X", avg_price=1000.0, next_price=None)
         fields = {f["name"]: f["value"] for f in embed["fields"]}
-        # без базы +0 — явный маркер Н/Д (никогда "+-0"/обрезанное "+0")
-        assert fields["Профит от средней (-5%)"] == "Н/Д (цена к стоку +0)"
+        # унаследованная средняя стока не показывается как своя
+        assert fields["Средняя цена (БД)"] == "Н/Д (нет продаж)"
+        assert fields["Профит от средней (-5%)"] == "Н/Д"
         assert "+-" not in fields["Профит от средней (-5%)"]
-        # с известной базой +0 — понятная наценка к базе
+        assert "стоку" not in fields["Профит от средней (-5%)"]
+        # с известной базой +0 — всё равно Н/Д (чужая цена не своя статистика)
         embed2 = notifier.build_embed(
             lot, "X", avg_price=1000.0, next_price=None, base_avg_price=900.0
         )
         fields2 = {f["name"]: f["value"] for f in embed2["fields"]}
-        assert fields2["Профит от средней (-5%)"].startswith("Нет своей статистики")
-        assert "(цена к базе +0" in fields2["Профит от средней (-5%)"]
+        assert fields2["Профит от средней (-5%)"] == "Н/Д"
+        assert "Нет своей статистики" not in fields2["Профит от средней (-5%)"]
 
     def test_signed_helpers_no_plus_minus(self):
         from utils.notify_card import signed_money, signed_pct
@@ -192,6 +194,38 @@ class TestEmbeds:
         assert "rn1z" not in values["Актуальные артефакты"]
         text = str(embed)
         assert "Быстрая адаптация" not in text and "fast_adapt_weight" not in text
+
+    def test_season_start_resolves_ids_without_item_names(self):
+        """Live bug: SEASON_START fired before the items DB hydrated, so the
+        card leaked raw ids (rn1z, wgwz, ...). Even with item_names={} every
+        tracked artifact must resolve to its Russian name via the offline
+        config/artifacts.yaml fallback from the very first millisecond."""
+        notifier = DiscordNotifier(make_settings(), session=SimpleNamespace())
+        notifier.item_names = {}
+        event = NotificationEvent(
+            event_type=EventType.SEASON_START,
+            item_id="",
+            title="Сезонный сдвиг рынка: Зима",
+            fields={
+                "season": "Зима",
+                "period_days": "14 дн.",
+                "items": ["rn1z", "wgwz", "y5k0", "5rzo", "jkml", "qo94", "zyqk", "gyln"],
+            },
+            detected_at=datetime.now(UTC),
+        )
+        embed = notifier.build_event_embed(event, item_names=None)
+        values = {f["name"]: f["value"] for f in embed["fields"]}
+        resolved = values["Актуальные артефакты"]
+        assert resolved == "Опал, Фаренгейт, Вихрь, Корка, Глаз бури, Куриный бог, Хрусталь, Иней"
+        for raw in ("rn1z", "wgwz", "y5k0", "5rzo", "jkml", "qo94", "zyqk", "gyln"):
+            assert raw not in resolved
+
+    def test_fallback_artifact_names_cover_all_104(self):
+        from notify.discord import _fallback_artifact_names
+
+        names = _fallback_artifact_names()
+        assert len(names) == 104
+        assert names["rn1z"] == "Опал"
 
 
 class TestSending:

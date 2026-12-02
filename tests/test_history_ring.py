@@ -5,7 +5,9 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from sqlalchemy import select
 
+from database.orm import AuctionHistoryRow
 from database.repositories.history import HistoryRepository
 
 
@@ -39,10 +41,47 @@ class TestRingBuffer:
 
     async def test_amount_normalization(self, session):
         repo = HistoryRepository(session)
+        # amount normalization happens on write (amount <= 0 -> 1); verify it
+        # directly in the stored rows so the assertion is independent of the
+        # robust-average outlier clipping applied by get_avg().
         await repo.add_sale("a", 4, 0, 100.0, amount=3)
         await repo.add_sale("a", 4, 0, 200.0, amount=1)
-        # weighted: (100*3 + 200*1)/4 = 125
-        assert await repo.get_avg("a", 4, 0) == pytest.approx(125.0)
+        await repo.add_sale("a", 4, 0, 105.0, amount=0)
+        await repo.add_sale("a", 4, 0, 95.0, amount=-2)
+        rows = (await repo.session.execute(
+            select(AuctionHistoryRow.price, AuctionHistoryRow.amount)
+            .where(AuctionHistoryRow.item_id == "a")
+            .order_by(AuctionHistoryRow.id.asc())
+        )).all()
+        assert [int(a) for _, a in rows] == [3, 1, 1, 1]
+        # get_avg stays outlier-resistant: 200 lies outside the Tukey fence
+        # [Q1-1.5*IQR, Q3+1.5*IQR] = [77.5, 187.5] and must be clipped,
+        # leaving the weighted mean of (100x3, 105x1, 95x1) = 100.
+        assert await repo.get_avg("a", 4, 0) == pytest.approx(100.0)
+
+    async def test_overpay_outlier_clipped(self, session):
+        """Live bug: one 50M overpay among ~100k sales poisoned the average
+        (Магма +0 avg 5.4M -> +5000 % fake profit). Must be clipped."""
+        repo = HistoryRepository(session)
+        for price in (100_000.0, 105_000.0, 98_000.0, 102_000.0, 50_000_000.0):
+            await repo.add_sale("magma", 4, 0, price)
+        avg = await repo.get_avg("magma", 4, 0)
+        assert avg is not None and avg < 200_000.0
+        cache = await repo.get_price_cache("magma")
+        assert cache[(4, 0)] < 200_000.0
+
+    async def test_two_three_rows_use_median(self, session):
+        repo = HistoryRepository(session)
+        await repo.add_sale("b", 4, 0, 100.0)
+        await repo.add_sale("b", 4, 0, 900.0)
+        assert await repo.get_avg("b", 4, 0) == pytest.approx(500.0)
+        await repo.add_sale("b", 4, 0, 120.0)
+        assert await repo.get_avg("b", 4, 0) == pytest.approx(120.0)
+
+    async def test_single_row_price(self, session):
+        repo = HistoryRepository(session)
+        await repo.add_sale("c", 4, 0, 777.0)
+        assert await repo.get_avg("c", 4, 0) == pytest.approx(777.0)
 
 
 class TestWindows:

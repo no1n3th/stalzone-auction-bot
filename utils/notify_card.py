@@ -296,39 +296,24 @@ def build_lot_card_fields(
     else:
         profit_next_value = "—"
 
-    # Upgraded lots (+1..+14) usually have no own sale history: their
-    # "avg_price" is really the stock (+0) average. Rendering that as a
-    # "+0"-styled profit was shown truncated/misleading on live cards, so
-    # such lots get an explicit human-readable marker instead.
+    avg_value = f"{money(avg_price)} руб." if avg_price is not None else "Н/Д"
+    missing_own_stats = upgrade > 0 and (no_db_sales or not has_own_avg)
+    if missing_own_stats:
+        # zero DB rows / insufficient own sale statistics for this exact
+        # (quality, upgrade) tier: any inherited average belongs to the stock
+        # (+0) group, never to this sharpening — show an explicit "no sales"
+        # marker instead of somebody else's price.
+        avg_value = "Н/Д (нет продаж)"
+
+    # Upgraded lots (+1..+15) without their own sale history must NEVER get
+    # the stock (+0) average rendered as their own profit line: live cards
+    # showed misleading strings like "Нет своей статистики (цена к базе +0
+    # 0.0%)" / "Н/Д (цена к стоку +0)". Such lots simply display "Н/Д".
     profit_avg_value = "Н/Д"
-    if avg_price is not None and price > 0:
+    if avg_price is not None and price > 0 and not missing_own_stats:
         net = round(avg_price * (1 - fee_pct / 100.0) - price, 2)
         pct = round(net / price * 100.0, 1)
-        if has_own_avg:
-            profit_avg_value = f"{signed_money(net)} ({signed_pct(pct)})"
-        elif base_avg_price is not None and price > 0:
-            # Sharpened lot whose avg_price was inherited from the stock (+0)
-            # group: show an explicit human-readable marker with the markup
-            # versus the +0 baseline instead of a misleading truncated "+0".
-            markup = round((avg_price / base_avg_price - 1.0) * 100.0, 1)
-            profit_avg_value = (
-                f"Нет своей статистики (цена к базе +0 {signed_pct(markup)})"
-            )
-        else:
-            profit_avg_value = "Н/Д (цена к стоку +0)"
-    elif upgrade > 0:
-        if base_avg_price is not None and price > 0:
-            markup = round((price / base_avg_price - 1.0) * 100.0, 1)
-            profit_avg_value = f"Нет своей статистики (цена к базе +0 {signed_pct(markup)})"
-        else:
-            profit_avg_value = "Н/Д (цена к стоку +0)"
-
-    avg_value = f"{money(avg_price)} руб." if avg_price is not None else "Н/Д"
-    if no_db_sales and upgrade > 0:
-        # zero DB rows for this exact (quality, upgrade): any inherited stock
-        # average belongs to +0, never to this sharpening — show an explicit
-        # "no sales" marker instead of somebody else's price.
-        avg_value = "Н/Д (нет продаж)"
+        profit_avg_value = f"{signed_money(net)} ({signed_pct(pct)})"
 
     return [
         {

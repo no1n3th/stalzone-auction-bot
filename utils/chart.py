@@ -39,6 +39,99 @@ VOLUME_COLOR = "#8E9297"       # translucent volume bars
 #: the whole plot area.
 MAX_BAR_WIDTH_DAYS = 0.4
 
+#: Minimum number of aggregated time buckets required to render a chart at
+#: all. Live bug: 35 sales inside ONE day collapsed to a single point — no
+#: line, no X label, one screen-wide grey volume bar and a Y axis starting at
+#: zero. With fewer than this many buckets ``render_price_chart`` returns
+#: ``None`` and no image is attached to the notification.
+MIN_CHART_BUCKETS = 4
+
+#: Relative Y-axis padding around the real price range (10 %). The axis must
+#: never start at zero: price wiggles between e.g. 480k and 520k have to be
+#: visible on the chart.
+Y_AXIS_PAD_RATIO = 0.10
+
+
+def aggregate_price_buckets(
+    daily: list[tuple[object, float, int]],
+) -> list[tuple[datetime, float, int]]:
+    """Adaptively group ``(timestamp, avg_price, volume)`` rows into buckets.
+
+    Collapsing granularity depends on the observed time span so a real
+    intra-day history never degenerates into one column:
+
+    * span < 3 h   -> 10-minute buckets (labels ``%H:%M``);
+    * span < 48 h  -> hourly buckets (labels ``%H:%M``);
+    * otherwise    -> daily buckets (labels ``%d.%m``).
+
+    Prices are weighted-averaged by volume inside each bucket; the bucket
+    timestamp is the start of its time slot. Rows with unparseable
+    timestamps are dropped (the caller decides what to do with them).
+    """
+    pts: list[tuple[float, float, int]] = []
+    for raw in daily or []:
+        ts = _as_ts(raw[0])
+        if ts is None:
+            continue
+        pts.append((ts, float(raw[1]), max(1, int(raw[2]))))
+    if not pts:
+        return []
+    pts.sort(key=lambda p: p[0])
+    span_h = (pts[-1][0] - pts[0][0]) / 3600.0
+    if span_h < 3.0:
+        step_s = 600.0  # 10 minutes
+    elif span_h < 48.0:
+        step_s = 3600.0  # hour
+    else:
+        step_s = 86400.0  # day
+    # Drop explicit overpay outliers (price > 3 x median of the whole sample)
+    # BEFORE bucketing, once there are enough raw points to trust the median;
+    # a single 50M flip among ~100k sales must not spike the chart line nor
+    # its Y axis. If every point were flagged (degenerate sample) keep them
+    # all so the caller still gets a usable series instead of an empty one.
+    med = _median_of([p for _, p, _ in pts])
+    if len(pts) >= 4 and med > 0:
+        outlier_cap = 3.0 * med
+        kept_pts = [row for row in pts if row[1] <= outlier_cap]
+        if kept_pts:
+            pts = kept_pts
+    buckets: dict[int, list[tuple[float, int]]] = {}
+    order: list[int] = []
+    for ts, price, vol in pts:
+        key = int(ts // step_s)
+        if key not in buckets:
+            buckets[key] = []
+            order.append(key)
+        buckets[key].append((price, vol))
+    out: list[tuple[datetime, float, int]] = []
+    for key in sorted(order):
+        rows = buckets[key]
+        total = sum(v for _, v in rows)
+        if total <= 0:  # defensive: never divide by zero on empty/zero-volume
+            continue
+        avg = sum(p * v for p, v in rows) / total
+        slot_start = key * step_s
+        out.append(
+            (
+                datetime.fromtimestamp(slot_start, tz=UTC),
+                round(avg, 2),
+                int(total),
+            )
+        )
+    return out
+
+
+def _median_of(vals: list[float]) -> float:
+    """Plain median of an unsorted list (empty -> 0.0)."""
+    if not vals:
+        return 0.0
+    s = sorted(vals)
+    n = len(s)
+    mid = n // 2
+    if n % 2:
+        return s[mid]
+    return (s[mid - 1] + s[mid]) / 2.0
+
 
 class _UniqueDateFormatter(mdates.DateFormatter):
     """DateFormatter that blanks out labels duplicating the previous tick."""
@@ -126,23 +219,29 @@ def render_price_chart(
     current_price: float | None = None,
     current_time: object | None = None,
     rarity_color: str = "#3498DB",
-) -> bytes:
+) -> bytes | None:
     """Price history line + volume bars + min/max markers + current lot marker.
 
     ``daily`` rows are ``(timestamp-or-date, avg_price, volume)``; real
     timestamps keep intra-day points from collapsing into one vertical line.
+    The rows are first adaptively bucketed (10 min / hour / day depending on
+    the observed span, see :func:`aggregate_price_buckets`); when fewer than
+    ``MIN_CHART_BUCKETS`` time buckets remain the chart carries no signal and
+    ``None`` is returned so the caller skips attaching an image entirely
+    (live bug: 35 same-day sales rendered as one lonely point with a
+    screen-wide grey volume bar).
     ``item_label`` is a human-readable title (``Кристалл Изнанки •
     Исключительный (+15)``); ``rarity_color`` tints the price curve, its
     markers and the translucent area fill to match the item rarity.
     """
+    buckets = aggregate_price_buckets(daily)
+    if len(buckets) < MIN_CHART_BUCKETS:
+        return None
     fig, ax = plt.subplots(figsize=(8, 4), dpi=110)
     try:
-        pts: list[tuple[float, float, int]] = []
-        for raw in daily or []:
-            ts = _as_ts(raw[0])
-            if ts is None:
-                continue
-            pts.append((ts, float(raw[1]), int(raw[2])))
+        pts: list[tuple[float, float, int]] = [
+            (dt.timestamp(), float(price), int(vol)) for dt, price, vol in buckets
+        ]
         pts.sort(key=lambda p: p[0])
 
         ax2: plt.Axes | None = None
@@ -198,15 +297,16 @@ def render_price_chart(
                     label="Мин. цена продажи",
                 )
 
-            # Volume bar width: median gap between points x0.6, hard-capped so
-            # a handful of clustered points never turns into one giant grey
-            # rectangle spanning the whole plot (live bug: single-day dumps).
+            # Volume bar width: median gap between points x0.45, floored at one
+            # minute and hard-capped so a handful of clustered points never
+            # turns into one giant grey rectangle spanning the whole plot
+            # (live bug: single-day dumps rendered one screen-wide bar).
             if len(xs) > 1:
                 gaps = sorted(b - a for a, b in zip(xs, xs[1:], strict=False) if b > a)
                 step = gaps[len(gaps) // 2] if gaps else (xs[-1] - xs[0]) or 1.0
             else:
                 step = 1.0
-            width = min(max(step * 0.6, 1.0 / 1440.0), MAX_BAR_WIDTH_DAYS)
+            width = min(max(step * 0.45, 1.0 / 1440.0), MAX_BAR_WIDTH_DAYS)
             ax2 = ax.twinx()
             ax2.bar(
                 xs,
@@ -278,22 +378,37 @@ def render_price_chart(
         ax.yaxis.set_major_formatter(
             mticker.FuncFormatter(lambda v, _pos: f"{round(v):,}".replace(",", " "))
         )
+        # Y axis must NEVER start at zero (live bug: prices around 30M were
+        # flattened against a 0 baseline). Scale it to the real data range
+        # with ~10 % padding so price wiggles stay visible.
+        all_vals = [p[1] for p in pts]
+        if current_price is not None:
+            all_vals.append(float(current_price))
+        if all_vals:
+            lo, hi = min(all_vals), max(all_vals)
+            pad = max((hi - lo) * Y_AXIS_PAD_RATIO, max(hi * 0.03, 1.0))
+            ax.set_ylim(max(0.0, lo - pad), hi + pad)
         if ax2 is not None:
             ax.xaxis_date()
-            # Day-fraction span: < 24 h -> "%H:%M", otherwise unique "%d.%m".
+            # Day-fraction span: < 48 h -> "%H:%M", otherwise unique "%d.%m".
             # A custom locator/formatter pair guarantees no duplicated tick
             # labels (live bug: "01.12 01.12 02.12 02.12 02.12").
             data_span = (xs[-1] - xs[0]) if len(xs) > 1 else 0.0
-            fmt = "%H:%M" if 0 < data_span < 1.0 else "%d.%m"
+            fmt = "%H:%M" if 0 < data_span < 2.0 else "%d.%m"
             ticks = _unique_tick_positions(xs, fmt)
             ax.xaxis.set_major_locator(mticker.FixedLocator(ticks))
             ax.xaxis.set_major_formatter(_UniqueDateFormatter(fmt))
             ax.xaxis.set_minor_locator(mticker.NullLocator())
+            # Explicit xlim with ~8 % edge padding keeps markers/badges from
+            # being clipped while guaranteeing first/last X labels render.
+            if len(xs) > 1:
+                margin = (xs[-1] - xs[0]) * 0.08
+                ax.set_xlim(xs[0] - margin, xs[-1] + margin)
+            else:
+                ax.set_xlim(xs[0] - 0.5, xs[0] + 0.5)
         ax.tick_params(labelsize=7)
         ax.grid(True, which="major", linestyle="--", linewidth=0.5, color=GRID_COLOR, alpha=0.9)
         ax.set_axisbelow(True)
-        if pts or current_price is not None:
-            ax.margins(x=0.1, y=0.15)
         _apply_dark_theme(fig, ax, ax2)
         handles, labels = ax.get_legend_handles_labels()
         if ax2 is not None:
