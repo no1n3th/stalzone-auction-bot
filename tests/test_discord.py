@@ -6,7 +6,7 @@ import asyncio
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
-from api.discord import DiscordNotifier
+from notify.discord import DiscordNotifier
 from config.settings import Settings
 from models.events import EventType, NotificationEvent
 from models.lot import Lot
@@ -102,7 +102,7 @@ class TestSending:
         assert notifier._failed == 1
 
     async def test_queue_full_drops(self):
-        notifier = DiscordNotifier(make_settings(ws_feed_queue_size=1), session=SimpleNamespace())
+        notifier = DiscordNotifier(make_settings(notify_queue_size=1), session=SimpleNamespace())
         notifier.queue = asyncio.Queue(maxsize=1)
         await notifier.enqueue("a", {}, datetime.now(UTC))
         await notifier.enqueue("b", {}, datetime.now(UTC))  # dropped, no raise
@@ -119,3 +119,43 @@ class TestSending:
         stop.set()
         await notifier.run_sender(stop)
         assert notifier._sent == 1
+
+
+class TestRateLimitRetry:
+    async def test_429_waits_retry_after_and_resends(self, monkeypatch):
+        sleeps: list[float] = []
+
+        async def fake_sleep(sec):
+            sleeps.append(sec)
+
+        monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+        responses = [FakeResponse(429, {"retry_after": 0.5}), FakeResponse(200)]
+        it = iter(responses)
+        session = SimpleNamespace(post=lambda *a, **kw: next(it))
+        notifier = DiscordNotifier(
+            make_settings(discord_webhook_url="http://hook", notify_send_interval_sec=0),
+            session=session,
+        )
+        assert await notifier._send_one({"embed": {}}) is True
+        assert notifier._sent == 1
+        assert 0.5 in sleeps
+
+    async def test_429_exhausted_goes_to_dlq(self, monkeypatch):
+        async def fake_sleep(sec):
+            return None
+
+        monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+        session = SimpleNamespace(post=lambda *a, **kw: FakeResponse(429, {"retry_after": 1}))
+        dlq: list[dict] = []
+
+        async def dlq_factory(payload):
+            dlq.append(payload)
+
+        notifier = DiscordNotifier(
+            make_settings(discord_webhook_url="http://hook", notify_send_interval_sec=0),
+            session=session,
+            dlq_factory=dlq_factory,
+        )
+        ok = await notifier._send_one({"embed": {}})
+        assert ok is False
+        assert notifier._failed == 1

@@ -1,4 +1,4 @@
-.PHONY: install dev test lint typecheck check frontend docker docker-prod
+.PHONY: install dev test lint typecheck check docker docker-prod
 
 install:        ## Установить python-зависимости
 	pip install -r requirements.txt -r requirements-dev.txt
@@ -17,8 +17,6 @@ typecheck:      ## mypy --strict
 
 check: lint typecheck test  ## Все гейты качества
 
-frontend:       ## Пересобрать SPA в web/static/spa
-	cd frontend && npm ci && npm run build
 
 docker:         ## Сборка и запуск (SQLite)
 	docker compose up -d --build

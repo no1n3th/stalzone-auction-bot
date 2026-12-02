@@ -7,7 +7,7 @@ select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF"]
 ignore = ["E501", "RUF001", "RUF002", "RUF003", "B017"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["config", "database", "models", "scanner", "analytics", "api", "notify", "deals", "utils", "metrics", "web"]
+known-first-party = ["config", "database", "models", "scanner", "analytics", "api", "notify", "utils", "metrics"]
 
 [tool.black]
 line-length = 100
@@ -18,10 +18,10 @@ python_version = "3.12"
 strict = true
 plugins = ["pydantic.mypy"]
 mypy_path = "."
-exclude = "(tests/|frontend/|migrations/|scripts/|main\\.py)"
+exclude = "(tests/|migrations/|scripts/|main\\.py)"
 
 [[tool.mypy.overrides]]
-module = ["aiohttp.*", "yaml.*", "matplotlib.*", "numpy.*", "uvicorn.*", "prometheus_client.*"]
+module = ["aiohttp.*", "yaml.*", "matplotlib.*", "numpy.*", "prometheus_client.*", "aiogram.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
@@ -32,7 +32,6 @@ addopts = "--cov=. --cov-report=term-missing --cov-fail-under=85"
 [tool.coverage.run]
 omit = [
     "tests/*",
-    "frontend/*",
     "migrations/*",
     "scripts/*",
     "main.py",

@@ -1,4 +1,4 @@
-"""Stalcraft API client with a fake aiohttp session: token, retries, 401/429/5xx."""
+"""Stalzone API client: secret auth headers, fatal 401, retry/backoff on 429/5xx."""
 
 from __future__ import annotations
 
@@ -65,53 +65,59 @@ def make_client(session, **over) -> StalcraftClient:
     return StalcraftClient(settings, session)
 
 
-TOKEN_OK = {"access_token": "tok123", "expires_in": 3600}
-
-
-class TestToken:
-    async def test_fetch_and_cache(self):
+class TestSecretAuth:
+    async def test_no_token_post_in_secret_mode(self):
         s = FakeSession()
-        s.posts = [FakeResponse(200, TOKEN_OK)]
+        s.gets = [FakeResponse(200, {"lots": []})]
         client = make_client(s)
-        t1 = await client.token()
-        t2 = await client.token()
-        assert t1 == "tok123" == t2
-        assert s.post_calls == 1  # cached
+        await client.get_lots("y5vw")
+        assert s.post_calls == 0  # secret auth never fetches oauth tokens
 
-    async def test_token_invalid_credentials(self):
+    async def test_client_id_secret_headers(self):
         s = FakeSession()
-        s.posts = [FakeResponse(401, {})]
+        captured = {}
+
+        def get(url, params=None, headers=None, timeout=None):
+            captured.update(headers or {})
+            return FakeResponse(200, {"lots": []})
+
+        s.get = get
+        client = make_client(s)
+        await client.get_lots("Y5Vw")
+        assert captured["Client-Id"] == "id"
+        assert captured["Client-Secret"] == "secret"
+        assert "Authorization" not in captured
+
+    async def test_401_is_fatal_token_invalid(self):
+        s = FakeSession()
+        s.gets = [FakeResponse(401, {})]
         client = make_client(s)
         with pytest.raises(TokenInvalidError):
-            await client.token()
-
-    async def test_invalidate(self):
-        s = FakeSession()
-        s.posts = [FakeResponse(200, TOKEN_OK), FakeResponse(200, TOKEN_OK)]
-        client = make_client(s)
-        await client.token()
-        await client.invalidate_token()
-        await client.token()
-        assert s.post_calls == 2
-
+            await client.get_lots("y5vw")
+        assert s.get_calls == 1  # no refetch/retry on 401
 
 class TestGetJson:
     async def test_success(self):
         s = FakeSession()
-        s.posts = [FakeResponse(200, TOKEN_OK)]
         s.gets = [FakeResponse(200, {"lots": [{"id": "1"}]})]
         client = make_client(s)
         lots = await client.get_lots("y5vw")
         assert lots == [{"id": "1"}]
 
-    async def test_401_token_refresh_once(self):
+    async def test_token_mode_bearer_fallback(self):
         s = FakeSession()
-        s.posts = [FakeResponse(200, TOKEN_OK), FakeResponse(200, TOKEN_OK)]
-        s.gets = [FakeResponse(401, {}), FakeResponse(200, {"lots": []})]
-        client = make_client(s)
-        lots = await client.get_lots("y5vw")
-        assert lots == []
-        assert s.post_calls == 2  # token refetched
+        s.posts = [FakeResponse(200, {"access_token": "tok123", "expires_in": 3600})]
+        captured = {}
+
+        def get(url, params=None, headers=None, timeout=None):
+            captured.update(headers or {})
+            return FakeResponse(200, {"lots": []})
+
+        s.get = get
+        client = make_client(s, auth_method="token")
+        await client.get_lots("y5vw")
+        assert captured["Authorization"] == "Bearer tok123"
+        assert s.post_calls == 1
 
     async def test_429_retry_after(self, monkeypatch):
         sleeps: list[float] = []
@@ -121,7 +127,6 @@ class TestGetJson:
 
         monkeypatch.setattr(asyncio, "sleep", fake_sleep)
         s = FakeSession()
-        s.posts = [FakeResponse(200, TOKEN_OK)]
         s.gets = [
             FakeResponse(429, {}, headers={"Retry-After": "1"}),
             FakeResponse(200, {"lots": []}),
@@ -133,7 +138,6 @@ class TestGetJson:
     async def test_5xx_retries(self, monkeypatch):
         monkeypatch.setattr(asyncio, "sleep", AsyncMockSleep())
         s = FakeSession()
-        s.posts = [FakeResponse(200, TOKEN_OK)]
         s.gets = [FakeResponse(500, {}), FakeResponse(500, {}), FakeResponse(200, {"lots": []})]
         client = make_client(s)
         lots = await client.get_lots("y5vw")
@@ -143,7 +147,6 @@ class TestGetJson:
     async def test_5xx_exhausted(self, monkeypatch):
         monkeypatch.setattr(asyncio, "sleep", AsyncMockSleep())
         s = FakeSession()
-        s.posts = [FakeResponse(200, TOKEN_OK)]
         s.gets = [FakeResponse(500, {})] * 4
         client = make_client(s)
         with pytest.raises(RuntimeError):
@@ -163,7 +166,6 @@ class TestGetJson:
 
     async def test_rate_limiter_headers_sync(self):
         s = FakeSession()
-        s.posts = [FakeResponse(200, TOKEN_OK)]
         s.gets = [
             FakeResponse(
                 200, {"lots": []}, headers={"x-ratelimit-remaining": "10", "x-ratelimit-reset": ""}
@@ -179,7 +181,6 @@ class TestGetJson:
 
     async def test_history_endpoint(self):
         s = FakeSession()
-        s.posts = [FakeResponse(200, TOKEN_OK)]
         s.gets = [FakeResponse(200, {"prices": [{"price": 100}]})]
         client = make_client(s)
         history = await client.get_history("y5vw")
@@ -187,7 +188,6 @@ class TestGetJson:
 
     async def test_limit_capped_200(self):
         s = FakeSession()
-        s.posts = [FakeResponse(200, TOKEN_OK)]
         s.gets = [FakeResponse(200, {"lots": []})]
         client = make_client(s)
         await client.get_lots("y5vw", limit=9999)

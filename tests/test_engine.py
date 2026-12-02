@@ -71,7 +71,7 @@ def make_scanner(settings, session_factory, lots, tmp_path):
         registry=artifacts,
         seasons=seasons,
         bus=bus,
-        notifier=None,
+        notifiers=[],
         metrics=metrics,
         preseason_provider=None,
     )

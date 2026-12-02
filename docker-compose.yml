@@ -2,8 +2,6 @@ services:
   stalzone:
     build: .
     container_name: stalzone
-    ports:
-      - "8080:8080"
     env_file:
       - path: .env
         required: false
