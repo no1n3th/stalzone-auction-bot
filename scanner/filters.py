@@ -86,7 +86,7 @@ class ArtifactMatchFilter(Filter):
 
     def check(self, lot: Lot, ctx: ScanContext) -> bool:
         art = ctx.artifact
-        if lot.quality < art.effective_min_quality:
+        if lot.quality < max(1, art.effective_min_quality):
             return False
         if lot.upgrade in art.upgrades:
             return True

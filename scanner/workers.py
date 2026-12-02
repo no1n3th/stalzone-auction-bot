@@ -51,7 +51,7 @@ async def history_sync_worker(container: Any, stop: asyncio.Event) -> None:
                 break
             try:
                 raw = await container.client.get_history(
-                    item_id, limit=settings.history_rows_per_item
+                    item_id, limit=max(200, settings.history_rows_per_item)
                 )
                 rows = []
                 for entry in raw:

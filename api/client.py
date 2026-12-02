@@ -190,7 +190,7 @@ class StalcraftClient:
         limit = max(1, min(limit, 200))
         data = await self._get_json(
             self.settings.auction_lots_path(item_id),
-            params={"limit": limit, "sort": "buyout_price"},
+            params={"limit": limit, "sort": "buyout_price", "order": "asc"},
         )
         if isinstance(data, dict):
             lots: list[dict[str, Any]] = data.get("lots", data.get("data")) or []

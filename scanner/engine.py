@@ -330,7 +330,7 @@ class AuctionScanner:
         await self._check_dip_buy(item_id, lots)
 
     async def _on_profitable(self, lot: Lot, ctx: ScanContext, is_mid: bool) -> None:
-        avg = ctx.avg(lot.quality, lot.upgrade if not is_mid else 0)
+        avg = ctx.avg(lot.quality, lot.upgrade)
         market_min = ctx.market_min.get((lot.quality, lot.upgrade))
         others = sorted(
             lot_.price
@@ -381,7 +381,7 @@ class AuctionScanner:
         # via event.fields["card"] (title + ordered fields + single footer).
         # Sharpened lots without enough own sale statistics get avg_price=None
         # so the card never renders the stock (+0) price as their own average.
-        card_avg = avg if has_own_stats else None
+        card_avg = avg
         card = {
             "card": True,
             "title": LOT_CARD_TITLE,

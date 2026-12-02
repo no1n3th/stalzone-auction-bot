@@ -141,9 +141,11 @@ class WeightedScheduler:
     def rebuild(self) -> None:
         self._heap = []
         now = time.monotonic()
-        for art in self.registry.all():
+        for idx, art in enumerate(self.registry.all()):
+            weight = self._weight_for(art) or 1
+            tier_offset = 0.0 if self.base_interval <= 0 else (max(0, 5 - weight) * 1.5 + (idx % 8) * 0.1)
             heapq.heappush(
-                self._heap, _ScheduledItem(now + self.effective_interval(art.item_id), art.item_id)
+                self._heap, _ScheduledItem(now + tier_offset, art.item_id)
             )
         self._deferred.clear()
 
@@ -194,17 +196,23 @@ async def scheduler_loop(
         if not ids:
             await asyncio.sleep(min(scheduler.next_due_in(), 5.0))
             continue
+        ready: list[str] = []
         for item_id in ids:
             if stop.is_set():
                 break
             if not await acquire_budget():
                 # not enough API budget -> push the item back, never violate the limit
-                scheduler.defer(item_id, delay=5.0)
+                scheduler.defer(item_id, delay=2.0)
                 log.info("scheduler_deferred", item_id=item_id)
                 continue
             scheduler._deferred.discard(item_id)
-            try:
-                await scan_item(item_id)
-            except Exception as exc:
-                log.error("scan_item_failed", item_id=item_id, error=str(exc))
+            ready.append(item_id)
+        if ready:
+            async def _safe_scan(iid: str) -> None:
+                try:
+                    await scan_item(iid)
+                except Exception as exc:
+                    log.error("scan_item_failed", item_id=iid, error=str(exc))
+
+            await asyncio.gather(*(_safe_scan(iid) for iid in ready))
         await asyncio.sleep(0.1)

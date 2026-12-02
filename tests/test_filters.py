@@ -68,6 +68,7 @@ class TestBidLotFilter:
 
 class TestArtifactMatchFilter:
     def test_quality_gate(self):
+        assert not ArtifactMatchFilter().check(lot(quality=0), make_ctx())
         assert not ArtifactMatchFilter().check(lot(quality=1), make_ctx())
 
     def test_base_levels(self):
@@ -314,6 +315,12 @@ class TestProfitFilter:
             market_group={(2, 15): [5000.0, 7500.0]},
         )
         assert ProfitFilter().check(lot(upgrade=15, price=5000.0), ctx_ok)
+
+    def test_common_quality_zero_always_rejected(self):
+        ctx = make_ctx(avg_cache={(0, 0): 100_000.0}, samples={(0, 0): 50}, min_sample_size=50)
+        ctx.artifact = ctx.artifact.model_copy(update={"min_quality": 0})
+        assert not ArtifactMatchFilter().check(lot(quality=0, price=1_000.0), ctx)
+        assert ArtifactMatchFilter().check(lot(quality=1, price=1_000.0), ctx)
 
     def test_duplicate_price_without_50_samples_rejected(self):
         ctx = make_ctx(

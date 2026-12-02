@@ -62,7 +62,7 @@ class Settings(BaseSettings):
 
     # --- Scanner ---
     liquid_interval_sec: int = 60
-    illiquid_interval_multiplier: float = 10.0
+    illiquid_interval_multiplier: float = 6.0
     illiquid_default_weight: float = 6.67  # x6.67 when no explicit threshold
     scan_batch_size: int = 8
     fee_pct: float = 5.0  # auction fee, %

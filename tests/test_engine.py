@@ -289,6 +289,12 @@ class TestScannerEngine:
                 "amount": 1,
                 "additional": {"qlt": 4, "ptn": 0},
             },
+            {
+                "id": "comp-3",
+                "buyoutPrice": 900_000,
+                "amount": 1,
+                "additional": {"qlt": 4, "ptn": 0},
+            },
             # invalid ptn ("abc") must be dropped by Lot.from_api entirely —
             # never silently coerced to +0 (strict parse regression guard)
             {
@@ -303,7 +309,7 @@ class TestScannerEngine:
         lot_a, lot_b = (_Lot.from_api("y5vw", p) for p in lots[:2])
         assert lot_a.content_signature == lot_b.content_signature
         with pytest.raises(ValueError):
-            _Lot.from_api("y5vw", lots[2])
+            _Lot.from_api("y5vw", lots[-1])
         scanner, bus, metrics = make_scanner(settings, session_factory, lots, tmp_path)
         received: list = []
         bus.subscribe(lambda e: received.append(e) or _noop())
