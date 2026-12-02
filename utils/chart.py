@@ -92,9 +92,19 @@ def aggregate_price_buckets(
             buckets[key] = []
             order.append(key)
         buckets[key].append((price, vol))
+    # Drop explicit overpay outliers (price > 3 x median of the whole sample)
+    # once there are enough raw points to trust the median; a single 50M flip
+    # among ~100k sales must not spike the chart line nor its Y axis. A bucket
+    # consisting only of outliers falls back to its own values (no empty gap).
+    med = _median_of([p for _, p, _ in pts])
+    outlier_cap = 3.0 * med if (len(pts) >= 4 and med > 0) else None
     out: list[tuple[datetime, float, int]] = []
     for key in sorted(order):
         rows = buckets[key]
+        if outlier_cap is not None:
+            kept_rows = [(p, v) for p, v in rows if p <= outlier_cap]
+            if kept_rows:
+                rows = kept_rows
         total = sum(v for _, v in rows) or 1
         avg = sum(p * v for p, v in rows) / total
         slot_start = key * step_s
@@ -106,6 +116,18 @@ def aggregate_price_buckets(
             )
         )
     return out
+
+
+def _median_of(vals: list[float]) -> float:
+    """Plain median of an unsorted list (empty -> 0.0)."""
+    if not vals:
+        return 0.0
+    s = sorted(vals)
+    n = len(s)
+    mid = n // 2
+    if n % 2:
+        return s[mid]
+    return (s[mid - 1] + s[mid]) / 2.0
 
 
 class _UniqueDateFormatter(mdates.DateFormatter):
