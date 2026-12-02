@@ -12,3 +12,4 @@ matplotlib>=3.9
 numpy>=2.0
 prometheus-client>=0.20
 aiogram>=3.10
+aiohttp-socks>=0.9.0

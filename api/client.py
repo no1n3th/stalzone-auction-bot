@@ -279,11 +279,18 @@ class StalcraftClient:
         await asyncio.gather(*(fetch(*d) for d in downloads))
         return done_count
 
-    async def sync_items_db(self, dest: Path, sha_cache_path: Path | None = None) -> int:
+    async def sync_items_db(
+        self, dest: Path, sha_cache_path: Path | None = None
+    ) -> tuple[int, list[str]]:
         """Incrementally refresh the local items cache via the GitHub Trees API.
 
-        Only blobs whose SHA changed since the previous run are downloaded;
-        any GitHub failure falls back to the existing local ``items_db.json``.
+        Uses ``If-None-Match``/ETag so an unchanged repository short-circuits
+        with HTTP 304 and zero payload downloads. Only blobs whose SHA changed
+        since the previous run are downloaded (bounded by a semaphore); any
+        GitHub failure falls back to the existing local ``items_db.json``.
+
+        Returns ``(total_items, new_item_ids)`` where ``new_item_ids`` are the
+        case-sensitive ids that appeared in the DB for the first time.
         """
         sha_file = sha_cache_path or dest.with_name("items_db_sha.json")
         cached_db: dict[str, dict[str, Any]] = {}
@@ -297,26 +304,42 @@ class StalcraftClient:
         old_sha: dict[str, str] = {}
         with contextlib.suppress(OSError, json.JSONDecodeError):
             old_sha = json.loads(sha_file.read_text(encoding="utf-8"))
+        etag_file = sha_file.with_suffix(".etag")
+        old_etag = etag_file.read_text(encoding="utf-8").strip() if etag_file.exists() else ""
 
         entries: list[dict[str, Any]] = []
+        new_etag = ""
+        not_modified = False
         try:
+            headers = {"Accept": "application/vnd.github+json"}
+            if old_etag:
+                headers["If-None-Match"] = old_etag
             async with self.session.get(
                 GITHUB_TREE_API,
                 params={"recursive": "1"},
-                headers={"Accept": "application/vnd.github+json"},
+                headers=headers,
                 timeout=aiohttp.ClientTimeout(total=self.settings.api_timeout_sec),
             ) as resp:
-                if resp.status == 403:
+                if resp.status == 304:
+                    # Repository unchanged since the previous check: done.
+                    not_modified = True
+                elif resp.status == 403:
                     raise RuntimeError("github api rate limited")
-                resp.raise_for_status()
-                tree_doc = await resp.json(content_type=None)
-            entries = [
-                e for e in tree_doc.get("tree", []) if e.get("type") == "blob"
-            ]
+                else:
+                    resp.raise_for_status()
+                    new_etag = resp.headers.get("ETag", "")
+                    tree_doc = await resp.json(content_type=None)
+                    entries = [
+                        e for e in tree_doc.get("tree", []) if e.get("type") == "blob"
+                    ]
         except Exception as exc:
             log.warning("items_db_github_unavailable_fallback_local", error=str(exc))
-            return len(cached_db)
+            return len(cached_db), []
+        if not_modified:
+            log.debug("items_db_not_modified")
+            return len(cached_db), []
 
+        prev_ids = set(cached_db)
         new_sha: dict[str, str] = {}
         downloads: list[tuple[str, str, str]] = []  # (item_id, category_path, url)
         for entry in entries:
@@ -362,10 +385,13 @@ class StalcraftClient:
         try:
             sha_file.parent.mkdir(parents=True, exist_ok=True)
             sha_file.write_text(json.dumps(new_sha, ensure_ascii=False), encoding="utf-8")
+            if new_etag:
+                etag_file.write_text(new_etag, encoding="utf-8")
         except OSError:
             log.warning("items_db_sha_cache_write_failed", path=str(sha_file))
-        log.info("items_db_synced", count=len(cached_db), updated=updated)
-        return len(cached_db)
+        new_ids = sorted(set(cached_db) - prev_ids)
+        log.info("items_db_synced", count=len(cached_db), updated=updated, new_items=len(new_ids))
+        return len(cached_db), new_ids
 
 
 def _extract_item_name(item: dict[str, Any], fallback: str = "") -> str:

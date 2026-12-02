@@ -103,12 +103,24 @@ class Settings(BaseSettings):
     notify_send_interval_sec: float = 2.0
     notify_queue_size: int = 1000
     chart_enabled: bool = True
+    hot_poll_interval_sec: float = 2.0  # adaptive polling: items with active lots
+    cold_poll_interval_sec: float = 30.0  # adaptive polling: zero-lot items
+    items_sync_interval_sec: int = 300  # stalzone-database new-item check period
+    auto_track_new_items: bool = True  # hot-reload new items into the scanner
 
     # --- Telegram bot (second notification channel) ---
     telegram_bot_token: str = ""
     telegram_chat_ids: str = ""  # comma-separated chat ids (subscribers)
     telegram_subscribe_secret: str = ""  # /subscribe <secret> phrase
     telegram_rate_per_sec: float = 30.0  # global Telegram throttle (~30 msg/sec)
+
+    # --- Notification routing (split routing: notify via proxy, API direct) ---
+    # Stalzone API traffic is always direct (low ping from the host region);
+    # only Discord/Telegram notifications may go through a proxy.
+    notify_proxy_url: str = ""  # e.g. socks5://user:pass@host:1080 or http://host:8080
+    discord_proxy_url: str = ""  # per-channel override; falls back to notify_proxy_url
+    telegram_proxy_url: str = ""  # per-channel override; falls back to notify_proxy_url
+    telegram_api_base_url: str = ""  # optional reverse-proxy of https://api.telegram.org
 
     # --- Database ---
     database_url: str = "sqlite+aiosqlite:///./data/stalzone.db"
@@ -167,6 +179,17 @@ class Settings(BaseSettings):
                 except ValueError:
                     continue
         return out
+
+    # --- effective proxy per notification channel (split routing) ---
+    @property
+    def discord_effective_proxy(self) -> str:
+        """Proxy URL for Discord traffic (per-channel override wins)."""
+        return self.discord_proxy_url or self.notify_proxy_url
+
+    @property
+    def telegram_effective_proxy(self) -> str:
+        """Proxy URL for Telegram traffic (per-channel override wins)."""
+        return self.telegram_proxy_url or self.notify_proxy_url
 
     @property
     def is_demo_mode(self) -> bool:

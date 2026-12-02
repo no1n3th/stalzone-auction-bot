@@ -21,11 +21,22 @@ class _ScheduledItem:
     item_id: str = field(compare=False)
 
 
-class WeightedScheduler:
-    """Liquid items scan every `base_interval`; illiquid ones are slower:
+# Fallback artifact used when an id is missing from the registry (defensive:
+# effective_interval() must never raise for unknown ids).
+_ZERO_ART = ArtifactConfig(item_id="_", name="_", category="illiquid")
 
-    interval = base * illiquid_mult * (threshold/30)  (30% -> x1, 50% -> x1.67, 200% -> x6.67)
-    illiquid without threshold -> base * illiquid_default_weight (x6.67).
+
+class WeightedScheduler:
+    """Weighted scan scheduler with adaptive hot/cold polling.
+
+    Base intervals follow the configured weights:
+    interval = base * illiquid_mult * (threshold/30)  (30% -> x1, 50% -> x1.67,
+    200% -> x6.67); illiquid without threshold -> base * default_weight (x6.67).
+
+    Adaptive overlay: items whose market snapshot is empty ("cold") are polled
+    no faster than ``cold_poll_interval_sec``; as soon as lots appear (or a
+    sale happened recently) the item becomes "hot" and is polled at
+    ``hot_poll_interval_sec`` for near-real-time updates of live inventory.
     """
 
     def __init__(
@@ -34,11 +45,18 @@ class WeightedScheduler:
         base_interval: float = 60.0,
         illiquid_mult: float = 10.0,
         illiquid_default_weight: float = 6.67,
+        hot_poll_interval_sec: float = 2.0,
+        cold_poll_interval_sec: float = 30.0,
+        activity_provider: Callable[[str], bool] | None = None,
     ) -> None:
         self.registry = registry
         self.base_interval = base_interval
         self.illiquid_mult = illiquid_mult
         self.illiquid_default_weight = illiquid_default_weight
+        self.hot_poll_interval_sec = max(0.5, hot_poll_interval_sec)
+        self.cold_poll_interval_sec = max(self.hot_poll_interval_sec, cold_poll_interval_sec)
+        #: item_id -> True when the item currently has active lots / recent sales
+        self.activity_provider = activity_provider
         self._heap: list[_ScheduledItem] = []
         self._deferred: set[str] = set()
         self.rebuild()
@@ -52,11 +70,32 @@ class WeightedScheduler:
             weight = self.illiquid_default_weight
         return self.base_interval * self.illiquid_mult * weight
 
+    def _is_active(self, item_id: str) -> bool:
+        if self.activity_provider is None:
+            return False
+        try:
+            return bool(self.activity_provider(item_id))
+        except Exception:
+            return False
+
+    def effective_interval(self, item_id: str) -> float:
+        """Adaptive poll interval for one item (hot vs cold priority tiers)."""
+        base = self.interval_for(self.registry.get(item_id) or _ZERO_ART)
+        if self._is_active(item_id):
+            # hot: most aggressive cadence allowed for this item's tier
+            return min(base, self.hot_poll_interval_sec)
+        # cold: never faster than the configured floor, but keep heavy
+        # illiquid items on their long weighted interval
+        return max(min(base, self.cold_poll_interval_sec), self.hot_poll_interval_sec) \
+            if base <= self.cold_poll_interval_sec else base
+
     def rebuild(self) -> None:
         self._heap = []
         now = time.monotonic()
         for art in self.registry.all():
-            heapq.heappush(self._heap, _ScheduledItem(now + self.interval_for(art), art.item_id))
+            heapq.heappush(
+                self._heap, _ScheduledItem(now + self.effective_interval(art.item_id), art.item_id)
+            )
         self._deferred.clear()
 
     def defer(self, item_id: str, delay: float) -> None:
@@ -75,7 +114,9 @@ class WeightedScheduler:
             art = self.registry.get(item.item_id)
             if art is not None:
                 out.append(item.item_id)
-                skipped.append(_ScheduledItem(now + self.interval_for(art), item.item_id))
+                skipped.append(
+                    _ScheduledItem(now + self.effective_interval(item.item_id), item.item_id)
+                )
         for item in skipped:
             heapq.heappush(self._heap, item)
         return out

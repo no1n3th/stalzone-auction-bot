@@ -116,6 +116,17 @@ class ArtifactRegistry:
     def ids(self) -> list[str]:
         return list(self._by_id)
 
+    def add(self, artifact: ArtifactConfig) -> bool:
+        """Dynamically register an artifact (hot-reload of new items).
+
+        Item ids are case-sensitive; duplicates are ignored. Returns True
+        when the artifact was added, False when it is already tracked.
+        """
+        if artifact.item_id in self._by_id:
+            return False
+        self._by_id[artifact.item_id] = artifact
+        return True
+
     @property
     def liquid(self) -> list[ArtifactConfig]:
         return [a for a in self._by_id.values() if a.category == "liquid"]

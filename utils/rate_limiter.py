@@ -16,16 +16,22 @@ class TokenBucket:
 
     def __init__(self, capacity: int = 400, refill_rate: float = 400.0 / 60.0) -> None:
         self.capacity = capacity
+        self.base_refill_rate = refill_rate
         self.refill_rate = refill_rate
+        self._base_capacity = float(capacity)
         self._tokens = float(capacity)
         self._updated = time.monotonic()
         self._reset_at: float | None = None  # monotonic ts of server budget reset
+        self._last_remaining_ts: float = 0.0  # staleness guard for header hints
         self._lock = asyncio.Lock()
 
     def _refill(self) -> None:
         now = time.monotonic()
         if self._reset_at is not None and now >= self._reset_at:
+            # Budget window closed: restore the full configured capacity and
+            # let the refill rate drift back to its baseline (adaptive speed).
             self._tokens = float(self.capacity)
+            self.refill_rate = self.base_refill_rate
             self._reset_at = None
         elapsed = now - self._updated
         if elapsed > 0:
@@ -47,14 +53,41 @@ class TokenBucket:
             await asyncio.sleep(min(max(wait, 0.01), 5.0))
 
     async def update_from_headers(self, headers: Mapping[str, str]) -> None:
-        """Sync local budget with server-side rate-limit headers."""
+        """Adapt local pacing to server-side rate-limit headers.
+
+        ``x-ratelimit-remaining`` is a *live* budget snapshot: tokens are
+        clamped to it only while the hint is fresh (< window length), so old
+        responses can never underfeed the bucket. When most of the quota is
+        left the bucket accelerates smoothly up to 2x the base refill rate;
+        when the remaining budget drops below ~15% of capacity it throttles
+        down toward the server reset window instead of hitting HTTP 429.
+        """
         remaining = headers.get("x-ratelimit-remaining")
         reset = headers.get("x-ratelimit-reset")
         async with self._lock:
+            now = time.monotonic()
             try:
                 if remaining is not None:
-                    self._tokens = min(self._tokens, float(int(remaining)))
-                    self._updated = time.monotonic()
+                    rem = float(int(remaining))
+                    self.capacity = max(self.capacity, int(rem))
+                    # Fresh hints clamp the token count; stale ones are ignored.
+                    if now - self._last_remaining_ts < self._base_capacity / max(
+                        self.base_refill_rate, 0.001
+                    ):
+                        self._tokens = min(self._tokens, rem)
+                    else:
+                        self._tokens = min(self._tokens, max(self._tokens, rem))
+                    self._last_remaining_ts = now
+                    self._updated = now
+                    ratio = rem / max(self._base_capacity, 1.0)
+                    if ratio >= 0.5:
+                        target = self.base_refill_rate * 2.0
+                    elif ratio <= 0.15:
+                        target = self.base_refill_rate * 0.5
+                    else:
+                        target = self.base_refill_rate
+                    # smooth exponential approach, never a hard jump
+                    self.refill_rate += (target - self.refill_rate) * 0.3
             except (TypeError, ValueError):
                 pass
             try:
