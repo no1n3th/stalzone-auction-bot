@@ -94,7 +94,7 @@ artifacts:
   - {item_id: "zymn", name: "Смалец", tier: "C", icon_category: "other_arts", min_quality: 4, upgrades: [0, 15], profit_threshold_pct: 30.0}
   - {item_id: "1kw1", name: "Кристалл изнанки", tier: "C", icon_category: "other_arts", min_quality: 2, upgrades: [0, 15], profit_threshold_pct: 30.0}
   - {item_id: "zyo9", name: "Болотный гнилец", tier: "C", icon_category: "other_arts", min_quality: 4, upgrades: [0, 15], profit_threshold_pct: 30.0}
-  - {item_id: "y5vw", name: "Скорлупа", tier: "D", icon_category: "thermal", min_quality: 4, upgrades: [0, 15], profit_threshold_pct: 50.0}
+  - {item_id: "y5vw", name: "Скорлупа", tier: "D", icon_category: "biochemical", min_quality: 4, upgrades: [0, 15], profit_threshold_pct: 50.0}
   - {item_id: "gyjg", name: "Кислотный кристалл", tier: "D", icon_category: "other_arts", min_quality: 4, upgrades: [0, 15], profit_threshold_pct: 50.0}
   - {item_id: "5r04", name: "Флегма", tier: "D", icon_category: "other_arts", min_quality: 4, upgrades: [0, 15], profit_threshold_pct: 50.0}
   - {item_id: "9nml", name: "Репях", tier: "D", icon_category: "other_arts", min_quality: 4, upgrades: [0, 15], profit_threshold_pct: 50.0}
