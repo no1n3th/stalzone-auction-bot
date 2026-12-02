@@ -24,6 +24,58 @@ class TestRingBuffer:
         avg = await repo.get_avg("a", 4, 0)
         assert avg == pytest.approx(40.0)  # kept 30, 40, 50
 
+    async def test_anomaly_evicted_before_oldest(self, session):
+        """Регресс: при переполнении буфера сначала вытесняются аномалии
+        (> 2.5 x медианы или < 0.25 x медианы), и только потом старые."""
+        from sqlalchemy import select
+
+        from database.orm import AuctionHistoryRow
+
+        repo = HistoryRepository(session, rows_per_item=3)
+        # at the overflow moment median([100, 105, 95, 5_000_000]) = 102.5 ->
+        # bounds [25.6, 256.3]: the 5M overpay is a gross anomaly and must die
+        # FIRST, while the oldest honest row (100) survives despite FIFO order
+        await _fill(repo, prices=[100, 105, 95, 5_000_000])
+        rows = (
+            await repo.session.execute(
+                select(AuctionHistoryRow.price).where(AuctionHistoryRow.item_id == "a")
+            )
+        ).all()
+        kept = sorted(float(p) for (p,) in rows)
+        assert kept == [95.0, 100.0, 105.0]  # anomaly died, oldest survived
+        # and the surviving average is clean junk-free money
+        assert await repo.get_avg("a", 4, 0) == pytest.approx(100.0)
+
+    async def test_low_anomaly_evicted_too(self, session):
+        repo = HistoryRepository(session, rows_per_item=3)
+        # median([1000, 1050, 980, 1]) = 1000 -> lower bound 250: price 1 is
+        # junk (< 0.25 x median) and gets evicted before the oldest row 1000
+        await _fill(repo, prices=[1000, 1050, 980, 1])
+        from sqlalchemy import select
+
+        from database.orm import AuctionHistoryRow
+
+        rows = (
+            await repo.session.execute(
+                select(AuctionHistoryRow.price).where(AuctionHistoryRow.item_id == "a")
+            )
+        ).all()
+        assert sorted(float(p) for (p,) in rows) == [980.0, 1000.0, 1050.0]
+
+    async def test_ring_buffer_capacity_is_50(self, session):
+        repo = HistoryRepository(session)  # default rows_per_item == 50
+        assert repo.rows_per_item == 50
+        await _fill(repo, prices=list(range(1, 61)))  # 60 honest sales
+        assert await repo.sample_size("a", 4, 0) == 50
+        # FIFO tail survives: the last 50 prices (11..60)
+        rows = (
+            await repo.session.execute(
+                select(AuctionHistoryRow.price).where(AuctionHistoryRow.item_id == "a")
+            )
+        ).all()
+        prices = sorted(float(p) for (p,) in rows)
+        assert prices[0] == 11.0 and prices[-1] == 60.0
+
     async def test_cheapest_only_mode(self, session):
         repo = HistoryRepository(session, rows_per_item=3, cheapest_only=True)
         await _fill(repo, prices=[10, 20, 30, 40, 50])
@@ -74,9 +126,19 @@ class TestRingBuffer:
         repo = HistoryRepository(session)
         await repo.add_sale("b", 4, 0, 100.0)
         await repo.add_sale("b", 4, 0, 900.0)
+        # 2-row group: plain median (no anomaly between 100 and 900)
         assert await repo.get_avg("b", 4, 0) == pytest.approx(500.0)
+        # 3rd row tips the median to 120: now 900 > 2.5 x 120 = a gross
+        # overpay anomaly — clipped FIRST, leaving the honest mean 110
         await repo.add_sale("b", 4, 0, 120.0)
-        assert await repo.get_avg("b", 4, 0) == pytest.approx(120.0)
+        assert await repo.get_avg("b", 4, 0) == pytest.approx(110.0)
+
+    async def test_two_close_rows_use_plain_median(self, session):
+        # no anomaly between them -> 2-row group falls back to the median
+        repo = HistoryRepository(session)
+        await repo.add_sale("n", 4, 0, 100.0)
+        await repo.add_sale("n", 4, 0, 140.0)
+        assert await repo.get_avg("n", 4, 0) == pytest.approx(120.0)
 
     async def test_single_row_price(self, session):
         repo = HistoryRepository(session)
