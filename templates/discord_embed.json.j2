@@ -8,7 +8,7 @@
     {"name": "🏷️ Предмет", "value": {{ item_label | tojson }}, "inline": true},
     {"name": "✨ Редкость", "value": {{ rarity | tojson }}, "inline": true},
     {"name": "🔧 Заточка", "value": {{ upgrade | tojson }}, "inline": true},
-    {"name": "💰 Цена выкупа", "value": **{{ buyout_price | tojson }}**, "inline": false},
+    {"name": "💰 Цена выкупа", "value": {{ ("**" ~ buyout_price ~ "**") | tojson }}, "inline": false},
     {"name": "⚔️ Следующий лот", "value": {{ next_price | tojson }}, "inline": true},
     {"name": "📈 Чистая выгода (-{{ fee_pct }}% комиссия)", "value": {{ profit_next | tojson }}, "inline": true},
     {"name": "🧱 Цена сейчас (мин)", "value": {{ market_min | tojson }}, "inline": true},

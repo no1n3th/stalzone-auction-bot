@@ -65,7 +65,7 @@ def render_price_chart(
 
         ax2: plt.Axes | None = None
         if pts:
-            xs = [p[0] for p in pts]
+            xs = [mdates.date2num(datetime.fromtimestamp(p[0], tz=UTC)) for p in pts]
             prices = [p[1] for p in pts]
             volumes = [p[2] for p in pts]
 
@@ -111,7 +111,7 @@ def render_price_chart(
                 )
 
             span = xs[-1] - xs[0]
-            width = max(span / max(len(xs), 1) * 0.6, 60.0)
+            width = max(span / max(len(xs), 1) * 0.6, 1.0 / 1440.0)
             ax2 = ax.twinx()
             ax2.bar(
                 xs,
@@ -137,9 +137,8 @@ def render_price_chart(
             )
 
         if current_price is not None:
-            now_ts = _as_ts(current_time)
-            if now_ts is None:
-                now_ts = pts[-1][0] if pts else datetime.now(UTC).timestamp()
+            raw_now = _as_ts(current_time)
+            now_ts = mdates.date2num(datetime.fromtimestamp(raw_now, tz=UTC)) if raw_now is not None else (xs[-1] if pts else mdates.date2num(datetime.now(UTC)))
             ax.axhline(current_price, color="#e67e22", linestyle="--", linewidth=1.2)
             ax.scatter(
                 [now_ts],

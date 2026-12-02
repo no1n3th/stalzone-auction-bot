@@ -267,23 +267,6 @@ class DiscordNotifier(BaseNotifier):
         return embed
 
 
-def _discord_field(name: str, value: Any) -> dict[str, Any]:
-    """One embed field with prices/percentages rendered in the clean format."""
-    lowered = name.lower()
-    text: Any
-    if "pct" in lowered or "процент" in lowered:
-        try:
-            text = format_pct(float(value))
-        except (TypeError, ValueError):
-            text = str(value)
-    elif any(
-        key in lowered for key in ("price", "avg", "min", "buyout", "выкуп", "цена")
-    ) and isinstance(value, (int, float)):
-        text = format_price(value)
-    else:
-        text = str(value)
-    return {"name": name, "value": text[:1024], "inline": True}
-
     # ---------- queue / sending ----------
     async def enqueue(
         self,
@@ -412,3 +395,21 @@ def _discord_field(name: str, value: Any) -> dict[str, Any]:
             else:
                 failed += 1
         return sent, failed
+
+
+def _discord_field(name: str, value: Any) -> dict[str, Any]:
+    """One embed field with prices/percentages rendered in the clean format."""
+    lowered = name.lower()
+    text: Any
+    if "pct" in lowered or "процент" in lowered:
+        try:
+            text = format_pct(float(value))
+        except (TypeError, ValueError):
+            text = str(value)
+    elif any(
+        key in lowered for key in ("price", "avg", "min", "buyout", "выкуп", "цена")
+    ) and isinstance(value, (int, float)):
+        text = format_price(value)
+    else:
+        text = str(value)
+    return {"name": name, "value": text[:1024], "inline": True}

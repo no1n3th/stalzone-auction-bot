@@ -46,11 +46,11 @@ class TestEmbeds:
             title="Выгодный лот: Скорлупа +0",
         )
         fields = {f["name"]: f["value"] for f in embed["fields"]}
-        assert "Предмет" in fields
-        assert fields["Качество"] == "Исключительная"
-        assert fields["Цена выкупа"] == "700.0 руб."
+        assert "🏷️ Предмет" in fields
+        assert fields["✨ Редкость"] == "Исключительная"
+        assert fields["💰 Цена выкупа"] == "**700 ₽**"
         # next profit: 900*0.95 - 700 = 155
-        assert fields["Профит со следующего"] == "155.0 руб."
+        assert fields["📈 Чистая выгода (-5.0% комиссия)"].startswith("155 ₽")
         assert "timestamp" in embed
 
     def test_build_embed_no_avg(self):
@@ -58,7 +58,7 @@ class TestEmbeds:
         lot = Lot(item_id="y5vw", price=100.0, quality=2, upgrade=15)
         embed = notifier.build_embed(lot, "X", None, None, None)
         fields = {f["name"]: f["value"] for f in embed["fields"]}
-        assert fields["Средняя цена (продажи)"] == "—"
+        assert fields["📊 Средняя цена (продажи)"] == "Н/Д (нет продаж +15)"
 
     def test_event_embed(self):
         notifier = DiscordNotifier(make_settings(), session=SimpleNamespace())
