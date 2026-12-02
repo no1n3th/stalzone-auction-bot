@@ -108,14 +108,14 @@ class TestEmbeds:
 
     def test_upgraded_lot_inherited_stock_avg(self):
         """Заточка +1..+14 без своей истории: средняя взята от стока (+0) —
-        в поле «Профит от средней» должен быть компактный маркер ``+0``,
-        а не обрезанное/вводящее в заблуждение значение."""
+        в поле «Профит от средней» должен быть понятный текст, а не обрезанное
+        или вводящее в заблуждение значение (например \"+0\")."""
         notifier = DiscordNotifier(make_settings(), session=SimpleNamespace())
         lot = Lot(item_id="y5vw", price=950.0, quality=2, upgrade=5)
         embed = notifier.build_embed(lot, "X", avg_price=1000.0, next_price=None)
         fields = {f["name"]: f["value"] for f in embed["fields"]}
-        # 1000*0.95 - 950 = 0 -> compact "+0" marker (never "+-0"/"+0 руб.")
-        assert fields["Профит от средней (-5%)"] == "+0"
+        # без базы +0 — явный маркер Н/Д (никогда "+-0"/обрезанное "+0")
+        assert fields["Профит от средней (-5%)"] == "Н/Д (цена к стоку +0)"
         assert "+-" not in fields["Профит от средней (-5%)"]
         # с известной базой +0 — понятная наценка к базе
         embed2 = notifier.build_embed(

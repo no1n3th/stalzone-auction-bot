@@ -255,10 +255,16 @@ def build_lot_card_fields(
         pct = round(net / price * 100.0, 1)
         if has_own_avg:
             profit_avg_value = f"{signed_money(net)} ({signed_pct(pct)})"
+        elif base_avg_price is not None and price > 0:
+            # Sharpened lot whose avg_price was inherited from the stock (+0)
+            # group: show an explicit human-readable marker with the markup
+            # versus the +0 baseline instead of a misleading truncated "+0".
+            markup = round((avg_price / base_avg_price - 1.0) * 100.0, 1)
+            profit_avg_value = (
+                f"Нет своей статистики (цена к базе +0 {signed_pct(markup)})"
+            )
         else:
-            # stock (+0) average inherited by a sharpened lot: compact "+0"
-            # marker without the misleading percentage of the stock price
-            profit_avg_value = signed_money(net)
+            profit_avg_value = "Н/Д (цена к стоку +0)"
     elif upgrade > 0:
         if base_avg_price is not None and price > 0:
             markup = round((price / base_avg_price - 1.0) * 100.0, 1)
