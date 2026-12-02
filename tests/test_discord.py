@@ -160,4 +160,8 @@ class TestRateLimitRetry:
         )
         ok = await notifier._send_one({"embed": {}})
         assert ok is False
+        # _send_batch owns the failure counter and DLQ push; _send_one only reports.
+        await notifier._send_batch([{"embed": {}}])
         assert notifier._failed == 1
+        assert len(dlq) == 1
+        assert dlq[0]["channel"] == "discord"

@@ -7,10 +7,12 @@ import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 
 import structlog
 from alembic import command
 from alembic.config import Config as AlembicConfig
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -47,6 +49,19 @@ class Database:
             if path and path != ":memory:":
                 Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.engine = create_async_engine(self.dsn, echo=self.echo, pool_pre_ping=True)
+        if self.dsn.startswith("sqlite"):
+            # WAL + busy_timeout: concurrent writers (scanner, discord,
+            # telegram senders, DLQ replay) must not hit "database is locked".
+            @event.listens_for(self.engine.sync_engine, "connect")
+            def _sqlite_pragmas(dbapi_conn: Any, _record: Any) -> None:
+                cursor = dbapi_conn.cursor()
+                try:
+                    cursor.execute("PRAGMA journal_mode=WAL")
+                    cursor.execute("PRAGMA synchronous=NORMAL")
+                    cursor.execute("PRAGMA busy_timeout=5000")
+                finally:
+                    cursor.close()
+
         self.session_factory = async_sessionmaker(self.engine, expire_on_commit=False)
         last_exc: BaseException | None = None
         for attempt in range(retries):

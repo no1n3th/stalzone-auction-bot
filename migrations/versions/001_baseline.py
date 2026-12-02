@@ -23,8 +23,10 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
+    # Idempotent + partial-safe: create_all(checkfirst=True) skips tables that
+    # already exist (e.g. a previous interrupted run or a pre-existing DB).
     bind = op.get_bind()
-    Base.metadata.create_all(bind)
+    Base.metadata.create_all(bind, checkfirst=True)
 
 
 def downgrade() -> None:

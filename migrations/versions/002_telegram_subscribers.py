@@ -23,17 +23,19 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
-    op.create_table(
-        "telegram_subscribers",
-        sa.Column("chat_id", sa.BigInteger(), primary_key=True),
-        sa.Column("username", sa.String(length=64), nullable=False, server_default=""),
-        sa.Column(
-            "subscribed_at",
-            sa.DateTime(timezone=True),
-            nullable=False,
-            server_default=sa.func.now(),
-        ),
-    )
+    insp = sa.inspect(op.get_bind())
+    if "telegram_subscribers" not in insp.get_table_names():
+        op.create_table(
+            "telegram_subscribers",
+            sa.Column("chat_id", sa.BigInteger(), primary_key=True),
+            sa.Column("username", sa.String(length=64), nullable=False, server_default=""),
+            sa.Column(
+                "subscribed_at",
+                sa.DateTime(timezone=True),
+                nullable=False,
+                server_default=sa.func.now(),
+            ),
+        )
     # DLQ.kind already stores the channel id; rename for clarity on backends
     # that support it, otherwise keep `kind` (repositories accept both).
     insp = sa.inspect(op.get_bind())

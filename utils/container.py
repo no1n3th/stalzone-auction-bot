@@ -85,7 +85,9 @@ class AppContainer:
 
         async def dlq_factory(payload: dict[str, Any]) -> None:
             channel = str(payload.get("channel", "unknown"))
-            entry = {k: v for k, v in payload.items() if k != "channel"}
+            # Persist only the JSON-serialisable part; large chart bytes are
+            # not replayable from a Text column and would bloat the DB.
+            entry = {k: v for k, v in payload.items() if k not in ("channel", "chart_png")}
             async with self.db.session() as session:
                 await DLQRepository(session).add(channel, entry)
 

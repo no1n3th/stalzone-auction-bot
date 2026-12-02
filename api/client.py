@@ -40,6 +40,13 @@ ITEMS_DB_REPO = "EXBO-Studio/stalzone-database"
 ITEMS_DB_REF = "main"
 GITHUB_TREE_API = f"https://api.github.com/repos/{ITEMS_DB_REPO}/git/trees/{ITEMS_DB_REF}"
 ITEMS_DB_RAW_BASE = f"https://raw.githubusercontent.com/{ITEMS_DB_REPO}/{ITEMS_DB_REF}"
+#: single-archive download used on cold start (empty SHA cache) instead of
+#: thousands of per-file raw requests
+ITEMS_DB_ZIP_URL = (
+    f"https://github.com/{ITEMS_DB_REPO}/archive/refs/heads/{ITEMS_DB_REF}.zip"
+)
+#: max concurrent per-file downloads during incremental items-db updates
+_ITEMS_DOWNLOAD_CONCURRENCY = 10
 
 
 class TokenInvalidError(Exception):
@@ -201,6 +208,77 @@ class StalcraftClient:
         category_path = "/".join(parts[2:-1])  # <category>[/<subcat>...]
         return item_id, category_path
 
+    @staticmethod
+    def _build_items_from_zip(
+        archive: bytes, cached_db: dict[str, dict[str, Any]]
+    ) -> int:
+        """Parse ``ru/items/**/*.json`` from an in-memory zip snapshot.
+
+        Used on cold start so thousands of item files arrive with a single
+        HTTP request instead of one raw.githubusercontent call per file.
+        Returns the number of items added/updated.
+        """
+        import io
+        import zipfile
+
+        updated = 0
+        try:
+            zf = zipfile.ZipFile(io.BytesIO(archive))
+        except (zipfile.BadZipFile, OSError) as exc:
+            log.warning("items_db_zip_invalid", error=str(exc))
+            return 0
+        with zf:
+            for name in zf.namelist():
+                # entries are prefixed with "<repo>-<ref>/"
+                _, _, rel = name.partition("/")
+                parsed = StalcraftClient._parse_tree_entry(rel)
+                if parsed is None:
+                    continue
+                item_id, category_path = parsed
+                try:
+                    item = json.loads(zf.read(name).decode("utf-8"))
+                except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                    continue
+                if not isinstance(item, dict):
+                    continue
+                cached_db[item_id] = {
+                    "name": _extract_item_name(item, fallback=item_id),
+                    "category": category_path,
+                    "icon_url": icon_url_for(item_id, category_path),
+                }
+                updated += 1
+        return updated
+
+    async def _download_changed_items(
+        self, downloads: list[tuple[str, str, str]], cached_db: dict[str, dict[str, Any]]
+    ) -> int:
+        """Fetch changed item JSONs with bounded concurrency; returns count."""
+        sem = asyncio.Semaphore(_ITEMS_DOWNLOAD_CONCURRENCY)
+        timeout = aiohttp.ClientTimeout(total=self.settings.api_timeout_sec)
+        done_count = 0
+
+        async def fetch(item_id: str, category_path: str, url: str) -> None:
+            nonlocal done_count
+            async with sem:
+                try:
+                    async with self.session.get(url, timeout=timeout) as resp:
+                        if resp.status != 200:
+                            return
+                        item = await resp.json(content_type=None)
+                except (TimeoutError, aiohttp.ClientError, json.JSONDecodeError):
+                    return
+            if not isinstance(item, dict):
+                return
+            cached_db[item_id] = {
+                "name": _extract_item_name(item, fallback=item_id),
+                "category": category_path,
+                "icon_url": icon_url_for(item_id, category_path),
+            }
+            done_count += 1
+
+        await asyncio.gather(*(fetch(*d) for d in downloads))
+        return done_count
+
     async def sync_items_db(self, dest: Path, sha_cache_path: Path | None = None) -> int:
         """Incrementally refresh the local items cache via the GitHub Trees API.
 
@@ -261,24 +339,23 @@ class StalcraftClient:
                 )
                 downloads.append((item_id, category_path, url))
 
-        for item_id, category_path, url in downloads:
+        cold_start = not old_sha and not cached_db
+        if cold_start and downloads:
+            # Cold start: one archive request instead of N per-file requests.
             try:
                 async with self.session.get(
-                    url, timeout=aiohttp.ClientTimeout(total=self.settings.api_timeout_sec)
+                    ITEMS_DB_ZIP_URL,
+                    timeout=aiohttp.ClientTimeout(total=max(self.settings.api_timeout_sec, 120)),
                 ) as resp:
-                    if resp.status != 200:
-                        continue
-                    item = await resp.json(content_type=None)
-            except (TimeoutError, aiohttp.ClientError, json.JSONDecodeError):
-                continue
-            if not isinstance(item, dict):
-                continue
-            name = _extract_item_name(item, fallback=item_id)
-            cached_db[item_id] = {
-                "name": name,
-                "category": category_path,
-                "icon_url": icon_url_for(item_id, category_path),
-            }
+                    resp.raise_for_status()
+                    archive = await resp.read()
+                updated = self._build_items_from_zip(archive, cached_db)
+                log.info("items_db_cold_start_zip", updated=updated)
+            except Exception as exc:
+                log.warning("items_db_zip_fallback_per_file", error=str(exc))
+                updated = await self._download_changed_items(downloads, cached_db)
+        else:
+            updated = await self._download_changed_items(downloads, cached_db)
 
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(json.dumps(cached_db, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -287,7 +364,7 @@ class StalcraftClient:
             sha_file.write_text(json.dumps(new_sha, ensure_ascii=False), encoding="utf-8")
         except OSError:
             log.warning("items_db_sha_cache_write_failed", path=str(sha_file))
-        log.info("items_db_synced", count=len(cached_db), updated=len(downloads))
+        log.info("items_db_synced", count=len(cached_db), updated=updated)
         return len(cached_db)
 
 
