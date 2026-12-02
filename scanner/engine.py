@@ -77,17 +77,18 @@ class AuctionScanner:
         """Human-readable item name from the synced items DB (falls back to id)."""
         return self.item_names.get(item_id, "")
 
-    def resolve_icon_url(self, item_id: str, category: str = "amulet") -> str:
-        """Always-resolvable EXBO icon URL for an item.
+    def resolve_icon_url(self, item_id: str, category: str | None = None) -> str | None:
+        """Exact EXBO icon URL for an item from the synced items DB paths.
 
-        Prefers the icon path already present in the local items DB / synced
-        tree (``item_icons``); otherwise builds the canonical GitHub raw URL
-        ``.../stalzone-database/main/ru/icons/<category>/<id>.png``.
+        The path stored in ``item_icons`` is the repo-relative
+        ``global/icons/artefact/<sub_category>/<id>.png`` taken verbatim from
+        the stalzone-database tree; there is NO guessed ``amulet`` fallback —
+        without a known path the icon is simply omitted (a wrong URL 404s).
         """
         stored = self.item_icons.get(item_id) or ""
-        if stored:
-            return normalize_icon_url(stored, item_id) or stored
-        return icon_url_for(item_id, category or "amulet")
+        if not stored:
+            return None
+        return normalize_icon_url(stored, item_id)
 
     async def scan_item(self, item_id: str) -> None:
         art = self.registry.get(item_id)
@@ -226,9 +227,12 @@ class AuctionScanner:
             )
             db_records_count = await history.sample_size(lot.item_id, lot.quality, lot.upgrade)
 
-        icon_url = self.resolve_icon_url(lot.item_id, getattr(ctx.artifact, "category", "amulet"))
+        icon_url = self.resolve_icon_url(lot.item_id, getattr(ctx.artifact, "category", None))
         has_chart = self.settings.chart_enabled and db_records_count > CHART_MIN_DB_RECORDS
         item_name = ctx.artifact.name or self.item_display_name(lot.item_id) or lot.item_id
+        # sharpened lot with zero sale rows for its exact (quality, upgrade)
+        # tier in the DB: the card must not show a foreign (+0) average there
+        no_db_sales = db_records_count == 0 and lot.upgrade > 0
 
         event_type = EventType.MID_LOT if is_mid else EventType.LOT
         # canonical card payload shared by every channel: Discord renders the
@@ -251,6 +255,7 @@ class AuctionScanner:
                 db_records_count=db_records_count,
                 has_own_avg=has_own_avg,
                 base_avg_price=base_avg_price,
+                no_db_sales=no_db_sales,
             ),
             "footer": footer_text(db_records_count, datetime.now(UTC)),
         }
@@ -270,6 +275,7 @@ class AuctionScanner:
                 "next_price": next_price,
                 "fee_pct": self.settings.fee_pct,
                 "db_records_count": db_records_count,
+                "no_db_sales": no_db_sales,
                 "base_avg_price": base_avg_price,
                 "has_chart": has_chart,
             },

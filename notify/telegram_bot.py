@@ -218,10 +218,6 @@ class TelegramNotifier(BaseNotifier):
             else:
                 text = escape(str(value))
             lines.append(f"{escape(label)}: <code>{text}</code>")
-        if "items" in fields:
-            lines.append(
-                f"Предметы сезона: <code>{escape(resolve_item_names(list(fields['items']), self.item_names))}</code>"
-            )
         return "\n".join(lines)[:TG_MESSAGE_LIMIT]
 
     # ---------- queue ----------

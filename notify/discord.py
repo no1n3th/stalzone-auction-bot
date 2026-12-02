@@ -234,13 +234,6 @@ class DiscordNotifier(BaseNotifier):
             for k, v in event.fields.items()
             if k not in _HIDDEN_EVENT_FIELDS and v is not None
         ]
-        if "items" in event.fields:
-            fields.append(
-                {
-                    "name": "📦 Предметы сезона",
-                    "value": resolve_item_names(event.fields["items"], item_names)[:1024],
-                }
-            )
         embed: dict[str, Any] = {
             "title": f"{style['emoji']} {event.title}",
             "description": item_name or resolve_item_name(event.item_id, item_names),
@@ -400,13 +393,15 @@ def resolve_item_names(ids: list[Any], item_names: dict[str, str] | None) -> str
     return ", ".join(resolve_item_name(i, item_names) for i in ids if str(i))
 
 #: Human-readable Russian labels for the raw machine field keys that used to
-#: leak into live season notifications ("season", "window_days", ...).
+#: leak into live season notifications ("season", "period_days", ...).
+#: Internal coefficients (``fast_adapt_weight``) and legacy technical keys
+#: (``window_days``) are NOT part of user-facing cards any more.
 EVENT_FIELD_LABELS_RU: dict[str, str] = {
     "season": "Сезон",
+    "period_days": "Период анализа",
+    "items": "Актуальные артефакты",
     "starts": "Начало сезона",
     "prewarn_days": "Предупреждение заранее",
-    "window_days": "Окно анализа",
-    "fast_adapt_weight": "Быстрая адаптация",
     "quality": "Качество",
     "upgrade": "Заточка",
     "price": "Цена выкупа",
@@ -415,6 +410,11 @@ EVENT_FIELD_LABELS_RU: dict[str, str] = {
     "drop_pct": "Падение",
     "note": "Примечание",
 }
+
+#: Technical/internal keys never shown in notification cards.
+_HIDDEN_EVENT_FIELDS = frozenset(
+    {"card", "icon_url", "chart_attached", "fast_adapt_weight", "window_days"}
+)
 
 
 def _discord_field(
