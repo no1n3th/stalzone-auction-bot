@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from typing import Any
 
 import structlog
 
 from analytics.seasonality import SeasonEngine
-from api.client import StalcraftClient
+from api.client import StalcraftClient, load_items_db_full
 from config.artifacts import ArtifactRegistry
 from config.settings import Settings
 from database.engine import Database
@@ -26,8 +27,12 @@ from notify.discord import DiscordNotifier
 from notify.feed import NotificationBus
 from scanner.filters import ScanContext, default_chain
 from utils.chart import render_price_chart
+from utils.notify_card import normalize_icon_url
 
 log = structlog.get_logger(__name__)
+
+#: minimum sale-history records in the DB to attach a price chart to a card
+CHART_MIN_DB_RECORDS = 30
 
 
 class AuctionScanner:
