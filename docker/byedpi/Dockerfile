@@ -6,7 +6,7 @@
 # --- Build stage -------------------------------------------------------------
 FROM alpine:3.20 AS build
 
-RUN apk add --no-cache gcc make musl-dev git
+RUN apk add --no-cache gcc make musl-dev linux-headers git
 
 WORKDIR /src
 RUN git clone --depth 1 https://github.com/hufrea/byedpi . \
