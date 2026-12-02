@@ -162,9 +162,17 @@ class ProfitFilter(Filter):
 
     def check(self, lot: Lot, ctx: ScanContext) -> bool:
         q, lvl = lot.quality, lot.upgrade
-        # tier-aware effective threshold (registry provider wins when wired)
+        # tier-aware effective threshold (registry provider wins when wired):
+        # tier base x liquidity matrix «Quality × Upgrade» — NET of the fee
         threshold = ctx.tier_threshold_for(lot.item_id, q, lot.price, lvl)
         avg_own = self._own_avg(ctx, q, lvl)
+        # The DB average only counts as a skip/pass reference once the ring
+        # buffer for this exact (quality, upgrade) pair holds at least
+        # min_sample_size (50) sales: below that it is statistically useless.
+        own_samples = ctx.sample(q, lvl)
+        own_avg_usable = (
+            avg_own is not None and own_samples >= ctx.min_sample_size
+        )
         if lot.upgrade > 0:
             # Sharpened lots (+1..+14 intermediates AND tracked +15) without
             # enough OWN sale statistics in the DB must never be judged by the
@@ -174,9 +182,7 @@ class ProfitFilter(Filter):
             # with samples >= min_sample_size; otherwise the lot passes only
             # via a profitable next competitor of the very same (q, lvl), and
             # is rejected outright when no such competitor exists.
-            samples = ctx.sample(q, lvl)
-            known_avg = avg_own
-            if known_avg is not None and profit_pct(known_avg, lot.price, ctx.fee) <= 0.0:
+            if own_avg_usable and profit_pct(avg_own, lot.price, ctx.fee) <= 0.0:
                 # The DB knows a real (non-stock) average for this exact
                 # (quality, upgrade) tier: a NEGATIVE/zero net profit against
                 # it disqualifies the lot outright — no inflated market
@@ -184,28 +190,39 @@ class ProfitFilter(Filter):
                 # 1.5 млн при средней БД 1.42 млн (-9.5 %) прошёл только из-за
                 # одного дорогого следующего лота на аукционе).
                 return False
-            if avg_own is None or samples < ctx.min_sample_size:
-                # insufficient own sale statistics: the lot may pass ONLY via
-                # a profitable next competitor of the very same (q, lvl)
+            if not own_avg_usable:
+                # insufficient own sale statistics (< 50 rows): the DB average
+                # is NOT used to skip/pass the lot — it may pass ONLY via a
+                # profitable next competitor of the very same (q, lvl)
                 return self._next_competitor_profitable(lot, ctx, threshold)
         if lvl == 0:
             # Base lots: legacy evaluation — own (+0) average first, then the
             # P_ref rule calibrated on the base threshold (avg0 IS the own
             # average for a +0 lot, so no cross-level leakage happens here).
             avg0 = ctx.avg(q, 0)
+            samples0 = ctx.sample(q, 0)
             # Hard ban for loss-making stock lots: when the DB knows a
-            # sufficient (+0) average and the net profit from it is NOT
-            # positive, the lot can never pass — not via P_ref(0) and not via
-            # an inflated market competitor (live bug: "Глаз бури (+0)" за
-            # 1.5 млн при средней БД 1.42 млн (-9.5 %) прошёл только из-за
-            # дорогого следующего лота на аукционе).
-            if avg0 is not None and profit_pct(avg0, lot.price, ctx.fee) <= 0.0:
-                return False
+            # SUFFICIENT (>= min_sample_size) (+0) average and the net profit
+            # from it is NOT positive, the lot can never pass — not via
+            # P_ref(0) and not via an inflated market competitor (live bug:
+            # "Глаз бури (+0)" за 1.5 млн при средней БД 1.42 млн (-9.5 %)
+            # прошёл только из-за дорогого следующего лота на аукционе).
+            if avg0 is not None and samples0 >= ctx.min_sample_size:
+                if profit_pct(avg0, lot.price, ctx.fee) <= 0.0:
+                    return False
             target = avg_own if avg_own is not None else avg0
-            if target is not None and profit_pct(target, lot.price, ctx.fee) >= threshold:
+            if (
+                target is not None
+                and samples0 >= ctx.min_sample_size
+                and profit_pct(target, lot.price, ctx.fee) >= threshold
+            ):
                 return True
             base_threshold = ctx.tier_threshold_for(lot.item_id, q, lot.price, 0)
-            p0 = p_ref(avg0, ctx.fee, base_threshold) if avg0 is not None else None
+            p0 = (
+                p_ref(avg0, ctx.fee, base_threshold)
+                if avg0 is not None and samples0 >= ctx.min_sample_size
+                else None
+            )
             if p0 is not None and lot.price <= p0:
                 return True
             return self._next_competitor_profitable(lot, ctx, threshold)
@@ -217,15 +234,9 @@ class ProfitFilter(Filter):
         # produced junk notifications like "Солнце (+10)" за 495 000 руб. при
         # следующем лоте 495 555 руб. (-4.9% профита!) — such lots are now
         # rejected unless their own stats or a profitable same-level
-        # competitor clear the raised x1.6 threshold.
-        if avg_own is not None:
+        # competitor clear the raised liquidity-matrix threshold.
+        if own_avg_usable:
             own_profit = profit_pct(avg_own, lot.price, ctx.fee)
-            # Hard ban on loss-making lots: when the DB knows a sufficient
-            # own average for this exact (quality, upgrade), a NEGATIVE net
-            # profit against it disqualifies the lot outright — no market
-            # competitor can rescue it.
-            if own_profit <= 0.0:
-                return False
             if own_profit >= threshold:
                 return True
         return self._next_competitor_profitable(lot, ctx, threshold)
@@ -278,12 +289,32 @@ class ProfitFilter(Filter):
         return [float(group_min)] if group_min is not None else []
 
     @staticmethod
-    def _next_competitor_profitable(lot: Lot, ctx: ScanContext, threshold: float) -> bool:
+    def _next_competitor(lot: Lot, ctx: ScanContext) -> float | None:
+        """Next (second cheapest) live buyout of the very same group.
+
+        ``None`` when no competitor above this lot exists on the auction.
+        """
         group = sorted(ProfitFilter._own_level_prices(ctx, lot))
         others = [p for p in group if p > lot.price]
-        if not others:
+        return others[0] if others else None
+
+    @staticmethod
+    def _next_competitor_profitable(lot: Lot, ctx: ScanContext, threshold: float) -> bool:
+        """Market path: the next competitor must clear the NET threshold.
+
+        Strict rules (live bug: "Солнце (+10)" за 495 000 прошла из-за
+        следующего лота 495 555 — профит -4.9 %): when a next competitor of
+        the very same ``(quality, upgrade)`` pair exists, its net profit
+        ``profit_pct(next_price, lot.price, fee)`` must be STRICTLY positive
+        and at least ``threshold`` — lots whose next lot sits at (or below)
+        their own price, or only ``-5.0 %`` away, never pass here, and the
+        DB average can no longer rescue them either.
+        """
+        nxt = ProfitFilter._next_competitor(lot, ctx)
+        if nxt is None:
             return False
-        return profit_pct(others[0], lot.price, ctx.fee) >= threshold
+        net = profit_pct(nxt, lot.price, ctx.fee)
+        return net > 0.0 and net >= threshold
 
 
 def default_chain() -> list[Filter]:

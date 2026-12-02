@@ -31,6 +31,7 @@ from scanner.filters import ProfitFilter, ScanContext, default_chain
 from utils.chart import MIN_CHART_BUCKETS, aggregate_price_buckets, render_price_chart
 from utils.notify_card import (
     LOT_CARD_TITLE,
+    artifact_icon_url,
     build_lot_card_fields,
     footer_text,
     icon_url_for,
@@ -43,6 +44,56 @@ log = structlog.get_logger(__name__)
 
 #: minimum sale-history records in the DB to attach a price chart to a card
 CHART_MIN_DB_RECORDS = 30
+
+#: Fallback artefact icon sub-category used when neither ``icon_category``
+#: nor the synced GitHub tree knows the exact folder for an item id.
+DEFAULT_ICON_CATEGORY = "other_arts"
+
+#: Curated id -> sub-category map for the tracked artefacts, taken verbatim
+#: from the EXBO-Studio/stalzone-database tree
+#: (``global/icons/artefact/{sub}/{id}.png``). Used as the last-resort
+#: fallback in :meth:`AuctionScanner.resolve_icon_url` so even an item that
+#: is missing both from the registry config and from the synced items-db
+#: cache still gets its exact icon folder instead of a guaranteed-404 guess.
+ICON_CATEGORY_BY_ID: dict[str, str] = {
+    # --- biochemical (1) ---
+    "y5vw": "biochemical",
+    # --- electrophysical (1) ---
+    "y5m3": "electrophysical",
+    # --- other_arts (102) ---
+    "9n7z": "other_arts", "4lml": "other_arts", "wg53": "other_arts", "y5w3": "other_arts", "kqgy": "other_arts",
+    "y5k0": "other_arts", "wglp": "other_arts", "rn1z": "other_arts", "j3p6": "other_arts", "qodk": "other_arts",
+    "jkq7": "other_arts", "ljn2": "other_arts", "5rd1": "other_arts", "ljpq": "other_arts", "g34p": "other_arts",
+    "5rwq": "other_arts", "gyq5": "other_arts", "kqr0": "other_arts", "qo06": "other_arts", "y5jk": "other_arts",
+    "qoq6": "other_arts", "wgwz": "other_arts", "7z77": "other_arts", "k3rv": "other_arts", "q10k": "other_arts",
+    "6goy": "other_arts", "49zn": "other_arts", "jky6": "other_arts", "w4jo": "other_arts", "wgko": "other_arts",
+    "gy06": "other_arts", "5r5g": "other_arts", "lj0j": "other_arts", "4lpo": "other_arts", "5rg1": "other_arts",
+    "kqoj": "other_arts", "y5ro": "other_arts", "qo59": "other_arts", "wgzd": "other_arts", "zypm": "other_arts",
+    "5rzo": "other_arts", "q1lk": "other_arts", "yq3o": "other_arts", "w4no": "other_arts", "zyrm": "other_arts",
+    "gyg5": "other_arts", "y5yw": "other_arts", "5rpq": "other_arts", "ljrj": "other_arts", "4l7p": "other_arts",
+    "jkml": "other_arts", "j306": "other_arts", "rnkl": "other_arts", "zjzn": "other_arts", "k3yv": "other_arts",
+    "gy7p": "other_arts", "kq4v": "other_arts", "04yr": "other_arts", "qokj": "other_arts", "kqp0": "other_arts",
+    "rnvg": "other_arts", "jkj4": "other_arts", "zy7y": "other_arts", "1kdg": "other_arts", "y54z": "other_arts",
+    "wg3p": "other_arts", "4lkp": "other_arts", "wgr3": "other_arts", "gyln": "other_arts", "zyqk": "other_arts",
+    "qo94": "other_arts", "4lrn": "other_arts", "5rm0": "other_arts", "kqj3": "other_arts", "4l1r": "other_arts",
+    "51l0": "other_arts", "zymn": "other_arts", "1kw1": "other_arts", "zyo9": "other_arts", "gyjg": "other_arts",
+    "5r04": "other_arts", "9nml": "other_arts", "zyv9": "other_arts", "1k96": "other_arts", "9nd0": "other_arts",
+    "gyn0": "other_arts", "zy32": "other_arts", "9n1w": "other_arts", "9nvy": "other_arts", "wg62": "other_arts",
+    "gyv6": "other_arts", "1k4q": "other_arts", "gypg": "other_arts", "5r34": "other_arts", "gy10": "other_arts",
+    "wgvd": "other_arts", "zyly": "other_arts", "1kv2": "other_arts", "5rog": "other_arts", "y5nz": "other_arts",
+    "zyw2": "other_arts", "p6qz2": "other_arts",
+}
+
+
+def icon_category_for_id(item_id: str) -> str:
+    """Best-effort artefact icon sub-category for a bare item id.
+
+    Checks the curated :data:`ICON_CATEGORY_BY_ID` map case-insensitively;
+    falls back to ``other_arts`` (the generic artefact folder) so the built
+    URL always points at a real repository directory.
+    """
+    lowered = str(item_id or "").strip().lower()
+    return ICON_CATEGORY_BY_ID.get(lowered, DEFAULT_ICON_CATEGORY)
 
 
 class AuctionScanner:

@@ -209,6 +209,33 @@ def artifact_icon_path(item_id: str, sub_category: str) -> str:
     return f"{ARTEFACT_ICON_DIR}/{sub_category}/{item_id}.png"
 
 
+#: Full raw base for artefact icons: every artefact icon URL is built as
+#: ``{ARTEFACT_ICONS_RAW_BASE}/{sub_category}/{item_id}.png`` directly from
+#: the ``icon_category`` declared in ``config/artifacts.yaml`` — no GitHub
+#: items-db sync has to complete first (icons work from millisecond zero).
+ARTEFACT_ICONS_RAW_BASE = (
+    f"https://raw.githubusercontent.com/{EXBO_REPO}/{EXBO_REF}/{ARTEFACT_ICON_DIR}"
+)
+
+
+def artifact_icon_url(item_id: str, sub_category: str) -> str:
+    """Direct raw artefact icon URL assembled from the sub-category folder.
+
+    ``artifact_icon_url("04yr", "biochemical")`` ->
+    ``https://raw.githubusercontent.com/EXBO-Studio/stalzone-database/main/
+    global/icons/artefact/biochemical/04yr.png``
+
+    The five valid sub-categories are ``biochemical`` / ``electrophysical`` /
+    ``gravity`` / ``other_arts`` / ``thermal``; an unknown/empty one falls
+    back to ``other_arts`` so the URL still points at a real repository
+    folder instead of producing a guaranteed 404.
+    """
+    sub = str(sub_category or "").strip().lower()
+    if sub not in ARTEFACT_SUBCATEGORIES:
+        sub = "other_arts"
+    return f"{ARTEFACT_ICONS_RAW_BASE}/{sub}/{item_id}.png"
+
+
 def resolve_artifact_icon_path(
     item_id: str, tree_paths: list[str] | set[str] | None = None
 ) -> str:
@@ -281,6 +308,7 @@ def build_lot_card_fields(
     has_own_avg: bool = True,
     base_avg_price: float | None = None,
     no_db_sales: bool = False,
+    min_sample_size: int | None = None,
 ) -> list[dict[str, Any]]:
     """Strictly ordered Discord-embed fields for a profitable lot card.
 
@@ -288,6 +316,12 @@ def build_lot_card_fields(
     in the DB for their exact ``(quality, upgrade)`` tier: the displayed
     average would really be somebody else's (stock +0) number, so the card
     shows ``Н/Д (нет продаж)`` instead of a misleading price.
+
+    ``min_sample_size`` (ring-buffer size, 50 by default) gates the DB
+    average: while a group collected fewer than ``min_sample_size`` sales,
+    its ``avg_price`` is statistically meaningless and must not be rendered
+    as a real baseline — the card shows ``Н/Д (нет продаж)`` at 0 rows and
+    ``Н/Д (база: X/50)`` for a partially filled buffer.
     """
     fee_fmt = f"{fee_pct:g}"
     profit_next: float | None = None
@@ -304,13 +338,22 @@ def build_lot_card_fields(
         profit_next_value = "—"
 
     avg_value = f"{money(avg_price)} руб." if avg_price is not None else "Н/Д"
-    missing_own_stats = upgrade > 0 and (no_db_sales or not has_own_avg)
+    samples = int(db_records_count or 0)
+    insufficient = min_sample_size is not None and samples < int(min_sample_size)
+    missing_own_stats = upgrade > 0 and (no_db_sales or not has_own_avg or insufficient)
     if missing_own_stats:
         # zero DB rows / insufficient own sale statistics for this exact
         # (quality, upgrade) tier: any inherited average belongs to the stock
         # (+0) group, never to this sharpening — show an explicit "no sales"
-        # marker instead of somebody else's price.
-        avg_value = "Н/Д (нет продаж)"
+        # marker instead of somebody else's price. A partially filled ring
+        # buffer (1..min_sample_size-1 rows) renders its progress marker
+        # "Н/Д (база: X/50)": the DB average is NOT used until exactly 50
+        # sales are collected.
+        avg_value = (
+            "Н/Д (нет продаж)"
+            if samples <= 0
+            else f"Н/Д (база: {samples}/{int(min_sample_size or 0)})"
+        )
 
     # Upgraded lots (+1..+15) without their own sale history must NEVER get
     # the stock (+0) average rendered as their own profit line: live cards

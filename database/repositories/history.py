@@ -34,6 +34,21 @@ def _wavg(pairs: Sequence[tuple[float, int]]) -> float:
     return sum(p * a for p, a in pairs) / total
 
 
+#: Outlier bounds relative to the group median: a sale above ``2.5 x`` or
+#: below ``0.25 x`` the median is considered nonsense (live bug: 5 000 000 at
+#: a 100 000 median) and gets evicted from the ring buffer BEFORE the oldest
+#: rows, and clipped out of every robust average.
+OUTLIER_HIGH_MULT: float = 2.5
+OUTLIER_LOW_MULT: float = 0.25
+
+
+def _is_outlier(price: float, median: float) -> bool:
+    """True when ``price`` deviates absurdly from the group median."""
+    if median <= 0:
+        return False
+    return price > OUTLIER_HIGH_MULT * median or price < OUTLIER_LOW_MULT * median
+
+
 def _robust_avg(prices: list[float], amounts: list[int] | None = None) -> float | None:
     """Outlier-resistant average price for one ``(item, quality, upgrade)`` group.
 
@@ -41,10 +56,13 @@ def _robust_avg(prices: list[float], amounts: list[int] | None = None) -> float 
     ``100 000``) dragged the DB average to millions and produced absurd
     ``+5000 %`` profit notifications. Rules:
 
-    * ``>= 4`` records — Tukey fence: drop points outside
-      ``[Q1 - 1.5*IQR, Q3 + 1.5*IQR]`` AND anything above ``3 x median``;
-      weighted-average the survivors (fall back to the median when the filter
-      would remove everything);
+    * first pass — clip hard anomalies against the median: anything above
+      ``2.5 x median`` or below ``0.25 x median`` (5 000 000 at a 100 000
+      median) never contributes to the average;
+    * ``>= 4`` records — additionally apply the Tukey fence: drop points
+      outside ``[Q1 - 1.5*IQR, Q3 + 1.5*IQR]`` AND anything above ``3 x
+      median``; weighted-average the survivors (fall back to the median when
+      the filter would remove everything);
     * ``2-3`` records — plain median (too few points to trust IQR);
     * ``1`` record — its own price.
     """
@@ -58,8 +76,13 @@ def _robust_avg(prices: list[float], amounts: list[int] | None = None) -> float 
         return pairs[0][0]
     vals = sorted(p for p, _ in pairs)
     med = _percentile(vals, 0.5)
+    # Anomaly-first clipping: gross median-deviants are cut before any of the
+    # other rules get a chance to weigh them in.
+    pairs = [pa for pa in pairs if not _is_outlier(pa[0], med)] or pairs
     if n <= 3:
-        return med
+        return _median([p for p, _ in pairs])
+    vals = sorted(p for p, _ in pairs)
+    med = _percentile(vals, 0.5)
     q1 = _percentile(vals, 0.25)
     q3 = _percentile(vals, 0.75)
     iqr = q3 - q1
@@ -109,9 +132,14 @@ class HistoryRepository:
         return row
 
     async def _enforce_cap(self, item_id: str, quality: int, upgrade: int) -> None:
-        """Ring buffer: keep at most N rows per (item, quality, upgrade).
+        """Ring buffer: keep at most N (50) rows per (item, quality, upgrade).
 
-        FIFO eviction by default; in cheapest_only mode evict the priciest rows.
+        Eviction priority (live bug: a single 5 000 000 overpay survived while
+        honest old sales rotated out): **anomalous prices first** — any row
+        above ``2.5 x`` or below ``0.25 x`` the group median is nonsense and
+        gets deleted before anything else; only when no anomalies remain are
+        the oldest rows evicted (FIFO by sale time). ``cheapest_only`` mode
+        still prefers the priciest rows after the anomaly pass.
         """
         count = await self.session.scalar(
             select(func.count(AuctionHistoryRow.id)).where(
@@ -123,26 +151,43 @@ class HistoryRepository:
         excess = (count or 0) - self.rows_per_item
         if excess <= 0:
             return
-        order = (
-            AuctionHistoryRow.price.desc()
-            if self.cheapest_only
-            else AuctionHistoryRow.created_at.asc()
-        )
-        stale_ids = (
-            await self.session.scalars(
-                select(AuctionHistoryRow.id)
-                .where(
+        rows = (
+            await self.session.execute(
+                select(
+                    AuctionHistoryRow.id,
+                    AuctionHistoryRow.price,
+                    AuctionHistoryRow.created_at,
+                ).where(
                     AuctionHistoryRow.item_id == item_id,
                     AuctionHistoryRow.quality == quality,
                     AuctionHistoryRow.upgrade == upgrade,
                 )
-                .order_by(order, AuctionHistoryRow.id.asc())
-                .limit(excess)
             )
         ).all()
-        if stale_ids:
+        med = _median([float(p) for _, p, _ in rows])
+        anomalous = [int(rid) for rid, p, _ in rows if _is_outlier(float(p), med)]
+        doomed: list[int] = []
+        if anomalous:
+            # price-descending inside the anomaly set: the wildest junk dies first
+            price_by_id = {int(rid): float(p) for rid, p, _ in rows}
+            anomalous.sort(key=lambda rid: -price_by_id.get(rid, 0.0))
+            doomed.extend(anomalous[:excess])
+        remaining = excess - len(doomed)
+        if remaining > 0:
+            rest = [r for r in rows if int(r[0]) not in set(doomed)]
+            if self.cheapest_only:
+                rest.sort(key=lambda r: (-float(r[1]), r[0]))
+            else:
+                rest.sort(
+                    key=lambda r: (
+                        r[2] or datetime.min.replace(tzinfo=UTC),
+                        int(r[0]),
+                    )
+                )
+            doomed.extend(int(rid) for rid, *_ in rest[:remaining])
+        if doomed:
             await self.session.execute(
-                delete(AuctionHistoryRow).where(AuctionHistoryRow.id.in_(stale_ids))
+                delete(AuctionHistoryRow).where(AuctionHistoryRow.id.in_(doomed))
             )
 
     async def bulk_insert(self, rows: Sequence[dict[str, Any]]) -> int:

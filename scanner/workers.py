@@ -43,6 +43,8 @@ async def config_reload_worker(container: Any, stop: asyncio.Event) -> None:
 async def history_sync_worker(container: Any, stop: asyncio.Event) -> None:
     """Periodically pull sales history for tracked items into the ring buffer."""
     settings = container.settings
+    from models.lot import parse_ptn
+
     while not stop.is_set():
         for item_id in container.artifacts.ids():
             if stop.is_set():
@@ -54,11 +56,24 @@ async def history_sync_worker(container: Any, stop: asyncio.Event) -> None:
                 rows = []
                 for entry in raw:
                     extra = entry.get("additional") or {}
+                    # STRICT ptn parsing: stock rows carry no ptn at all (or
+                    # exactly 0); a non-numeric / out-of-range value marks the
+                    # record as foreign garbage. Such rows are DROPPED here —
+                    # never silently coerced to +0, which used to pollute the
+                    # stock (+0) sale history with somebody else's prices.
+                    upgrade = parse_ptn(extra["ptn"] if "ptn" in extra else entry.get("upgrade"))
+                    if upgrade is None:
+                        log.debug(
+                            "history_row_ptn_invalid_dropped",
+                            item_id=item_id,
+                            ptn=extra.get("ptn", entry.get("upgrade")),
+                        )
+                        continue
                     rows.append(
                         {
                             "item_id": item_id,
                             "quality": int(extra.get("qlt", entry.get("quality", 0)) or 0),
-                            "upgrade": int(extra.get("ptn", entry.get("upgrade", 0)) or 0),
+                            "upgrade": upgrade,
                             "price": float(entry.get("price", 0) or 0),
                             "amount": int(entry.get("amount", 1) or 1),
                             "source": "history",
