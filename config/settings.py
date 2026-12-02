@@ -14,6 +14,11 @@ DEFAULT_BASE_API_URL = "https://eapi.stalzone.com"
 DEMO_BASE_API_URL = "https://dapi.stalzone.com"
 EXBO_TOKEN_URL = "https://exbo.net/oauth/token"
 
+
+class ConfigurationError(RuntimeError):
+    """Raised when the runtime configuration is unusable (fail fast at startup)."""
+
+
 QUALITY_NAMES: dict[int, str] = {
     0: "Обычная",
     1: "Необычная",
@@ -42,8 +47,8 @@ class Settings(BaseSettings):
     auth_method: Literal["secret", "token"] = "secret"
     exbo_url: str = EXBO_TOKEN_URL  # only used when auth_method == "token"
     api_compatibility: Literal["stalzone", "stalcraft"] = "stalzone"
-    auction_lots_path: str = "/auction/{item}/lots"
-    auction_history_path: str = "/auction/{item}/history"
+    auction_lots_path_tpl: str = "/auction/{item}/lots"
+    auction_history_path_tpl: str = "/auction/{item}/history"
     api_timeout_sec: float = 15.0
     api_max_retries: int = 3
     scan_max_pages: int = 3
@@ -163,25 +168,42 @@ class Settings(BaseSettings):
                     continue
         return out
 
+    @property
+    def is_demo_mode(self) -> bool:
+        """Public demo API access does not require registered app credentials."""
+        return self.base_api_url.rstrip("/").lower() == DEMO_BASE_API_URL.lower()
+
     def validate_api_credentials(self) -> None:
         """Fail fast when the API app credentials are missing.
 
         Without a registered application (Client-Id / Client-Secret issued by
         the Stalzone API Management Telegram bot via /newapp) the scanner
-        cannot fetch any auction data, so starting is pointless.
+        cannot fetch any auction data, so starting is pointless. The public
+        demo endpoint (``dapi.stalzone.com``) is exempt from this check.
         """
+        if self.is_demo_mode:
+            return
         if not self.client_id or not self.client_secret:
-            raise SystemExit(
+            raise ConfigurationError(
                 "CLIENT_ID / CLIENT_SECRET are not set: register an application "
                 "with the Stalzone API Management Telegram bot (/newapp, EXBO account), "
                 "put Client-Id and Client-Secret into .env. "
                 f"For a smoke test without registration use the demo API: "
-                f"BASE_API_URL={self.demo_base_api_url} with demo tokens."
+                f"BASE_API_URL={DEMO_BASE_API_URL} with public demo tokens."
             )
 
     def resolve_path(self, p: str) -> Path:
         path = Path(p)
         return path if path.is_absolute() else BASE_DIR / path
+
+    # --- auction endpoint paths (region-prefixed, item ids are case-sensitive) ---
+    def auction_lots_path(self, item_id: str) -> str:
+        """Relative API path for the active lots of an item."""
+        return f"/{self.region}" + self.auction_lots_path_tpl.format(item=item_id)
+
+    def auction_history_path(self, item_id: str) -> str:
+        """Relative API path for the sales history of an item."""
+        return f"/{self.region}" + self.auction_history_path_tpl.format(item=item_id)
 
 
 @lru_cache
