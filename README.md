@@ -1,4 +1,4 @@
-# Stalzone Auction Bot
+﻿# Stalzone Auction Bot
 
 Асинхронный headless-бот мониторинга аукциона **STALCRAFT: X**: взвешенный сканер лотов по тирам ликвидности, кольцевой буфер истории продаж, поиск недооценённых лотов (включая промежуточные заточки +2…+14), мета-аналитика, сезонность и уведомления в **Discord** и **Telegram**.
 
@@ -47,7 +47,7 @@ docker compose --profile byedpi up -d --build
 ```bash
 pip install -r requirements-dev.txt
 ruff check . && black --check . && mypy .    # линтеры, строгая типизация
-pytest                                       # 261 тест, порог покрытия 85%
+pytest                                       # 285 тестов, порог покрытия 85%
 ```
 
 ## Структура
