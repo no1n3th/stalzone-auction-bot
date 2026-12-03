@@ -249,6 +249,8 @@ class DiscordNotifier(BaseNotifier):
                     for f in card.get("fields", [])
                 ],
             }
+            if card.get("icon_url"):
+                embed_card["thumbnail"] = {"url": str(card["icon_url"])}
             if card.get("footer"):
                 embed_card["footer"] = {"text": str(card["footer"])}
             return embed_card
