@@ -1107,7 +1107,7 @@ async def test_container_stop_flushes_undrained_queue_items_to_dlq(tmp_path) -> 
 
 async def test_publish_events_suppresses_meta_duplicates_within_cooldown(session_factory) -> None:
     from types import SimpleNamespace
-    from database.repositories.misc import NotificationLogRepository
+    from database.repositories.misc import NotificationsRepository
     from models.events import EventType, NotificationEvent
     from notify.bus import NotificationBus
     from scanner.workers import _publish_events
@@ -1132,4 +1132,4 @@ async def test_publish_events_suppresses_meta_duplicates_within_cooldown(session
     await _publish_events(container, [ev])
     await _publish_events(container, [ev])
     async with session_factory() as ses:
-        assert await NotificationLogRepository(ses).count_since(EventType.META_DUMP.value, "y5vw", minutes=180) == 1
+        assert await NotificationsRepository(ses).count_since(EventType.META_DUMP.value, "y5vw", minutes=180) == 1

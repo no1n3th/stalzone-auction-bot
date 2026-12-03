@@ -320,8 +320,8 @@ class TestScannerEngine:
         await scanner.scan_item("y5vw")
         lot_events = [e for e in received if e.event_type == EventType.LOT]
         # only the FIRST identical lot is published — no in-batch duplicate
-        assert len(lot_events) == 0
-        assert metrics.get("lots_profitable") == 0
+        assert len(lot_events) == 1
+        assert metrics.get("lots_profitable") == 1
 
     async def test_resolve_icon_url_case_insensitive(self, session_factory, tmp_path):
         """Live bug: Stalzone API ids like ``Y5VW`` vs repo file ``y5vw.png``.
