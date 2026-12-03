@@ -90,6 +90,7 @@ class DiscordNotifier(BaseNotifier):
         self.template = Template(template_file.read_text(encoding="utf-8"))
         self._sent = 0
         self._failed = 0
+        self.item_names: dict[str, str] = {}
         # --- proxy pool (DPI bypass) for notification traffic only ---
         try:
             from aiohttp_socks import ProxyConnector, ProxyError
@@ -212,9 +213,6 @@ class DiscordNotifier(BaseNotifier):
         embed.pop("_rendered", None)
         return embed
 
-    #: item_id -> RU name map (wired by the container; empty DB is a safe no-op)
-    item_names: dict[str, str] = {}
-
     def render_event(self, event: NotificationEvent, item_name: str = "") -> dict[str, Any]:
         """BaseNotifier hook: Discord renders events as rich embeds."""
         icon_url = event.fields.get("icon_url") if isinstance(event.fields, dict) else None
@@ -323,8 +321,8 @@ class DiscordNotifier(BaseNotifier):
             return True
         ok = True
         for hook in hooks:
-            body = {"embeds": [payload["embed"]]}
-            attempts_left = 2  # up to 2 real retries after a 429 before DLQ
+            body = {"embeds": [payload["embed"]], "allowed_mentions": {"parse": []}}
+            attempts_left = 2  # up to 2 real retries after 429/5xx before DLQ
             net_attempts = max(1, len(self.rotator.proxies)) if self.rotator.enabled else 1
             while True:
                 try:
@@ -346,7 +344,12 @@ class DiscordNotifier(BaseNotifier):
                         if resp.status == 429 and attempts_left > 0:
                             retry_after = await self._extract_retry_after(resp)
                             log.warning("discord_429_wait", retry_after=retry_after)
-                            await asyncio.sleep(min(retry_after, 30.0))
+                            await asyncio.sleep(min(max(retry_after, 0.1), 30.0))
+                            attempts_left -= 1
+                            continue
+                        if resp.status >= 500 and attempts_left > 0:
+                            log.warning("discord_5xx_retry", status=resp.status)
+                            await asyncio.sleep(1.0)
                             attempts_left -= 1
                             continue
                         if resp.status >= 400:
@@ -400,10 +403,6 @@ class DiscordNotifier(BaseNotifier):
             else:
                 failed += 1
         return sent, failed
-
-
-#: Technical / internal event fields never shown to channel subscribers.
-_HIDDEN_EVENT_FIELDS = frozenset({"card", "icon_url", "chart_attached"})
 
 
 def _fallback_artifact_names() -> dict[str, str]:

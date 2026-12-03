@@ -65,7 +65,7 @@ class TestRingBuffer:
     async def test_ring_buffer_capacity_is_50(self, session):
         repo = HistoryRepository(session)  # default rows_per_item == 50
         assert repo.rows_per_item == 500
-        await _fill(repo, prices=list(range(1, 511)))  # 60 honest sales
+        await _fill(repo, prices=list(range(1000, 1510)))  # 60 honest sales
         assert await repo.sample_size("a", 4, 0) == 500
         # FIFO tail survives: the last 50 prices (11..60)
         rows = (
@@ -74,7 +74,7 @@ class TestRingBuffer:
             )
         ).all()
         prices = sorted(float(p) for (p,) in rows)
-        assert prices[0] == 11.0 and prices[-1] == 510.0
+        assert prices[0] == 1010.0 and prices[-1] == 1509.0
 
     async def test_cheapest_only_mode(self, session):
         repo = HistoryRepository(session, rows_per_item=3, cheapest_only=True)
