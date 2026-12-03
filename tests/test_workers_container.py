@@ -1103,3 +1103,33 @@ async def test_container_stop_flushes_undrained_queue_items_to_dlq(tmp_path) -> 
             assert await DLQRepository(ses).count_pending() == 3
     finally:
         await c.db.close()
+
+
+async def test_publish_events_suppresses_meta_duplicates_within_cooldown(session_factory) -> None:
+    from types import SimpleNamespace
+    from database.repositories.misc import NotificationRepository
+    from models.events import EventType, NotificationEvent
+    from notify.bus import NotificationBus
+    from scanner.workers import _publish_events
+
+    class FakeDB:
+        def session(self):
+            factory = session_factory
+            class _CM:
+                async def __aenter__(self):
+                    self.s = factory()
+                    return self.s
+                async def __aexit__(self, *a):
+                    await self.s.commit()
+                    await self.s.close()
+                    return False
+            return _CM()
+
+    db = FakeDB()
+    bus = NotificationBus(db)
+    container = SimpleNamespace(db=db, bus=bus, notifiers=[], item_names={"y5vw": "????????"})
+    ev = NotificationEvent(event_type=EventType.META_DUMP, item_id="y5vw", title="Dump")
+    await _publish_events(container, [ev])
+    await _publish_events(container, [ev])
+    async with session_factory() as ses:
+        assert await NotificationRepository(ses).count_since(EventType.META_DUMP.value, "y5vw", minutes=180) == 1

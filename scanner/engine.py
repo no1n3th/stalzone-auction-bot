@@ -521,8 +521,14 @@ class AuctionScanner:
                 self.preseason_provider, item_id, quality, upgrade, price
             )
             if event is not None:
+                from database.repositories.misc import NotificationRepository
                 from utils.fanout import publish_and_fanout
 
+                async with self.db.session() as session:
+                    if await NotificationRepository(session).count_since(
+                        event.event_type.value, item_id, minutes=180
+                    ) > 0:
+                        continue
                 self.metrics.inc("seasonal_events")
                 name = self.item_display_name(item_id)
                 enqueue_key = event.lot_signature or f"dip:{item_id}:{quality}:{upgrade}"
