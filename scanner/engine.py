@@ -11,7 +11,7 @@ from typing import Any
 import structlog
 
 from analytics.seasonality import SeasonEngine
-from api.client import StalcraftClient
+from api.client import StalzoneClient
 from config.artifacts import ArtifactRegistry
 from config.settings import Settings
 from database.engine import Database
@@ -87,7 +87,7 @@ class AuctionScanner:
         self,
         settings: Settings,
         db: Database,
-        client: StalcraftClient,
+        client: StalzoneClient,
         registry: ArtifactRegistry,
         seasons: SeasonEngine,
         bus: NotificationBus,

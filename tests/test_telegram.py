@@ -358,7 +358,7 @@ class TestSubscribeCommand:
     async def test_correct_secret_subscribs_chat(self) -> None:
         answer, calls = await self._run_handler("s3cret")
         assert "✅" in answer
-        assert calls ==
+        assert calls == [1]
 
 
 class TestSubscribePrivateAndExceptionsT14:
