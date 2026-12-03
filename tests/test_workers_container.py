@@ -1045,3 +1045,32 @@ def test_icon_categories_json_consistent_with_artifacts_yaml() -> None:
         expected = entry.get("icon_category")
         if expected:
             assert icon_category_for_id(iid) == expected
+
+
+async def test_publish_and_fanout_isolates_channel_failures() -> None:
+    from models.events import EventType, NotificationEvent
+    from utils.fanout import publish_and_fanout
+
+    received: list[str] = []
+
+    class FakeBus:
+        async def publish(self, ev) -> None:
+            pass
+
+    class FailingNotifier:
+        channel = "discord"
+        def render_event(self, ev, item_name: str = "") -> str:
+            raise RuntimeError("boom")
+        async def enqueue(self, key: str, renderable: str, detected_at) -> None:
+            pass
+
+    class OkNotifier:
+        channel = "telegram"
+        def render_event(self, ev, item_name: str = "") -> str:
+            return ev.title
+        async def enqueue(self, key: str, renderable: str, detected_at) -> None:
+            received.append(renderable)
+
+    ev = NotificationEvent(event_type=EventType.SEASON_START, item_id="y5vw", title="IsolatedOK")
+    await publish_and_fanout(FakeBus(), [FailingNotifier(), OkNotifier()], ev)
+    assert received == ["IsolatedOK"]
