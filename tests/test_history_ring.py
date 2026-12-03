@@ -65,8 +65,8 @@ class TestRingBuffer:
     async def test_ring_buffer_capacity_is_50(self, session):
         repo = HistoryRepository(session)  # default rows_per_item == 50
         assert repo.rows_per_item == 500
-        await _fill(repo, prices=list(range(1, 61)))  # 60 honest sales
-        assert await repo.sample_size("a", 4, 0) == 60
+        await _fill(repo, prices=list(range(1, 511)))  # 60 honest sales
+        assert await repo.sample_size("a", 4, 0) == 500
         # FIFO tail survives: the last 50 prices (11..60)
         rows = (
             await repo.session.execute(
@@ -74,7 +74,7 @@ class TestRingBuffer:
             )
         ).all()
         prices = sorted(float(p) for (p,) in rows)
-        assert prices[0] == 11.0 and prices[-1] == 60.0
+        assert prices[0] == 11.0 and prices[-1] == 510.0
 
     async def test_cheapest_only_mode(self, session):
         repo = HistoryRepository(session, rows_per_item=3, cheapest_only=True)
@@ -262,3 +262,28 @@ class TestPriceCacheMonotonicity:
         assert cache[(4, 15)] == pytest.approx(301.25)
         assert cache[(4, 14)] == pytest.approx(301.25)
         assert cache[(4, 13)] == pytest.approx(301.25)
+
+
+class TestHistoryNaturalDedupT4:
+    async def test_bulk_insert_deduplicates_identical_rows_in_same_batch(self, session) -> None:
+        from datetime import UTC, datetime
+        from database.repositories.history import HistoryRepository
+
+        repo = HistoryRepository(session)
+        ts = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
+        rows = [
+            {"item_id": "y5vw", "quality": 4, "upgrade": 0, "price": 500_000.0, "created_at": ts},
+            {"item_id": "y5vw", "quality": 4, "upgrade": 0, "price": 500_000.0, "created_at": ts},
+        ]
+        await repo.bulk_insert(rows)
+        assert await repo.sample_size("y5vw", 4, 0) == 1
+
+    async def test_add_sale_twice_with_identical_key_stores_once(self, session) -> None:
+        from datetime import UTC, datetime
+        from database.repositories.history import HistoryRepository
+
+        repo = HistoryRepository(session)
+        ts = datetime(2026, 12, 1, 13, 0, 0, tzinfo=UTC)
+        await repo.add_sale("y5vw", 4, 0, 600_000.0, created_at=ts)
+        await repo.add_sale("y5vw", 4, 0, 600_000.0, created_at=ts)
+        assert await repo.sample_size("y5vw", 4, 0) == 1

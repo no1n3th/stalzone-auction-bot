@@ -82,6 +82,10 @@ async def history_sync_worker(container: Any, stop: asyncio.Event) -> None:
                         from datetime import datetime
                         with contextlib.suppress(ValueError):
                             created_at = datetime.fromisoformat(raw_time.replace("Z", "+00:00"))
+                    if created_at is None:
+                        if getattr(container, "metrics", None) is not None:
+                            container.metrics.inc("history_rows_no_time_dropped")
+                        continue
                     raw_price = float(entry.get("price", 0) or 0)
                     if not math.isfinite(raw_price) or raw_price <= 0 or raw_price > 10_000_000_000:
                         continue

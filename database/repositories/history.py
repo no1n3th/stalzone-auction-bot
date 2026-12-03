@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import itertools
-_ADD_SALE_SEQ = itertools.count(1)
 
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
@@ -140,19 +138,24 @@ class HistoryRepository:
         source: str = "history",
         created_at: datetime | None = None,
     ) -> AuctionHistoryRow:
-        row = AuctionHistoryRow(
-            item_id=item_id,
-            quality=quality,
-            upgrade=upgrade,
-            price=price,
-            amount=max(1, amount),
-            source=source,
-        )
         dt = _to_utc(created_at) if created_at is not None else datetime.now(UTC)
-        row.created_at = dt
-        row.seq = next(_ADD_SALE_SEQ)
-        self.session.add(row)
-        await self.session.flush()
+        ins_fn = _dialect_insert(self.session)
+        stmt = (
+            ins_fn(AuctionHistoryRow)
+            .values(
+                item_id=item_id,
+                quality=quality,
+                upgrade=upgrade,
+                price=price,
+                amount=max(1, amount),
+                source=source,
+                created_at=dt,
+            )
+            .on_conflict_do_nothing(
+                index_elements=["item_id", "quality", "upgrade", "created_at", "price"]
+            )
+        )
+        await self.session.execute(stmt)
         await self._enforce_cap(item_id, quality, upgrade)
         return row
 
@@ -212,7 +215,6 @@ class HistoryRepository:
         if not rows:
             return 0
         values: list[dict[str, Any]] = []
-        seq_counter: dict[tuple[str, int, int, datetime, float], int] = {}
         tiers: set[tuple[str, int, int]] = set()
         now_utc = datetime.now(UTC)
         for r in rows:
@@ -222,9 +224,6 @@ class HistoryRepository:
             quality = int(r.get("quality", 0))
             upgrade = int(r.get("upgrade", 0))
             price = float(r["price"])
-            base_key = (item_id, quality, upgrade, dt, price)
-            seq = seq_counter.get(base_key, 0)
-            seq_counter[base_key] = seq + 1
             tiers.add((item_id, quality, upgrade))
             values.append(
                 {
@@ -235,7 +234,6 @@ class HistoryRepository:
                     "amount": max(1, int(r.get("amount", 1))),
                     "source": str(r.get("source", "history")),
                     "created_at": dt,
-                    "seq": seq,
                 }
             )
         if not values:
@@ -248,7 +246,7 @@ class HistoryRepository:
                 ins_fn(AuctionHistoryRow)
                 .values(chunk)
                 .on_conflict_do_nothing(
-                    index_elements=["item_id", "quality", "upgrade", "created_at", "price", "seq"]
+                    index_elements=["item_id", "quality", "upgrade", "created_at", "price"]
                 )
             )
             res = await self.session.execute(stmt)
