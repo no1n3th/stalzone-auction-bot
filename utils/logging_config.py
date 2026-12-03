@@ -34,18 +34,21 @@ def mask_url_credentials(text: str) -> str:
     return _URL_CREDENTIALS_RE.sub(lambda m: f"{m.group('scheme')}{m.group('user')}:{MASK}@", text)
 
 
-def mask_sensitive(value: Any) -> Any:
-    """Recursively redact values under sensitive-looking dict keys."""
+def mask_sensitive(value: Any, secrets: list[str] | None = None) -> Any:
+    """Recursively redact values under sensitive-looking dict keys and string secrets."""
+    sec = secrets or []
     if isinstance(value, dict):
         out: dict[str, Any] = {}
         for key, val in value.items():
             if isinstance(key, str) and any(s in key.lower() for s in _SENSITIVE_KEYS):
                 out[key] = MASK
             else:
-                out[key] = mask_sensitive(val)
+                out[key] = mask_sensitive(val, sec)
         return out
     if isinstance(value, list):
-        return [mask_sensitive(v) for v in value]
+        return [mask_sensitive(v, sec) for v in value]
+    if isinstance(value, str):
+        return mask_text(value, sec)
     return value
 
 
@@ -80,6 +83,13 @@ def _collect_secrets(settings: Any) -> list[str]:
         candidates.append(_val(getattr(settings, attr, None)))
     for w in getattr(settings, "discord_webhooks", []) or []:
         candidates.append(_val(w))
+    for purl in getattr(settings, "notify_proxy_urls", []) or []:
+        raw_p = _val(purl)
+        if isinstance(raw_p, str) and raw_p:
+            with contextlib.suppress(Exception):
+                ppwd = make_url(raw_p).password
+                if ppwd:
+                    candidates.append(ppwd)
     for dsn in (_val(getattr(settings, "database_url", "")), os.environ.get("DATABASE_URL", "")):
         if isinstance(dsn, str) and dsn:
             with contextlib.suppress(Exception):
@@ -101,7 +111,7 @@ def configure_logging(settings: Any, level: str = "INFO") -> None:
             if isinstance(value, str):
                 event_dict[key] = mask_text(value, secrets)
             elif isinstance(value, (dict, list)):
-                event_dict[key] = mask_sensitive(value)
+                event_dict[key] = mask_sensitive(value, secrets)
         return event_dict
 
     handlers: list[logging.Handler] = [logging.StreamHandler(sys.stdout)]
