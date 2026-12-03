@@ -760,7 +760,7 @@ def test_hot_register_new_items_filters_only_artefacts(tmp_path) -> None:
 class TestItemsDbSyncT7T15:
     async def test_failed_blob_download_does_not_persist_sha(self, tmp_path) -> None:
         import json
-        from api.client import StalcraftClient
+        from api.client import StalzoneClient
         from config.settings import Settings
 
         dest = tmp_path / "items_db.json"
@@ -794,7 +794,7 @@ class TestItemsDbSyncT7T15:
                     return FakeResp(500)
                 return FakeResp(500)
 
-        client = StalcraftClient(s, FakeSession())  # type: ignore[arg-type]
+        client = StalzoneClient(s, FakeSession())  # type: ignore[arg-type]
         count, new_ids = await client.sync_items_db(dest)
         assert count == 0
         assert new_ids == []
@@ -803,7 +803,7 @@ class TestItemsDbSyncT7T15:
 
     async def test_truncated_tree_aborts_without_touching_cache(self, tmp_path) -> None:
         import json
-        from api.client import StalcraftClient
+        from api.client import StalzoneClient
         from config.settings import Settings
 
         dest = tmp_path / "items_db.json"
@@ -826,7 +826,7 @@ class TestItemsDbSyncT7T15:
             def get(self, url, **_kw):
                 return FakeResp()
 
-        client = StalcraftClient(s, FakeSession())  # type: ignore[arg-type]
+        client = StalzoneClient(s, FakeSession())  # type: ignore[arg-type]
         count, new_ids = await client.sync_items_db(dest)
         assert count == 1
         assert new_ids == []
@@ -966,3 +966,50 @@ class TestSchedulerAndTgPruneT12T13:
         notifier = TelegramNotifier(s, subscribers_provider=provider, db=FakeDB())
         await notifier._prune_blocked_chat(999111)
         assert 999111 not in await notifier.targets()
+
+
+class TestP3HardeningT16ToT20:
+    def test_run_migrations_does_not_mutate_os_environ(self, tmp_path, monkeypatch) -> None:
+        import os
+        from database.engine import Database
+
+        monkeypatch.delenv("DATABASE_URL", raising=False)
+        db_file = tmp_path / "t16.db"
+        Database._run_migrations(f"sqlite:///{db_file.as_posix()}")
+        assert "DATABASE_URL" not in os.environ
+
+    def test_icon_category_map_loads_from_json(self) -> None:
+        from scanner.engine import icon_category_for_id
+
+        assert icon_category_for_id("y5vw") == "biochemical"
+        assert icon_category_for_id("y5m3") == "electrophysical"
+
+    def test_set_default_timezone_updates_display_tz(self) -> None:
+        from utils.notify_card import display_tz, set_default_timezone
+
+        set_default_timezone("UTC")
+        assert str(display_tz()) == "UTC"
+        set_default_timezone("Europe/Moscow")
+        assert str(display_tz()) == "Europe/Moscow"
+
+    async def test_publish_and_fanout_helper(self) -> None:
+        from models.events import EventType, NotificationEvent
+        from utils.fanout import publish_and_fanout
+
+        published: list = []
+        enqueued: list = []
+
+        class FakeBus:
+            async def publish(self, ev) -> None:
+                published.append(ev)
+
+        class FakeNotifier:
+            def render_event(self, ev, item_name: str = "") -> str:
+                return f"{item_name}:{ev.title}"
+            async def enqueue(self, key: str, renderable: str, detected_at) -> None:
+                enqueued.append((key, renderable))
+
+        ev = NotificationEvent(event_type=EventType.SEASON_START, item_id="y5vw", title="Start")
+        await publish_and_fanout(FakeBus(), [FakeNotifier()], ev, item_name="????????")
+        assert len(published) == 1
+        assert enqueued and "????????:Start" in enqueued[0][1]

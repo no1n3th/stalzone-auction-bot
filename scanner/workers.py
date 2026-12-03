@@ -168,13 +168,11 @@ class _ConfigSeasonStateStore:
 
 async def _publish_events(container: Any, events: list[NotificationEvent]) -> None:
     """Persist to the bus, then fan out to every active notifier channel."""
+    from utils.fanout import publish_and_fanout
+
     for event in events:
-        await container.bus.publish(event)
-        key = event.lot_signature or f"{event.event_type.value}:{event.item_id}:{event.title}"
         name = container.item_names.get(event.item_id, event.item_id)
-        for notifier in container.notifiers:
-            renderable = notifier.render_event(event, item_name=name)
-            await notifier.enqueue(key, renderable, event.detected_at)
+        await publish_and_fanout(container.bus, container.notifiers, event, item_name=name)
 
 
 async def meta_monitor_worker(container: Any, stop: asyncio.Event) -> None:
