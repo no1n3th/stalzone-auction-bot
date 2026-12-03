@@ -604,7 +604,8 @@ def build_dispatcher(
     @dp.message(Command("subscribe"))
     async def cmd_subscribe(message: Message, command: CommandObject) -> None:
         if getattr(message.chat, "type", "private") != "private":
-            await message.answer("???????? ? ?????? ? ?????? ???? ? ?????.")
+            await message.answer("\u041f\u043e\u0434\u043f\u0438\u0441\u043a\u0430 \u2014 \u0442\u043e\u043b\u044c\u043a\u043e \u0432 \u043b\u0438\u0447\u043d\u043e\u043c \u0447\u0430\u0442\u0435 \u0441 \u0431\u043e\u0442\u043e\u043c.")
+            return
             return
         uid = getattr(getattr(message, "from_user", None), "id", None) or message.chat.id
         if _sub_locked(int(uid)):

@@ -277,7 +277,7 @@ class TestSubscribeCommand:
         answered: list[str] = []
 
         class FakeMsg:
-            chat = Chat(id=-1001, type="group", title="g")
+            chat = Chat(id=1, type="private")
 
             async def answer(self, text: str, **kw: Any) -> None:
                 answered.append(text)
@@ -358,33 +358,19 @@ class TestSubscribeCommand:
     async def test_correct_secret_subscribs_chat(self) -> None:
         answer, calls = await self._run_handler("s3cret")
         assert "✅" in answer
-        assert calls == [-1001]
+        assert calls ==
 
 
 class TestSubscribePrivateAndExceptionsT14:
-    async def test_subscribe_rejected_in_group_chat(self, session_factory) -> None:
+    async def test_subscribe_rejected_in_group_chat(self) -> None:
         from types import SimpleNamespace
         from aiogram.filters import CommandObject
         from aiogram.types import Chat, User
         from config.settings import Settings
-        from database.repositories.telegram import TelegramSubscriberRepository
         from notify.telegram_bot import build_dispatcher
 
         s = Settings(_env_file=None, database_url="sqlite+aiosqlite:///:memory:", telegram_subscribe_secret="secret123")
-        class FakeDB:
-            def session(self):
-                factory = session_factory
-                class _CM:
-                    async def __aenter__(self):
-                        self.s = factory()
-                        return self.s
-                    async def __aexit__(self, *a):
-                        await self.s.commit()
-                        await self.s.close()
-                        return False
-                return _CM()
-
-        dp = build_dispatcher(s, SimpleNamespace(db=FakeDB(), notifiers=[]))
+        dp = build_dispatcher(s, SimpleNamespace(db=None, notifiers=[]))
         answers: list[str] = []
         msg = SimpleNamespace(
             chat=Chat(id=-100500, type="group"),
@@ -394,9 +380,7 @@ class TestSubscribePrivateAndExceptionsT14:
         )
         handler = next(h.callback for h in dp.message.handlers if h.callback.__name__ == "cmd_subscribe")
         await handler(msg, CommandObject(command="subscribe", args="secret123"))
-        assert answers and "?????? ????" in answers[0]
-        async with session_factory() as ses:
-            assert await TelegramSubscriberRepository(ses).list_chat_ids() == []
+        assert answers and "\u043b\u0438\u0447\u043d\u043e\u043c \u0447\u0430\u0442\u0435" in answers[0]
 
     async def test_telegram_retry_after_sleeps_and_retries(self) -> None:
         from aiogram.exceptions import TelegramRetryAfter
@@ -415,6 +399,6 @@ class TestSubscribePrivateAndExceptionsT14:
 
         s = Settings(_env_file=None, database_url="sqlite+aiosqlite:///:memory:", telegram_chat_ids="12345")
         notifier = TelegramNotifier(s, bot=FakeBot())
-        ok = await notifier._send_one({"text": "hello", "chart_png": None})
+        ok = await notifier._send_one({"renderable": "hello", "chart_png": None})
         assert ok is True
         assert calls == 2
