@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 from alembic import command
@@ -9,14 +10,15 @@ from alembic.config import Config
 from sqlalchemy import create_engine, inspect
 
 
-def test_alembic_migrations_upgrade_check_and_downgrade(tmp_path: Path) -> None:
+async def test_alembic_migrations_upgrade_check_and_downgrade(tmp_path: Path) -> None:
     db_path = tmp_path / "mig_e2e.db"
+    async_url = f"sqlite+aiosqlite:///{db_path}"
     sync_url = f"sqlite:///{db_path}"
     cfg = Config("alembic.ini")
-    cfg.set_main_option("sqlalchemy.url", sync_url)
+    cfg.set_main_option("sqlalchemy.url", async_url)
 
-    command.upgrade(cfg, "head")
-    command.check(cfg)
+    await asyncio.to_thread(command.upgrade, cfg, "head")
+    await asyncio.to_thread(command.check, cfg)
 
     eng = create_engine(sync_url)
     try:
@@ -32,6 +34,6 @@ def test_alembic_migrations_upgrade_check_and_downgrade(tmp_path: Path) -> None:
     finally:
         eng.dispose()
 
-    command.downgrade(cfg, "005_sync_notifications_index")
-    command.upgrade(cfg, "head")
-    command.check(cfg)
+    await asyncio.to_thread(command.downgrade, cfg, "005_sync_notifications_index")
+    await asyncio.to_thread(command.upgrade, cfg, "head")
+    await asyncio.to_thread(command.check, cfg)

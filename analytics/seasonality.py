@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from collections.abc import Set as ABSet
 from datetime import UTC, date, datetime
 from typing import Protocol
