@@ -303,7 +303,13 @@ class TelegramNotifier(BaseNotifier):
                 try:
                     if photo is not None:
                         caption = text[:TG_CAPTION_LIMIT]
-                        await self.bot.send_photo(chat_id, photo=photo, caption=caption)
+                        try:
+                            await self.bot.send_photo(chat_id, photo=photo, caption=caption)
+                        except network_errors:
+                            raise
+                        except Exception as exc:
+                            log.warning("telegram_chart_photo_failed", chat_id=chat_id, error=str(exc))
+                            await self.bot.send_message(chat_id, text, link_preview_options=None)
                     elif photo_url is not None:
                         caption = text[:TG_CAPTION_LIMIT]
                         try:
