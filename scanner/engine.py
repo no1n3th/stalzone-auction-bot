@@ -182,7 +182,7 @@ class AuctionScanner:
     async def scan_item(self, item_id: str) -> bool:
         art = self.registry.get(item_id)
         if art is None:
-            return
+            return False
         try:
             raw_lots = await self.client.get_lots(item_id, limit=self.settings.scan_limit)
         except Exception as exc:

@@ -178,7 +178,7 @@ def _unique_tick_positions(xs: list[float], fmt: str, max_ticks: int = 6) -> lis
     return picked or [xs[0]]
 
 
-def _apply_dark_theme(fig: plt.Figure, ax: plt.Axes, ax2: Axes | None = None) -> None:
+def _apply_dark_theme(fig: Figure, ax: Axes, ax2: Axes | None = None) -> None:
     """Paint the whole figure in the Stalzone dark theme."""
     fig.patch.set_facecolor(BG_COLOR)
     for axis in (ax, ax2):
@@ -251,7 +251,7 @@ def render_price_chart(
         ]
         pts.sort(key=lambda p: p[0])
 
-        ax2: plt.Axes | None = None
+        ax2: Axes | None = None
         xs: list[float] = []
         if pts:
             xs = [mdates.date2num(datetime.fromtimestamp(p[0], tz=UTC)) for p in pts]

@@ -220,7 +220,7 @@ def _touch_heartbeat() -> None:
 async def scheduler_loop(
     scheduler: WeightedScheduler,
     acquire_budget: Callable[[], Awaitable[bool]],
-    scan_item: Callable[[str], Awaitable[None]],
+    scan_item: Callable[[str], Awaitable[bool | None]],
     batch_size: int = 8,
     stop_event: asyncio.Event | None = None,
 ) -> None:
