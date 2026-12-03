@@ -198,7 +198,7 @@ class ProfitFilter(Filter):
             nxt0 = self._next_competitor(lot, ctx)
             if nxt0 is not None:
                 net_next0 = profit_pct(nxt0, lot.price, ctx.fee)
-                if net_next0 <= 0.0 or net_next0 < threshold:
+                if net_next0 < max(3.0, threshold * 0.5):
                     return False
             target = avg_own if avg_own is not None else avg0
             if target is not None and profit_pct(target, lot.price, ctx.fee) >= threshold:
@@ -218,7 +218,7 @@ class ProfitFilter(Filter):
         nxt = self._next_competitor(lot, ctx)
         if nxt is not None:
             net_next = profit_pct(nxt, lot.price, ctx.fee)
-            if net_next <= 0.0 or net_next < threshold:
+            if net_next < max(3.0, threshold * 0.5):
                 return False
         return own_avg_usable and profit_pct(avg_own, lot.price, ctx.fee) >= threshold
 
@@ -280,8 +280,12 @@ class ProfitFilter(Filter):
         engine_ctx = getattr(ctx, "engine_context", None)
         if key not in group_map and engine_ctx is None:
             return None
-        group = sorted(ProfitFilter._own_level_prices(ctx, lot))
-        others = [p for p in group if p > lot.price]
+        rem = sorted(ProfitFilter._own_level_prices(ctx, lot))
+        for idx, p in enumerate(rem):
+            if abs(p - lot.price) < 1e-9:
+                rem.pop(idx)
+                break
+        others = [p for p in rem if p >= lot.price]
         return others[0] if others else None
 
     @staticmethod
