@@ -884,9 +884,9 @@ class TestHeartbeatReadinessT11:
         from config.artifacts import ArtifactConfig, ArtifactRegistry
         from scanner.scheduler import WeightedScheduler, scheduler_loop
 
-        monkeypatch.chdir(tmp_path)
         (tmp_path / "data").mkdir()
         hb = tmp_path / "data" / ".heartbeat"
+        monkeypatch.setattr("scanner.scheduler._HEARTBEAT_PATH", hb)
 
         (tmp_path / "artifacts.yaml").write_text("tiers:\n  S:\n    weight: 5\nartifacts: []\n", encoding="utf-8")
         reg = ArtifactRegistry(tmp_path / "artifacts.yaml")
@@ -1109,8 +1109,15 @@ async def test_publish_events_suppresses_meta_duplicates_within_cooldown(session
     from types import SimpleNamespace
     from database.repositories.misc import NotificationsRepository
     from models.events import EventType, NotificationEvent
-    from models.events import NotificationBus
     from scanner.workers import _publish_events
+
+    class NotificationBus:
+        def __init__(self, db_ref) -> None:
+            self._db = db_ref
+
+        async def publish(self, ev) -> None:
+            async with self._db.session() as ses:
+                await NotificationsRepository(ses).add(ev.event_type.value, ev.item_id, {})
 
     class FakeDB:
         def session(self):

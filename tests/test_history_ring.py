@@ -184,7 +184,7 @@ class TestWindows:
 
     async def test_bulk_insert_and_cap(self, session):
         repo = HistoryRepository(session, rows_per_item=5)
-        rows = [{"item_id": "a", "quality": 4, "upgrade": 0, "price": float(p)} for p in range(10)]
+        rows = [{"item_id": "a", "quality": 4, "upgrade": 0, "price": float(p + 1)} for p in range(10)]
         inserted = await repo.bulk_insert(rows)
         assert inserted == 10
         assert await repo.sample_size("a", 4, 0) == 5
