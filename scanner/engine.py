@@ -272,6 +272,14 @@ class AuctionScanner:
             samples: dict[tuple[int, int], int] = {
                 key: raw_samples.get(key, 0) for key in set(list(avg_cache) + list(market_min))
             }
+            below_min = sum(1 for key in market_min if samples.get(key, 0) < self.settings.min_sample_size)
+            if below_min > 0:
+                log.debug(
+                    "tiers_below_min_sample",
+                    item_id=item_id,
+                    tiers_below_min_sample=below_min,
+                    min_sample_size=self.settings.min_sample_size,
+                )
             meta_repo = MetaStateRepository(session)
             invalid_keys = await meta_repo.invalidated_keys()
             sent_repo = SentLotsRepository(session, cooldown_min=self.settings.notify_cooldown_min)

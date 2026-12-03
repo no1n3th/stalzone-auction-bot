@@ -102,7 +102,7 @@ class TestEmbeds:
         # заточка без своей статистики: вместо чужой цены стока +0 — явный
         # маркер. Ring buffer holds 7 of the required 50 sales, so the DB
         # average is NOT used yet and the card shows the progress marker.
-        assert fields["Средняя цена (БД)"] == "Н/Д (база: 7/50)"
+        assert fields["Средняя цена (БД)"] == "Н/Д (база: 7/10)"
         assert fields["Профит от средней (-5%)"] == "Н/Д"
         assert fields["Следующий лот"] == "Нет конкурентов"
         assert fields["Профит со следующего (-5%)"] == "—"

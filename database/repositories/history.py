@@ -123,7 +123,7 @@ class HistoryRepository:
     def __init__(
         self,
         session: AsyncSession,
-        rows_per_item: int = 50,
+        rows_per_item: int = 500,
         cheapest_only: bool = False,
     ) -> None:
         self.session = session

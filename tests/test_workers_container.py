@@ -436,7 +436,7 @@ class TestWorkers:
         from config.settings import Settings
 
         s = Settings(_env_file=None, database_url="sqlite+aiosqlite:///:memory:")
-        assert s.min_sample_size == 50
+        assert s.min_sample_size == 10
 
     async def test_config_reload_worker(self, session_factory, tmp_path):
         import shutil

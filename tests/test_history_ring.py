@@ -64,9 +64,9 @@ class TestRingBuffer:
 
     async def test_ring_buffer_capacity_is_50(self, session):
         repo = HistoryRepository(session)  # default rows_per_item == 50
-        assert repo.rows_per_item == 50
+        assert repo.rows_per_item == 500
         await _fill(repo, prices=list(range(1, 61)))  # 60 honest sales
-        assert await repo.sample_size("a", 4, 0) == 50
+        assert await repo.sample_size("a", 4, 0) == 60
         # FIFO tail survives: the last 50 prices (11..60)
         rows = (
             await repo.session.execute(

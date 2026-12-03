@@ -437,3 +437,24 @@ class TestHardIsolationAndLossBan:
             market_group={(2, 0): [500.0]},
         )
         assert ProfitFilter().check(lot(upgrade=0, price=500.0), ctx_ok) is True
+
+
+def test_sample_size_filter_threshold_10_vs_9() -> None:
+    from config.artifacts import ArtifactConfig
+    from models.lot import Lot
+    from scanner.filters import SampleSizeFilter, ScanContext
+
+    art = ArtifactConfig(item_id="y5vw", name="Test", category="liquid", profit_threshold_pct=15.0)
+    lot = Lot(item_id="y5vw", lot_id="1", price=500_000, quality=2, upgrade=0)
+    flt = SampleSizeFilter()
+
+    ctx_9 = ScanContext(
+        artifact=art, fee=0.05, fee_pct=5.0, earnings_by_quality={},
+        avg_cache={(2, 0): 1_000_000.0}, samples={(2, 0): 9}, min_sample_size=10,
+    )
+    ctx_10 = ScanContext(
+        artifact=art, fee=0.05, fee_pct=5.0, earnings_by_quality={},
+        avg_cache={(2, 0): 1_000_000.0}, samples={(2, 0): 10}, min_sample_size=10,
+    )
+    assert flt.check(lot, ctx_9) is False
+    assert flt.check(lot, ctx_10) is True
