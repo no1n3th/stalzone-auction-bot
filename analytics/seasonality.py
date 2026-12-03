@@ -63,16 +63,6 @@ def resolve_season_item_names(
     return out
 
 
-def _live_item_names() -> dict[str, str]:
-    """Best-effort live items-DB name map (empty before startup hydration)."""
-    try:  # local import: keep analytics decoupled from the app container
-        from main import app
-
-        return dict(getattr(app.state.container, "item_names", {}) or {})
-    except Exception:
-        return {}
-
-
 class SeasonStateStore(Protocol):
     async def get(self, key: str) -> str | None: ...
 
@@ -192,7 +182,10 @@ class SeasonEngine:
         )
 
     async def check_transitions(
-        self, store: SeasonStateStore, day: date | None = None
+        self,
+        store: SeasonStateStore,
+        day: date | None = None,
+        item_names: Mapping[str, str] | None = None,
     ) -> list[NotificationEvent]:
         """Season prewarn/start/end notifications, once per occurrence.
 
@@ -204,7 +197,7 @@ class SeasonEngine:
         day = day or datetime.now(UTC).date()
         events: list[NotificationEvent] = []
         year_tag = day.strftime("%Y")
-        live_names = _live_item_names()
+        live_names = dict(item_names or {})
 
         for season in self.registry.upcoming(day, self.prewarn_days):
             key = f"season:prewarn:{season.name}:{year_tag}"

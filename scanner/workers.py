@@ -277,7 +277,7 @@ async def season_monitor_worker(container: Any, stop: asyncio.Event) -> None:
     store = _ConfigSeasonStateStore(container.db)
     while not stop.is_set():
         try:
-            events = await container.seasons.check_transitions(store)
+            events = await container.seasons.check_transitions(store, item_names=container.item_names)
             if events:
                 container.metrics.inc("seasonal_events", len(events))
                 await _publish_events(container, events)
