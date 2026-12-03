@@ -213,13 +213,15 @@ async def _wait_stop(delay: float, stop: asyncio.Event) -> None:
 LAST_SUCCESSFUL_SCAN_TS: float = 0.0
 
 
+_HEARTBEAT_PATH = Path(__file__).resolve().parent.parent / "data" / ".heartbeat"
+
+
 def _touch_heartbeat() -> None:
     global LAST_SUCCESSFUL_SCAN_TS
     LAST_SUCCESSFUL_SCAN_TS = time.time()
     with contextlib.suppress(OSError):
-        hb = Path("data/.heartbeat")
-        if hb.parent.exists():
-            hb.touch(exist_ok=True)
+        if _HEARTBEAT_PATH.parent.exists():
+            _HEARTBEAT_PATH.touch(exist_ok=True)
 
 
 async def scheduler_loop(
