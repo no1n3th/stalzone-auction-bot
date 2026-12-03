@@ -157,7 +157,29 @@ class HistoryRepository:
         )
         await self.session.execute(stmt)
         await self._enforce_cap(item_id, quality, upgrade)
-        return row
+        res = await self.session.execute(
+            select(AuctionHistoryRow)
+            .where(
+                AuctionHistoryRow.item_id == item_id,
+                AuctionHistoryRow.quality == quality,
+                AuctionHistoryRow.upgrade == upgrade,
+                AuctionHistoryRow.created_at == dt,
+                AuctionHistoryRow.price == price,
+            )
+            .limit(1)
+        )
+        existing = res.scalar_one_or_none()
+        if existing is not None:
+            return existing
+        return AuctionHistoryRow(
+            item_id=item_id,
+            quality=quality,
+            upgrade=upgrade,
+            price=price,
+            amount=max(1, amount),
+            source=source,
+            created_at=dt,
+        )
 
     async def _enforce_cap(self, item_id: str, quality: int, upgrade: int) -> None:
         """Ring buffer: keep at most N (50) rows per (item, quality, upgrade).

@@ -376,12 +376,13 @@ class TestWorkers:
         from scanner.workers import history_sync_worker
 
         raw_rows = [
-            {"price": 100.0, "amount": 1, "additional": {}},  # missing -> +0
-            {"price": 200.0, "amount": 1, "additional": {"ptn": 0}},  # int 0
-            {"price": 300.0, "amount": 1, "additional": {"ptn": "7"}},  # str ok
-            {"price": 400.0, "amount": 1, "additional": {"ptn": "abc"}},  # junk
-            {"price": 500.0, "amount": 1, "additional": {"ptn": 99}},  # >15
-            {"price": 600.0, "amount": 1, "additional": {"ptn": -3}},  # <0
+            {"price": 100.0, "amount": 1, "time": "2026-12-01T10:00:01Z", "additional": {}},
+            {"price": 200.0, "amount": 1, "time": "2026-12-01T10:00:02Z", "additional": {"ptn": 0}},
+            {"price": 300.0, "amount": 1, "time": "2026-12-01T10:00:03Z", "additional": {"ptn": "7"}},
+            {"price": 555.0, "amount": 1, "additional": {"ptn": 0}},  # no timestamp -> dropped
+            {"price": 400.0, "amount": 1, "time": "2026-12-01T10:00:04Z", "additional": {"ptn": "abc"}},
+            {"price": 500.0, "amount": 1, "time": "2026-12-01T10:00:05Z", "additional": {"ptn": 99}},
+            {"price": 600.0, "amount": 1, "time": "2026-12-01T10:00:06Z", "additional": {"ptn": -3}},
         ]
 
         class FakeClient:

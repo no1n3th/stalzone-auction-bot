@@ -55,7 +55,7 @@ class AuctionHistoryRow(Base, TimestampMixin):
     __tablename__ = "auction_history"
     __table_args__ = (
         Index("ix_history_item_q_u", "item_id", "quality", "upgrade", "created_at"),
-        UniqueConstraint("item_id", "quality", "upgrade", "created_at", "price", "seq", name="uq_history_sale"),
+        UniqueConstraint("item_id", "quality", "upgrade", "created_at", "price", name="uq_history_sale"),
         Index("ix_history_created_at", "created_at"),
     )
 
