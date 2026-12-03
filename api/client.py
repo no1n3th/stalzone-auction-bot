@@ -531,7 +531,7 @@ class StalzoneClient:
         cold_start = not old_sha and not cached_db
         if cold_start and downloads:
             try:
-                max_zip_bytes = 120 * 1024 * 1024
+                max_zip_bytes = 300 * 1024 * 1024
                 async with self.session.get(
                     ITEMS_DB_ZIP_URL,
                     timeout=aiohttp.ClientTimeout(total=max(self.settings.api_timeout_sec, 120)),
