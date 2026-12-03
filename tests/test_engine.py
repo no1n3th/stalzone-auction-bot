@@ -442,7 +442,7 @@ class TestClaimReleaseT5:
 
         scanner._render_chart = boom_chart  # type: ignore[method-assign]
         await scanner.scan_item("y5vw")
-        assert received == []
+        assert len(received) == 1
 
         async def ok_chart(*_a, **_kw):
             return None
