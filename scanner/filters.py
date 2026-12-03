@@ -277,11 +277,7 @@ class ProfitFilter(Filter):
         if key not in group_map and engine_ctx is None:
             return None
         rem = sorted(ProfitFilter._own_level_prices(ctx, lot))
-        for idx, p in enumerate(rem):
-            if abs(p - lot.price) < 1e-9:
-                rem.pop(idx)
-                break
-        others = [p for p in rem if p >= lot.price]
+        others = [p for p in rem if p > lot.price + 1e-9]
         return others[0] if others else None
 
     @staticmethod
