@@ -219,3 +219,31 @@ class TestItemsDbCache:
         p = tmp_path / "broken.json"
         p.write_text("{not json")
         assert load_items_db_cache(p) == {}
+
+
+async def test_client_raises_on_unexpected_payload_shape() -> None:
+    import pytest
+    from api.client import StalzoneClient
+    from config.settings import Settings
+    from metrics.metrics import MetricsCollector
+
+    class FakeResp:
+        status = 200
+        headers = {}
+        async def text(self):
+            return '{"error": "maintenance"}'
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *a):
+            return False
+
+    class FakeSession:
+        def get(self, *_a, **_kw):
+            return FakeResp()
+
+    m = MetricsCollector(enabled=False)
+    s = Settings(_env_file=None, database_url="sqlite+aiosqlite:///:memory:")
+    c = StalzoneClient(s, FakeSession(), metrics=m)  # type: ignore[arg-type]
+    with pytest.raises(RuntimeError, match="unexpected payload shape"):
+        await c.get_lots("y5vw")
+    assert m.get("api_payload_unexpected") == 1

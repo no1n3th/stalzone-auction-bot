@@ -237,6 +237,10 @@ class StalzoneClient:
             params={"limit": limit, "sort": "buyout_price", "order": "asc"},
         )
         if isinstance(data, dict):
+            if "lots" not in data and "data" not in data:
+                if self.metrics is not None:
+                    self.metrics.inc("api_payload_unexpected")
+                raise RuntimeError("unexpected payload shape")
             lots: list[dict[str, Any]] = data.get("lots", data.get("data")) or []
             return list(lots)
         return list(data or [])
@@ -248,6 +252,10 @@ class StalzoneClient:
             self.settings.auction_history_path(item_id), params={"limit": limit, "additional": "true"}
         )
         if isinstance(data, dict):
+            if "prices" not in data and "data" not in data:
+                if self.metrics is not None:
+                    self.metrics.inc("api_payload_unexpected")
+                raise RuntimeError("unexpected payload shape")
             prices: list[dict[str, Any]] = data.get("prices", data.get("data")) or []
             return list(prices)
         return list(data or [])
