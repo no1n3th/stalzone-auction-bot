@@ -744,7 +744,7 @@ def test_hot_register_new_items_filters_only_artefacts(tmp_path) -> None:
         encoding="utf-8",
     )
     s = Settings(_env_file=None, database_url="sqlite+aiosqlite:///:memory:", items_db_path=str(db_file))
-    (tmp_path / "artifacts.yaml").write_text("artifacts: []\n")
+    (tmp_path / "artifacts.yaml").write_text("tiers:\n  S:\n    weight: 5\nartifacts: []\n")
     reg = ArtifactRegistry(tmp_path / "artifacts.yaml")
     container = SimpleNamespace(
         settings=s,
@@ -888,7 +888,7 @@ class TestHeartbeatReadinessT11:
         (tmp_path / "data").mkdir()
         hb = tmp_path / "data" / ".heartbeat"
 
-        (tmp_path / "artifacts.yaml").write_text("artifacts: []\n", encoding="utf-8")
+        (tmp_path / "artifacts.yaml").write_text("tiers:\n  S:\n    weight: 5\nartifacts: []\n", encoding="utf-8")
         reg = ArtifactRegistry(tmp_path / "artifacts.yaml")
         reg.add(ArtifactConfig(item_id="y5vw", name="HB", category="liquid", profit_threshold_pct=15.0))
         sched = WeightedScheduler(reg, base_interval=0.05)
@@ -919,10 +919,10 @@ class TestSchedulerAndTgPruneT12T13:
         from config.artifacts import ArtifactConfig, ArtifactRegistry
         from scanner.scheduler import WeightedScheduler
 
-        (tmp_path / "artifacts.yaml").write_text("artifacts: []\n", encoding="utf-8")
+        (tmp_path / "artifacts.yaml").write_text("tiers:\n  S:\n    weight: 5\nartifacts: []\n", encoding="utf-8")
         reg = ArtifactRegistry(tmp_path / "artifacts.yaml")
-        art_hot = ArtifactConfig(item_id="hot1", name="Hot", category="liquid", profit_threshold_pct=15.0)
-        art_cold = ArtifactConfig(item_id="cold1", name="Cold", category="liquid", profit_threshold_pct=15.0)
+        art_hot = ArtifactConfig(item_id="hot1", name="Hot", tier="S", category="liquid", profit_threshold_pct=15.0)
+        art_cold = ArtifactConfig(item_id="cold1", name="Cold", tier="S", category="liquid", profit_threshold_pct=15.0)
         reg.add(art_hot)
         reg.add(art_cold)
         active = {"hot1"}
