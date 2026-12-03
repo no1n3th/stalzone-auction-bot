@@ -22,7 +22,14 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.dates as mdates  # noqa: E402
-import matplotlib.pyplot as plt  # noqa: E402
+from matplotlib.axes import Axes  # noqa: E402
+from matplotlib.backends.backend_agg import FigureCanvasAgg  # noqa: E402
+from matplotlib.figure import Figure  # noqa: E402
+
+def _new_canvas(figsize=(8, 4), dpi=110):
+    fig = Figure(figsize=figsize, dpi=dpi)
+    FigureCanvasAgg(fig)
+    return fig, fig.subplots()
 import matplotlib.ticker as mticker  # noqa: E402
 
 #: Stalzone dark palette
@@ -171,7 +178,7 @@ def _unique_tick_positions(xs: list[float], fmt: str, max_ticks: int = 6) -> lis
     return picked or [xs[0]]
 
 
-def _apply_dark_theme(fig: plt.Figure, ax: plt.Axes, ax2: plt.Axes | None = None) -> None:
+def _apply_dark_theme(fig: plt.Figure, ax: plt.Axes, ax2: Axes | None = None) -> None:
     """Paint the whole figure in the Stalzone dark theme."""
     fig.patch.set_facecolor(BG_COLOR)
     for axis in (ax, ax2):
@@ -237,7 +244,7 @@ def render_price_chart(
     buckets = aggregate_price_buckets(daily)
     if len(buckets) < MIN_CHART_BUCKETS:
         return None
-    fig, ax = plt.subplots(figsize=(8, 4), dpi=110)
+    fig, ax = _new_canvas(figsize=(8, 4), dpi=110)
     try:
         pts: list[tuple[float, float, int]] = [
             (dt.timestamp(), float(price), int(vol)) for dt, price, vol in buckets
@@ -432,4 +439,4 @@ def render_price_chart(
         fig.savefig(buf, format="png", facecolor=fig.get_facecolor())
         return buf.getvalue()
     finally:
-        plt.close(fig)
+        pass

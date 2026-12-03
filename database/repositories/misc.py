@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Set as ABSet
+from collections.abc import Iterable, Set as ABSet
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import delete, func, select
+from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database.orm import (
@@ -55,11 +56,85 @@ class SentLotsRepository:
         await self.session.flush()
 
     async def cleanup(self, older_than_hours: int = 24) -> int:
-        cutoff = _utcnow() - timedelta(hours=older_than_hours)
+        cutoff = _utcnow() + timedelta(seconds=1) if older_than_hours <= 0 else _utcnow() - timedelta(hours=older_than_hours)
         result = await self.session.execute(
             delete(SentLotRow).where(SentLotRow.created_at < cutoff)
         )
         return int(getattr(result, "rowcount", 0) or 0)
+
+    async def sent_set(self, signatures: Iterable[str]) -> set[str]:
+        uniq = list({s for s in signatures if s})
+        if not uniq:
+            return set()
+        cutoff = _utcnow() - timedelta(minutes=self.cooldown_min)
+        found: set[str] = set()
+        for i in range(0, len(uniq), 500):
+            chunk = uniq[i : i + 500]
+            rows = await self.session.scalars(
+                select(SentLotRow.signature).where(
+                    SentLotRow.signature.in_(chunk),
+                    SentLotRow.created_at > cutoff,
+                )
+            )
+            found.update(rows)
+        return found
+
+    async def try_claim(self, signature: str, item_id: str, price: float) -> bool:
+        now = _utcnow()
+        cutoff = now - timedelta(minutes=self.cooldown_min)
+        await self.session.execute(
+            delete(SentLotRow).where(
+                SentLotRow.signature == signature,
+                SentLotRow.created_at <= cutoff,
+            )
+        )
+        bind = self.session.get_bind()
+        name = bind.dialect.name if bind is not None else "sqlite"
+        ins_fn = (postgresql if name == "postgresql" else sqlite).insert
+        stmt = (
+            ins_fn(SentLotRow)
+            .values(signature=signature, item_id=item_id, price=float(price), created_at=now)
+            .on_conflict_do_nothing(index_elements=["signature"])
+        )
+        res = await self.session.execute(stmt)
+        return bool(res.rowcount and res.rowcount > 0)
+
+
+    async def sent_set(self, signatures: Iterable[str]) -> set[str]:
+        uniq = list({s for s in signatures if s})
+        if not uniq:
+            return set()
+        cutoff = _utcnow() - timedelta(minutes=self.cooldown_min)
+        found: set[str] = set()
+        for i in range(0, len(uniq), 500):
+            chunk = uniq[i : i + 500]
+            rows = await self.session.scalars(
+                select(SentLotRow.signature).where(
+                    SentLotRow.signature.in_(chunk),
+                    SentLotRow.created_at > cutoff,
+                )
+            )
+            found.update(rows)
+        return found
+
+    async def try_claim(self, signature: str, item_id: str, price: float) -> bool:
+        now = _utcnow()
+        cutoff = now - timedelta(minutes=self.cooldown_min)
+        bind = self.session.get_bind()
+        name = bind.dialect.name if bind is not None else "sqlite"
+        ins_fn = (postgresql if name == "postgresql" else sqlite).insert
+        stmt = (
+            ins_fn(SentLotRow)
+            .values(signature=signature, item_id=item_id, price=float(price), created_at=now)
+            .on_conflict_do_update(
+                index_elements=["signature"],
+                set_={"created_at": now, "price": float(price)},
+                where=SentLotRow.created_at <= cutoff,
+            )
+            .returning(SentLotRow.id)
+        )
+        res = await self.session.execute(stmt)
+        return res.first() is not None
 
 
 class DLQRepository:

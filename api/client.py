@@ -23,6 +23,8 @@ import asyncio
 import base64
 import contextlib
 import json
+import os
+import random
 import time
 from pathlib import Path
 from typing import Any
@@ -53,6 +55,23 @@ _ITEMS_DOWNLOAD_CONCURRENCY = 10
 
 class TokenInvalidError(Exception):
     """Fatal authentication failure: the app secret was revoked/expired."""
+
+
+class PermanentApiError(RuntimeError):
+    """Non-retryable client error (400/404/410/422) that must not trip the circuit breaker."""
+
+
+def _parse_retry_after(header_val: str | None) -> float:
+    try:
+        return min(max(float(header_val), 0.0), 30.0)
+    except (TypeError, ValueError):
+        return 1.0
+
+
+def _atomic_write_json(dest: Path, data: Any) -> None:
+    tmp = dest.with_suffix(dest.suffix + ".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    os.replace(tmp, dest)
 
 
 class StalcraftClient:
@@ -159,24 +178,32 @@ class StalcraftClient:
                         log.error("api_401_fatal_auth", path=path)
                         raise TokenInvalidError(f"authentication rejected (HTTP 401): {path}")
                     if resp.status == 429:
-                        retry_after = float(resp.headers.get("Retry-After", "1"))
+                        retry_after = _parse_retry_after(resp.headers.get("Retry-After"))
                         log.warning("api_429_backoff", retry_after=retry_after)
-                        await asyncio.sleep(min(retry_after, 30.0))
+                        await asyncio.sleep(retry_after)
                         continue
+                    if resp.status in (400, 404, 410, 422):
+                        raise PermanentApiError(f"HTTP {resp.status}: {path}")
                     if resp.status >= 500:
+                        if self.breaker is not None:
+                            self.breaker.on_failure()
                         if attempt < retries:
-                            await asyncio.sleep(min(2.0**attempt, 10.0))
+                            delay = min(2.0**attempt, 10.0)
+                            await asyncio.sleep(delay + random.uniform(0.0, 0.3 * delay))
                             continue
-                        resp.raise_for_status()
+                        raise RuntimeError(f"api server error HTTP {resp.status}: {path}")
                     resp.raise_for_status()
                     if self.breaker is not None:
                         self.breaker.on_success()
                     return await resp.json()
+            except (PermanentApiError, TokenInvalidError):
+                raise
             except (TimeoutError, aiohttp.ClientError) as exc:
                 if self.breaker is not None:
                     self.breaker.on_failure()
                 if attempt < retries:
-                    await asyncio.sleep(min(2.0**attempt, 10.0))
+                    delay = min(2.0**attempt, 10.0)
+                    await asyncio.sleep(delay + random.uniform(0.0, 0.3 * delay))
                     continue
                 raise RuntimeError(f"api request failed: {exc}") from exc
         raise RuntimeError("api retries exhausted")
@@ -479,17 +506,26 @@ class StalcraftClient:
                 )
                 downloads.append((item_id, category_path, url))
 
+        if not cached_db:
+            old_sha = {}
         cold_start = not old_sha and not cached_db
         if cold_start and downloads:
-            # Cold start: one archive request instead of N per-file requests.
             try:
+                max_zip_bytes = 120 * 1024 * 1024
                 async with self.session.get(
                     ITEMS_DB_ZIP_URL,
                     timeout=aiohttp.ClientTimeout(total=max(self.settings.api_timeout_sec, 120)),
                 ) as resp:
                     resp.raise_for_status()
-                    archive = await resp.read()
-                updated = self._build_items_from_zip(archive, cached_db, artefact_icons)
+                    chunks = bytearray()
+                    async for chunk in resp.content.iter_chunked(65536):
+                        chunks.extend(chunk)
+                        if len(chunks) > max_zip_bytes:
+                            raise RuntimeError("items_db zip exceeds size limit")
+                    archive = bytes(chunks)
+                updated = await asyncio.to_thread(
+                    self._build_items_from_zip, archive, cached_db, artefact_icons
+                )
                 log.info("items_db_cold_start_zip", updated=updated)
             except Exception as exc:
                 log.warning("items_db_zip_fallback_per_file", error=str(exc))
@@ -502,15 +538,13 @@ class StalcraftClient:
             )
 
         dest.parent.mkdir(parents=True, exist_ok=True)
-        # Persist the exact artefact icon path (global/icons/artefact/<sub>/<id>.png)
-        # in items_db so Discord thumbnails / Telegram photos never 404.
         for item_id, icon_path in artefact_icons.items():
             entry = cached_db.get(item_id)
             if entry is None:
                 continue
             entry["icon_path"] = icon_path
             entry["icon_url"] = f"{ITEMS_DB_RAW_BASE}/{icon_path}"
-        dest.write_text(json.dumps(cached_db, ensure_ascii=False, indent=1), encoding="utf-8")
+        await asyncio.to_thread(_atomic_write_json, dest, cached_db)
         try:
             sha_file.parent.mkdir(parents=True, exist_ok=True)
             sha_file.write_text(json.dumps(new_sha, ensure_ascii=False), encoding="utf-8")

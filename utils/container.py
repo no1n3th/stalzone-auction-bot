@@ -210,15 +210,30 @@ class AppContainer:
 
         async def acquire_budget() -> bool:
             assert self.rate_limiter is not None
-            ok = await self.rate_limiter.try_acquire()
+            ok = self.rate_limiter.has_headroom(reserve=20.0)
             if not ok:
                 self.metrics.inc("scheduler_deferred")
             return ok
 
-        tasks = [
+        async def _supervise(name: str, factory) -> None:
+            delay = 1.0
+            while not self.stop_event.is_set():
+                try:
+                    await factory()
+                    return
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    self.metrics.inc(f"worker_crash_{name}")
+                    log.exception("worker_crashed_restarting", worker=name, delay=delay)
+                    with contextlib.suppress(TimeoutError):
+                        await asyncio.wait_for(self.stop_event.wait(), timeout=delay)
+                    delay = min(delay * 2.0, 60.0)
+
+        factories = [
             (
                 "scheduler",
-                scheduler_loop(
+                lambda: scheduler_loop(
                     self.scheduler,
                     acquire_budget,
                     self.scanner.scan_item,
@@ -226,30 +241,50 @@ class AppContainer:
                     stop_event=self.stop_event,
                 ),
             ),
-            ("config_reload", workers.config_reload_worker(self, self.stop_event)),
-            ("history_sync", workers.history_sync_worker(self, self.stop_event)),
-            ("meta_monitor", workers.meta_monitor_worker(self, self.stop_event)),
-            ("season_monitor", workers.season_monitor_worker(self, self.stop_event)),
-            ("retention", workers.retention_worker(self, self.stop_event)),
-            ("oom_monitor", workers.oom_monitor_worker(self, self.stop_event)),
-            ("items_db", workers.items_db_worker(self, self.stop_event)),
-            ("dlq_replay", workers.dlq_replay_worker(self, self.stop_event)),
+            ("config_reload", lambda: workers.config_reload_worker(self, self.stop_event)),
+            ("history_sync", lambda: workers.history_sync_worker(self, self.stop_event)),
+            ("meta_monitor", lambda: workers.meta_monitor_worker(self, self.stop_event)),
+            ("season_monitor", lambda: workers.season_monitor_worker(self, self.stop_event)),
+            ("retention", lambda: workers.retention_worker(self, self.stop_event)),
+            ("oom_monitor", lambda: workers.oom_monitor_worker(self, self.stop_event)),
+            ("items_db", lambda: workers.items_db_worker(self, self.stop_event)),
+            ("dlq_replay", lambda: workers.dlq_replay_worker(self, self.stop_event)),
         ]
         for notifier in self.notifiers:
-            tasks.append((f"{notifier.channel}_sender", notifier.run_sender(self.stop_event)))
-        self.worker_tasks = [asyncio.create_task(coro, name=name) for name, coro in tasks]
+            factories.append(
+                (f"{notifier.channel}_sender", lambda n=notifier: n.run_sender(self.stop_event))
+            )
+        self.worker_tasks = [
+            asyncio.create_task(_supervise(name, fn), name=name) for name, fn in factories
+        ]
+
+    async def _drain_or_cancel(self, tasks: list[asyncio.Task], timeout: float) -> None:
+        if not tasks:
+            return
+        done, pending = await asyncio.wait(tasks, timeout=timeout)
+        for task in pending:
+            task.cancel()
+        for task in tasks:
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
 
     async def stop(self) -> None:
         log.info("bot_stopped", reason="graceful_shutdown")
         self.stop_event.set()
+        scanners = [t for t in self.worker_tasks if t.get_name() == "scheduler"]
+        senders = [t for t in self.worker_tasks if t.get_name().endswith("_sender")]
+        others = [t for t in self.worker_tasks if t not in scanners and t not in senders]
+        await self._drain_or_cancel(scanners, timeout=10.0)
+        await self._drain_or_cancel(others, timeout=5.0)
+        await self._drain_or_cancel(senders, timeout=15.0)
         if self.telegram_bot is not None:
             await self.telegram_bot.stop()
             self.telegram_bot = None
-        for task in self.worker_tasks:
-            task.cancel()
-        for task in self.worker_tasks:
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await task
+        for notifier in self.notifiers:
+            aclose = getattr(notifier, "aclose", None)
+            if callable(aclose):
+                with contextlib.suppress(Exception):
+                    await aclose()
         if self.session is not None:
             await self.session.close()
         await self.db.close()

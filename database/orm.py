@@ -13,6 +13,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    TypeDecorator,
     UniqueConstraint,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -24,25 +25,48 @@ def utcnow() -> datetime:
     return datetime.now(UTC)
 
 
+
+class UTCDateTime(TypeDecorator):
+    """Stores timezone-aware UTC datetimes consistently across SQLite and PostgreSQL."""
+
+    impl = DateTime(timezone=True)
+    cache_ok = True
+
+    def process_bind_param(self, value: datetime | None, dialect):
+        if value is None:
+            return None
+        return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+    def process_result_value(self, value: datetime | None, dialect):
+        if value is None:
+            return None
+        return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
 class Base(DeclarativeBase):
     pass
 
 
 class TimestampMixin:
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
 
 
 class AuctionHistoryRow(Base, TimestampMixin):
     __tablename__ = "auction_history"
-    __table_args__ = (Index("ix_history_item_q_u", "item_id", "quality", "upgrade", "created_at"),)
+    __table_args__ = (
+        Index("ix_history_item_q_u", "item_id", "quality", "upgrade", "created_at"),
+        UniqueConstraint("item_id", "quality", "upgrade", "created_at", "price", "seq", name="uq_history_sale"),
+        Index("ix_history_created_at", "created_at"),
+    )
 
     id: Mapped[int] = mapped_column(BigId, primary_key=True, autoincrement=True)
-    item_id: Mapped[str] = mapped_column(String(32), index=True)
+    item_id: Mapped[str] = mapped_column(String(32))
     quality: Mapped[int] = mapped_column(Integer, default=0)
     upgrade: Mapped[int] = mapped_column(Integer, default=0)
     price: Mapped[float] = mapped_column(Float)
     amount: Mapped[int] = mapped_column(Integer, default=1)
     source: Mapped[str] = mapped_column(String(16), default="history")  # history|sale
+    seq: Mapped[int] = mapped_column(Integer, default=0)
 
 
 class DailyRollupRow(Base):
@@ -51,7 +75,7 @@ class DailyRollupRow(Base):
 
     id: Mapped[int] = mapped_column(BigId, primary_key=True, autoincrement=True)
     day: Mapped[str] = mapped_column(String(10))  # YYYY-MM-DD (UTC)
-    item_id: Mapped[str] = mapped_column(String(32), index=True)
+    item_id: Mapped[str] = mapped_column(String(32))
     quality: Mapped[int] = mapped_column(Integer, default=0)
     upgrade: Mapped[int] = mapped_column(Integer, default=0)
     avg_price: Mapped[float] = mapped_column(Float)
@@ -76,7 +100,7 @@ class DLQRow(Base, TimestampMixin):
     channel: Mapped[str] = mapped_column(String(32), default="discord")
     payload: Mapped[str] = mapped_column(Text)
     attempts: Mapped[int] = mapped_column(Integer, default=0)
-    next_retry_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    next_retry_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
     done: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
@@ -86,7 +110,7 @@ class ConfigRow(Base):
     key: Mapped[str] = mapped_column(String(128), primary_key=True)
     value: Mapped[str] = mapped_column(Text)
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+        UTCDateTime(), default=utcnow, onupdate=utcnow
     )
 
 
@@ -111,7 +135,7 @@ class MarketSnapshotRow(Base, TimestampMixin):
     __table_args__ = (Index("ix_market_item_q_u", "item_id", "quality", "upgrade"),)
 
     id: Mapped[int] = mapped_column(BigId, primary_key=True, autoincrement=True)
-    item_id: Mapped[str] = mapped_column(String(32), index=True)
+    item_id: Mapped[str] = mapped_column(String(32))
     quality: Mapped[int] = mapped_column(Integer, default=0)
     upgrade: Mapped[int] = mapped_column(Integer, default=0)
     min_price: Mapped[float] = mapped_column(Float)
@@ -136,7 +160,7 @@ class TelegramSubscriberRow(Base):
     chat_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     username: Mapped[str] = mapped_column(String(64), default="")
     subscribed_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow
+        UTCDateTime(), default=utcnow
     )
 
 
@@ -146,5 +170,5 @@ class MetaStateRow(Base):
     key: Mapped[str] = mapped_column(String(192), primary_key=True)  # e.g. invalid:y5vw:4:0
     value: Mapped[str] = mapped_column(Text, default="")
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+        UTCDateTime(), default=utcnow, onupdate=utcnow
     )

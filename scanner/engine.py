@@ -42,6 +42,7 @@ from utils.notify_card import (
 )
 
 log = structlog.get_logger(__name__)
+_CHART_SEMAPHORE = asyncio.Semaphore(2)
 
 #: minimum sale-history records in the DB to attach a price chart to a card
 CHART_MIN_DB_RECORDS = 30
@@ -123,7 +124,8 @@ class AuctionScanner:
         self.metrics = metrics
         self.preseason_provider = preseason_provider
         self.filters = default_chain()
-        self.market_lots: dict[str, list[Lot]] = {}  # shared with meta worker
+        self.market_lots: dict[str, list[Lot]] = {}
+        self._market_snap_sig: dict[str, tuple[tuple[int, int, float, int], ...]] = {}  # shared with meta worker
         #: item_id -> display name from the items DB cache (optional)
         self.item_names: dict[str, str] = {}
         #: item_id -> icon URL (EXBO stalzone-database), wired by the container
@@ -245,38 +247,40 @@ class AuctionScanner:
                 rows_per_item=self.settings.history_rows_per_item,
                 cheapest_only=self.settings.history_cheapest_only,
             )
-            await MarketRepository(session).replace_for_item(
-                item_id,
-                [
-                    {
-                        "quality": q,
-                        "upgrade": u,
-                        "min_price": p,
-                        "lots_count": sum(
-                            1 for lot_ in lots if (lot_.quality, lot_.upgrade) == (q, u)
-                        ),
-                    }
-                    for (q, u), p in market_min.items()
-                ],
+            snap_rows = [
+                {
+                    "quality": q,
+                    "upgrade": u,
+                    "min_price": p,
+                    "lots_count": sum(
+                        1 for lot_ in lots if (lot_.quality, lot_.upgrade) == (q, u)
+                    ),
+                }
+                for (q, u), p in market_min.items()
+            ]
+            snap_sig = tuple(
+                sorted((r["quality"], r["upgrade"], float(r["min_price"]), int(r["lots_count"])) for r in snap_rows)
             )
+            if self._market_snap_sig.get(item_id) != snap_sig:
+                await MarketRepository(session).replace_for_item(item_id, snap_rows)
+                self._market_snap_sig[item_id] = snap_sig
+
             avg_cache = await history.get_price_cache(
                 item_id, window_days=window_days, fast_adapt_weight=adapt_weight
             )
-            samples: dict[tuple[int, int], int] = {}
-            for key in set(list(avg_cache) + list(market_min)):
-                samples[key] = await history.sample_size(item_id, *key)
+            raw_samples = await history.sample_sizes(item_id)
+            samples: dict[tuple[int, int], int] = {
+                key: raw_samples.get(key, 0) for key in set(list(avg_cache) + list(market_min))
+            }
             meta_repo = MetaStateRepository(session)
             invalid_keys = await meta_repo.invalidated_keys()
             sent_repo = SentLotsRepository(session, cooldown_min=self.settings.notify_cooldown_min)
-            sent_sigs: set[str] = set()
-            sent_content_sigs: set[str] = set()
-            for lot in lots:
-                if await sent_repo.is_sent(lot.signature):
-                    sent_sigs.add(lot.signature)
-                # content dedup: identical (item_id, quality, upgrade, price)
-                # reposts under fresh lot ids must not spam the channel
-                if await sent_repo.is_sent(lot.content_signature):
-                    sent_content_sigs.add(lot.content_signature)
+            all_sigs = {lot.signature for lot in lots} | {lot.content_signature for lot in lots}
+            claimed = await sent_repo.sent_set(all_sigs)
+            sent_sigs: set[str] = {lot.signature for lot in lots if lot.signature in claimed}
+            sent_content_sigs: set[str] = {
+                lot.content_signature for lot in lots if lot.content_signature in claimed
+            }
 
         invalidated: set[tuple[int, int]] = set()
         for state_key in invalid_keys:
@@ -325,7 +329,10 @@ class AuctionScanner:
             if sig in sent_content_sigs:
                 continue
             sent_content_sigs.add(sig)
-            await self._on_profitable(lot, ctx, is_mid=lot.upgrade not in art.upgrades)
+            try:
+                await self._on_profitable(lot, ctx, is_mid=lot.upgrade not in art.upgrades)
+            except Exception:
+                log.exception("on_profitable_failed", item_id=item_id, signature=lot.signature)
 
         await self._check_dip_buy(item_id, lots)
 
@@ -343,18 +350,11 @@ class AuctionScanner:
 
         async with self.db.session() as session:
             sent_repo = SentLotsRepository(session, cooldown_min=self.settings.notify_cooldown_min)
-            await sent_repo.mark_sent(lot.signature, lot.item_id, lot.price)
-            # content signature too: identical reposts under fresh lot ids are
-            # suppressed until notify_cooldown_min passes (anti-spam dedup)
-            await sent_repo.mark_sent(lot.content_signature, lot.item_id, lot.price)
-            # sale-history rows for this exact (item, quality, upgrade) tier:
-            # shown in the card footer and gates the chart attachment (>30).
-            history = HistoryRepository(
-                session,
-                rows_per_item=self.settings.history_rows_per_item,
-                cheapest_only=self.settings.history_cheapest_only,
-            )
-            db_records_count = await history.sample_size(lot.item_id, lot.quality, lot.upgrade)
+            claimed_lot = await sent_repo.try_claim(lot.signature, lot.item_id, lot.price)
+            if not claimed_lot:
+                return
+            await sent_repo.try_claim(lot.content_signature, lot.item_id, lot.price)
+            db_records_count = ctx.samples.get((lot.quality, lot.upgrade), 0)
 
         icon_url = self.resolve_icon_url(lot.item_id, getattr(ctx.artifact, "icon_category", None) or getattr(ctx.artifact, "category", None))
         item_name = ctx.artifact.name or self.item_display_name(lot.item_id) or lot.item_id
@@ -483,14 +483,15 @@ class AuctionScanner:
                 lot.quality,
                 lot.upgrade,
             )
-            return await asyncio.to_thread(
-                render_price_chart,
-                title,
-                buckets,
-                lot.price,
-                None,
-                rarity_hex(lot.quality),
-            )
+            async with _CHART_SEMAPHORE:
+                return await asyncio.to_thread(
+                    render_price_chart,
+                    title,
+                    buckets,
+                    lot.price,
+                    None,
+                    rarity_hex(lot.quality),
+                )
         except Exception as exc:
             log.warning("chart_render_failed", error=str(exc))
             return None

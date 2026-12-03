@@ -1,26 +1,24 @@
-# Прод-вариант: PostgreSQL вместо SQLite.
-# Запуск: docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+# Prod override: PostgreSQL instead of SQLite.
+# Run: docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 services:
   stalzone:
+    mem_limit: 512m
     environment:
-      DATABASE_URL: postgresql+asyncpg://stalzone:${DB_PASSWORD:-stalzone}@db:5432/stalzone
+      DATABASE_URL: postgresql+asyncpg://stalzone:${DB_PASSWORD:?DB_PASSWORD is required}@db:5432/stalzone
       LOG_JSON: "true"
     depends_on:
       db:
         condition: service_healthy
       byedpi:
         condition: service_healthy
-    deploy:
-      resources:
-        limits:
-          memory: 480M
+        required: false
 
   db:
     image: postgres:16-alpine
     container_name: stalzone-db
     environment:
       POSTGRES_USER: stalzone
-      POSTGRES_PASSWORD: ${DB_PASSWORD:-stalzone}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required}
       POSTGRES_DB: stalzone
     volumes:
       - stalzone-pg:/var/lib/postgresql/data
@@ -30,10 +28,12 @@ services:
       timeout: 3s
       retries: 12
     restart: unless-stopped
-    deploy:
-      resources:
-        limits:
-          memory: 256M
+    mem_limit: 256m
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
 volumes:
   stalzone-pg:

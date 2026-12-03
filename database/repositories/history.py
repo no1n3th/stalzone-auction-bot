@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import itertools
+_ADD_SALE_SEQ = itertools.count(1)
+
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import delete, func, select
+from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database.orm import AuctionHistoryRow, DailyRollupRow
@@ -104,6 +108,17 @@ def _robust_avg(prices: list[float], amounts: list[int] | None = None) -> float 
     return _wavg(kept)
 
 
+
+def _to_utc(dt: datetime) -> datetime:
+    return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+
+
+def _dialect_insert(session: AsyncSession):
+    bind = session.get_bind()
+    name = bind.dialect.name if bind is not None else "sqlite"
+    return (postgresql if name == "postgresql" else sqlite).insert
+
+
 class HistoryRepository:
     def __init__(
         self,
@@ -133,8 +148,9 @@ class HistoryRepository:
             amount=max(1, amount),
             source=source,
         )
-        if created_at is not None:
-            row.created_at = created_at
+        dt = _to_utc(created_at) if created_at is not None else datetime.now(UTC)
+        row.created_at = dt
+        row.seq = next(_ADD_SALE_SEQ)
         self.session.add(row)
         await self.session.flush()
         await self._enforce_cap(item_id, quality, upgrade)
@@ -150,16 +166,6 @@ class HistoryRepository:
         the oldest rows evicted (FIFO by sale time). ``cheapest_only`` mode
         still prefers the priciest rows after the anomaly pass.
         """
-        count = await self.session.scalar(
-            select(func.count(AuctionHistoryRow.id)).where(
-                AuctionHistoryRow.item_id == item_id,
-                AuctionHistoryRow.quality == quality,
-                AuctionHistoryRow.upgrade == upgrade,
-            )
-        )
-        excess = (count or 0) - self.rows_per_item
-        if excess <= 0:
-            return
         rows = (
             await self.session.execute(
                 select(
@@ -173,6 +179,9 @@ class HistoryRepository:
                 )
             )
         ).all()
+        excess = len(rows) - self.rows_per_item
+        if excess <= 0:
+            return
         med = _median([float(p) for _, p, _ in rows])
         anomalous = [int(rid) for rid, p, _ in rows if _is_outlier(float(p), med)]
         doomed: list[int] = []
@@ -200,18 +209,53 @@ class HistoryRepository:
             )
 
     async def bulk_insert(self, rows: Sequence[dict[str, Any]]) -> int:
-        inserted = 0
+        if not rows:
+            return 0
+        values: list[dict[str, Any]] = []
+        seq_counter: dict[tuple[str, int, int, datetime, float], int] = {}
+        tiers: set[tuple[str, int, int]] = set()
+        now_utc = datetime.now(UTC)
         for r in rows:
-            await self.add_sale(
-                item_id=str(r["item_id"]),
-                quality=int(r.get("quality", 0)),
-                upgrade=int(r.get("upgrade", 0)),
-                price=float(r["price"]),
-                amount=int(r.get("amount", 1)),
-                source=str(r.get("source", "history")),
-                created_at=r.get("created_at"),
+            raw_dt = r.get("created_at")
+            dt = now_utc if raw_dt is None else (_to_utc(raw_dt) if isinstance(raw_dt, datetime) else _to_utc(datetime.fromisoformat(str(raw_dt))))
+            item_id = str(r["item_id"])
+            quality = int(r.get("quality", 0))
+            upgrade = int(r.get("upgrade", 0))
+            price = float(r["price"])
+            base_key = (item_id, quality, upgrade, dt, price)
+            seq = seq_counter.get(base_key, 0)
+            seq_counter[base_key] = seq + 1
+            tiers.add((item_id, quality, upgrade))
+            values.append(
+                {
+                    "item_id": item_id,
+                    "quality": quality,
+                    "upgrade": upgrade,
+                    "price": price,
+                    "amount": max(1, int(r.get("amount", 1))),
+                    "source": str(r.get("source", "history")),
+                    "created_at": dt,
+                    "seq": seq,
+                }
             )
-            inserted += 1
+        if not values:
+            return 0
+        ins_fn = _dialect_insert(self.session)
+        inserted = 0
+        for i in range(0, len(values), 500):
+            chunk = values[i : i + 500]
+            stmt = (
+                ins_fn(AuctionHistoryRow)
+                .values(chunk)
+                .on_conflict_do_nothing(
+                    index_elements=["item_id", "quality", "upgrade", "created_at", "price", "seq"]
+                )
+            )
+            res = await self.session.execute(stmt)
+            if res.rowcount and res.rowcount > 0:
+                inserted += int(res.rowcount)
+        for item_id, quality, upgrade in tiers:
+            await self._enforce_cap(item_id, quality, upgrade)
         return inserted
 
     async def get_avg(
@@ -260,6 +304,19 @@ class HistoryRepository:
             )
             or 0
         )
+
+    async def sample_sizes(self, item_id: str) -> dict[tuple[int, int], int]:
+        stmt = (
+            select(
+                AuctionHistoryRow.quality,
+                AuctionHistoryRow.upgrade,
+                func.count(AuctionHistoryRow.id),
+            )
+            .where(AuctionHistoryRow.item_id == item_id)
+            .group_by(AuctionHistoryRow.quality, AuctionHistoryRow.upgrade)
+        )
+        rows = await self.session.execute(stmt)
+        return {(int(q), int(u)): int(cnt) for q, u, cnt in rows}
 
     async def get_price_cache(
         self, item_id: str, window_days: int | None = None, fast_adapt_weight: float = 1.0
@@ -385,26 +442,17 @@ class HistoryRepository:
         self, item_id: str, quality: int, upgrade: int, days: int = 30
     ) -> list[tuple[str, float, int]]:
         """(day, avg_price, volume) series, oldest first."""
-        since = datetime.now(UTC) - timedelta(days=days)
-        day_col = func.date(AuctionHistoryRow.created_at)
-        stmt = (
-            select(
-                day_col.label("day"),
-                func.sum(AuctionHistoryRow.price * AuctionHistoryRow.amount)
-                / func.sum(AuctionHistoryRow.amount),
-                func.sum(AuctionHistoryRow.amount),
-            )
-            .where(
-                AuctionHistoryRow.item_id == item_id,
-                AuctionHistoryRow.quality == quality,
-                AuctionHistoryRow.upgrade == upgrade,
-                AuctionHistoryRow.created_at >= since,
-            )
-            .group_by(day_col)
-            .order_by(day_col)
-        )
-        rows = (await self.session.execute(stmt)).all()
-        return [(str(d), float(avg), int(vol or 0)) for d, avg, vol in rows]
+        pts = await self.sale_points(item_id, quality, upgrade, days=days)
+        buckets: dict[str, list[tuple[float, int]]] = {}
+        for dt, price, amount in pts:
+            buckets.setdefault(dt.strftime("%Y-%m-%d"), []).append((price, amount))
+        out: list[tuple[str, float, int]] = []
+        for day_str in sorted(buckets):
+            pairs = buckets[day_str]
+            vol = sum(a for _, a in pairs)
+            avg = sum(p * a for p, a in pairs) / (vol or 1)
+            out.append((day_str, float(avg), int(vol)))
+        return out
 
     async def sale_points(
         self, item_id: str, quality: int, upgrade: int, days: int = 30
@@ -440,7 +488,8 @@ class HistoryRepository:
         """Aggregate raw rows into daily_rollup for the given UTC day (default: yesterday)."""
         if day is None:
             day = (datetime.now(UTC) - timedelta(days=1)).strftime("%Y-%m-%d")
-        day_col = func.date(AuctionHistoryRow.created_at)
+        start_dt = datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=UTC)
+        end_dt = start_dt + timedelta(days=1)
         stmt = (
             select(
                 AuctionHistoryRow.item_id,
@@ -451,7 +500,10 @@ class HistoryRepository:
                 func.max(AuctionHistoryRow.price),
                 func.sum(AuctionHistoryRow.amount),
             )
-            .where(day_col == day)
+            .where(
+                AuctionHistoryRow.created_at >= start_dt,
+                AuctionHistoryRow.created_at < end_dt,
+            )
             .group_by(
                 AuctionHistoryRow.item_id, AuctionHistoryRow.quality, AuctionHistoryRow.upgrade
             )

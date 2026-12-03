@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hmac
+from collections import defaultdict
 import json
 import time
 from collections.abc import Awaitable, Callable
@@ -76,33 +78,43 @@ def render_event_html(renderable: Any) -> str:
             return text[:TG_MESSAGE_LIMIT]
     if not isinstance(renderable, dict):
         return str(renderable)[:TG_MESSAGE_LIMIT]
-    title = str(renderable.get("title", "Событие"))
+    def _join_bounded(html_lines: list[str]) -> str:
+        out: list[str] = []
+        used = 0
+        for line in html_lines:
+            extra = len(line) + (1 if out else 0)
+            if used + extra > TG_MESSAGE_LIMIT:
+                break
+            out.append(line)
+            used += extra
+        return "\n".join(out)
+
+    title = str(renderable.get("title", "\u0421\u043e\u0431\u044b\u0442\u0438\u0435"))[:200]
     lines = [f"<b>{escape(title)}</b>"]
     if renderable.get("card"):
         for field in renderable.get("fields") or []:
-            name = escape(str(field.get("name", "")))
-            value = _strip_md(str(field.get("value", "")))
+            name = escape(str(field.get("name", ""))[:80])
+            value = _strip_md(str(field.get("value", "")))[:300]
             lines.append(f"{name}: {escape(value)}")
-        footer_text = _footer_text(renderable)
+        footer_text = _footer_text(renderable)[:200]
         if footer_text:
             lines.append(f"<i>{escape(footer_text)}</i>")
-        return "\n".join(lines)[:TG_MESSAGE_LIMIT]
+        return _join_bounded(lines)
     description = renderable.get("description")
     if description:
-        lines.append(escape(str(description)))
+        lines.append(escape(str(description)[:1000]))
     fields = renderable.get("fields") or []
     parts: list[str] = []
     for field in fields:
-        name = escape(str(field.get("name", "")))
-        value = escape(str(field.get("value", "")))
+        name = escape(str(field.get("name", ""))[:80])
+        value = escape(str(field.get("value", ""))[:200])
         parts.append(f"{name}: <code>{value}</code>")
     if parts:
-        lines.append(" | ".join(parts))
-    footer_text = _footer_text(renderable)
+        lines.append(" | ".join(parts)[:2000])
+    footer_text = _footer_text(renderable)[:200]
     if footer_text:
         lines.append(f"<i>{escape(footer_text)}</i>")
-    text = "\n".join(lines)
-    return text[:TG_MESSAGE_LIMIT]
+    return _join_bounded(lines)
 
 
 def _footer_text(renderable: dict) -> str:
@@ -367,20 +379,37 @@ class TelegramNotifier(BaseNotifier):
                 except Exception as exc:  # aiogram raises many error types
                     attempts_left -= 1
                     message = str(exc)
-                    retryable = "retry after" in message or "Too Many Requests" in message
+                    retry_after_attr = getattr(exc, "retry_after", None)
+                    retryable = retry_after_attr is not None or "retry after" in message.lower() or "too many requests" in message.lower()
                     if retryable and attempts_left > 0:
                         delay = 1.0
-                        for token in message.split():
-                            if token.isdigit():
-                                delay = min(float(token), 30.0)
-                                break
+                        if isinstance(retry_after_attr, (int, float)):
+                            delay = min(max(float(retry_after_attr), 0.1), 30.0)
+                        else:
+                            for token in message.split():
+                                if token.isdigit():
+                                    delay = min(float(token), 30.0)
+                                    break
                         log.warning("telegram_flood_wait", chat_id=chat_id, delay=delay)
                         await asyncio.sleep(delay)
                         continue
+                    if "forbidden" in message.lower() or "blocked by the user" in message.lower():
+                        await self._prune_blocked_chat(chat_id)
                     log.error("telegram_send_failed", chat_id=chat_id, error=message)
                     ok = False
                     break
         return ok
+
+    async def _prune_blocked_chat(self, chat_id: int) -> None:
+        if self.subscribers_provider is None:
+            return
+        with contextlib.suppress(Exception):
+            db = getattr(self, "db", None)
+            if db is not None:
+                from database.repositories.telegram import TelegramSubscriberRepository
+                async with db.session() as session:
+                    await TelegramSubscriberRepository(session).remove(chat_id)
+            self.invalidate_subscribers()
 
     async def run_sender(self, stop: asyncio.Event) -> None:
         """Batch sender loop; drains the queue on shutdown."""
@@ -420,24 +449,29 @@ class TelegramNotifier(BaseNotifier):
 
 _START_HELP = (
     "<b>Stalzone Auction Bot</b>\n\n"
-    "Команды:\n"
-    "/status — аптайм и метрики сканера\n"
-    "/items — отслеживаемые предметы\n"
-    "/last [N] — последние N уведомлений (по умолчанию 5, макс 20)\n"
-    "/subscribe &lt;секрет&gt; — подписать этот чат на рассылку\n"
-    "/help — эта справка"
+    "\u041a\u043e\u043c\u0430\u043d\u0434\u044b:\n"
+    "/status \u2014 \u0430\u043f\u0442\u0430\u0439\u043c \u0438 \u043c\u0435\u0442\u0440\u0438\u043a\u0438 \u0441\u043a\u0430\u043d\u0435\u0440\u0430\n"
+    "/items \u2014 \u043e\u0442\u0441\u043b\u0435\u0436\u0438\u0432\u0430\u0435\u043c\u044b\u0435 \u043f\u0440\u0435\u0434\u043c\u0435\u0442\u044b\n"
+    "/last [N] \u2014 \u043f\u043e\u0441\u043b\u0435\u0434\u043d\u0438\u0435 N \u0443\u0432\u0435\u0434\u043e\u043c\u043b\u0435\u043d\u0438\u0439 (\u043f\u043e \u0443\u043c\u043e\u043b\u0447\u0430\u043d\u0438\u044e 5, \u043c\u0430\u043a\u0441 20)\n"
+    "/subscribe &lt;\u0441\u0435\u043a\u0440\u0435\u0442&gt; \u2014 \u043f\u043e\u0434\u043f\u0438\u0441\u0430\u0442\u044c \u044d\u0442\u043e\u0442 \u0447\u0430\u0442 \u043d\u0430 \u0440\u0430\u0441\u0441\u044b\u043b\u043a\u0443\n"
+    "/unsubscribe \u2014 \u043e\u0442\u043f\u0438\u0441\u0430\u0442\u044c\u0441\u044f \u043e\u0442 \u0440\u0430\u0441\u0441\u044b\u043b\u043a\u0438\n"
+    "/help \u2014 \u044d\u0442\u0430 \u0441\u043f\u0440\u0430\u0432\u043a\u0430"
 )
+
+_SUB_FAILS: dict[int, list[float]] = defaultdict(list)
+
+
+def _sub_locked(uid: int, limit: int = 5, window: float = 900.0) -> bool:
+    now = time.monotonic()
+    _SUB_FAILS[uid] = [t for t in _SUB_FAILS[uid] if now - t < window]
+    return len(_SUB_FAILS[uid]) >= limit
 
 
 def build_dispatcher(
     settings: Settings,
     container_ref: Any,
 ) -> Any:
-    """Create an aiogram Router with the bot command handlers.
-
-    ``container_ref`` gives access to db/metrics/notifiers/artifacts lazily so
-    the router can be built before the container finishes wiring.
-    """
+    """Create an aiogram Router with the bot command handlers."""
     from aiogram import Dispatcher
     from aiogram.filters import Command, CommandObject
     from aiogram.types import Message
@@ -449,7 +483,15 @@ def build_dispatcher(
         secs = int(time.time() - started)
         h, rem = divmod(secs, 3600)
         m, s = divmod(rem, 60)
-        return f"{h}ч {m}м {s}с"
+        return f"{h}\u0447 {m}\u043c {s}\u0441"
+
+    async def _is_member(chat_id: int) -> bool:
+        allowed = set(getattr(settings, "telegram_chat_id_list", []) or [])
+        sub_fn = getattr(container_ref, "_telegram_subscribers", None)
+        if callable(sub_fn):
+            with contextlib.suppress(Exception):
+                allowed.update(await sub_fn())
+        return chat_id in allowed
 
     @dp.message(Command("start", "help"))
     async def cmd_start(message: Message) -> None:
@@ -457,77 +499,95 @@ def build_dispatcher(
 
     @dp.message(Command("status"))
     async def cmd_status(message: Message) -> None:
+        if not await _is_member(message.chat.id):
+            return
         metrics = getattr(container_ref, "metrics", None)
 
         def mget(name: str) -> float:
             return metrics.get(name) if metrics is not None else 0.0
 
-        queues = []
-        for notifier in getattr(container_ref, "notifiers", []) or []:
-            queues.append(f"{notifier.channel}: {notifier.queue_size}")
+        queues = [f"{n.channel}: {n.queue_size}" for n in (getattr(container_ref, "notifiers", []) or [])]
         lines = [
-            "🤖 <b>Статус</b>",
+            "\U0001f916 <b>\u0421\u0442\u0430\u0442\u0443\u0441</b>",
             f"Uptime: {_uptime()}",
-            f"Лотов получено: {int(mget('lots_fetched'))}",
-            f"Профитных лотов: {int(mget('lots_profitable') + mget('mid_level_hits'))}",
-            f"Мета-событий: {int(mget('meta_events'))}",
-            f"Сезонных событий: {int(mget('seasonal_events'))}",
-            f"Ошибки авторизации API: {int(mget('auth_errors'))}",
-            f"Очереди нотификаторов: {', '.join(queues) or 'нет активных каналов'}",
+            f"\u041b\u043e\u0442\u043e\u0432 \u043f\u043e\u043b\u0443\u0447\u0435\u043d\u043e: {int(mget('lots_fetched'))}",
+            f"\u041f\u0440\u043e\u0444\u0438\u0442\u043d\u044b\u0445 \u043b\u043e\u0442\u043e\u0432: {int(mget('lots_profitable') + mget('mid_level_hits'))}",
+            f"\u041c\u0435\u0442\u0430-\u0441\u043e\u0431\u044b\u0442\u0438\u0439: {int(mget('meta_events'))}",
+            f"\u0421\u0435\u0437\u043e\u043d\u043d\u044b\u0445 \u0441\u043e\u0431\u044b\u0442\u0438\u0439: {int(mget('seasonal_events'))}",
+            f"\u041e\u0448\u0438\u0431\u043a\u0438 \u0430\u0432\u0442\u043e\u0440\u0438\u0437\u0430\u0446\u0438\u0438 API: {int(mget('auth_errors'))}",
+            f"\u041e\u0447\u0435\u0440\u0435\u0434\u0438 \u043d\u043e\u0442\u0438\u0444\u0438\u043a\u0430\u0442\u043e\u0440\u043e\u0432: {', '.join(queues) or '\u043d\u0435\u0442 \u0430\u043a\u0442\u0438\u0432\u043d\u044b\u0445 \u043a\u0430\u043d\u0430\u043b\u043e\u0432'}",
         ]
         await message.answer("\n".join(lines))
 
     @dp.message(Command("items"))
     async def cmd_items(message: Message) -> None:
+        if not await _is_member(message.chat.id):
+            return
         registry = getattr(container_ref, "artifacts", None)
         names = getattr(container_ref, "item_names", {}) or {}
         if registry is None:
-            await message.answer("Реестр предметов ещё не готов.")
+            await message.answer("\u0420\u0435\u0435\u0441\u0442\u0440 \u043f\u0440\u0435\u0434\u043c\u0435\u0442\u043e\u0432 \u0435\u0449\u0451 \u043d\u0435 \u0433\u043e\u0442\u043e\u0432.")
             return
         arts = registry.all()
-        head = f"Отслеживается предметов: <b>{len(arts)}</b>\n"
-        body_lines = []
+        head = f"\u041e\u0442\u0441\u043b\u0435\u0436\u0438\u0432\u0430\u0435\u0442\u0441\u044f \u043f\u0440\u0435\u0434\u043c\u0435\u0442\u043e\u0432: <b>{len(arts)}</b>\n"
+        out_lines = [head]
+        used = len(head)
         for art in arts[:80]:
-            display = names.get(art.item_id, art.name)
-            body_lines.append(f"• <code>{escape(art.item_id)}</code> — {escape(display)}")
-        text = head + "\n".join(body_lines)
-        await message.answer(text[:TG_MESSAGE_LIMIT])
+            display = names.get(art.item_id, art.name)[:100]
+            line = f"\u2022 <code>{escape(art.item_id)}</code> \u2014 {escape(display)}"
+            if used + len(line) + 1 > TG_MESSAGE_LIMIT:
+                break
+            out_lines.append(line)
+            used += len(line) + 1
+        await message.answer("\n".join(out_lines))
 
     @dp.message(Command("last"))
     async def cmd_last(message: Message, command: CommandObject) -> None:
+        if not await _is_member(message.chat.id):
+            return
         limit = 5
         if command and command.args:
             with contextlib.suppress(ValueError):
                 limit = max(1, min(int(command.args.split()[0]), 20))
         db = getattr(container_ref, "db", None)
         if db is None:
-            await message.answer("БД недоступна.")
+            await message.answer("\u0411\u0414 \u043d\u0435\u0434\u043e\u0441\u0442\u0443\u043f\u043d\u0430.")
             return
         from database.repositories.misc import NotificationsRepository
 
         async with db.session() as session:
             rows = await NotificationsRepository(session).recent(limit=limit)
         if not rows:
-            await message.answer("Пока пусто — уведомлений ещё не было.")
+            await message.answer("\u041f\u043e\u043a\u0430 \u043f\u0443\u0441\u0442\u043e \u2014 \u0443\u0432\u0435\u0434\u043e\u043c\u043b\u0435\u043d\u0438\u0439 \u0435\u0449\u0451 \u043d\u0435 \u0431\u044b\u043b\u043e.")
             return
-        lines = ["🕒 <b>Последние уведомления</b>"]
+        lines = ["\U0001f552 <b>\u041f\u043e\u0441\u043b\u0435\u0434\u043d\u0438\u0435 \u0443\u0432\u0435\u0434\u043e\u043c\u043b\u0435\u043d\u0438\u044f</b>"]
+        used = len(lines[0])
         for row in rows:
             ts = row.created_at.astimezone(UTC).strftime("%d.%m %H:%M") if row.created_at else "?"
-            lines.append(
-                f"<code>{ts}</code> [{escape(row.event_type)}] {escape(row.item_id)}"
-            )
-        await message.answer("\n".join(lines)[:TG_MESSAGE_LIMIT])
+            line = f"<code>{ts}</code> [{escape(row.event_type)}] {escape(row.item_id)}"
+            if used + len(line) + 1 > TG_MESSAGE_LIMIT:
+                break
+            lines.append(line)
+            used += len(line) + 1
+        await message.answer("\n".join(lines))
 
     @dp.message(Command("subscribe"))
     async def cmd_subscribe(message: Message, command: CommandObject) -> None:
-        secret = (command.args or "").strip() if command else ""
-        expected = settings.telegram_subscribe_secret
-        if not expected or secret != expected:
-            await message.answer("Неверная секретная фраза. Доступны только администраторы.")
+        uid = getattr(getattr(message, "from_user", None), "id", None) or message.chat.id
+        if _sub_locked(int(uid)):
+            await message.answer("\u0421\u043b\u0438\u0448\u043a\u043e\u043c \u043c\u043d\u043e\u0433\u043e \u043f\u043e\u043f\u044b\u0442\u043e\u043a. \u041f\u043e\u043f\u0440\u043e\u0431\u0443\u0439\u0442\u0435 \u043f\u043e\u0437\u0436\u0435.")
             return
+        secret = (command.args or "").strip() if command else ""
+        expected = settings.telegram_subscribe_secret or ""
+        if not expected or not hmac.compare_digest(secret.encode("utf-8"), expected.encode("utf-8")):
+            _SUB_FAILS[int(uid)].append(time.monotonic())
+            await message.answer("\u041d\u0435\u0432\u0435\u0440\u043d\u0430\u044f \u0441\u0435\u043a\u0440\u0435\u0442\u043d\u0430\u044f \u0444\u0440\u0430\u0437\u0430. \u0414\u043e\u0441\u0442\u0443\u043f\u043d\u044b \u0442\u043e\u043b\u044c\u043a\u043e \u0430\u0434\u043c\u0438\u043d\u0438\u0441\u0442\u0440\u0430\u0442\u043e\u0440\u044b.")
+            return
+        with contextlib.suppress(Exception):
+            await message.delete()
         db = getattr(container_ref, "db", None)
         if db is None:
-            await message.answer("БД недоступна.")
+            await message.answer("\u0411\u0414 \u043d\u0435\u0434\u043e\u0441\u0442\u0443\u043f\u043d\u0430.")
             return
         from database.repositories.telegram import TelegramSubscriberRepository
 
@@ -536,12 +596,27 @@ def build_dispatcher(
             await TelegramSubscriberRepository(session).add(
                 chat_id=chat.id, username=chat.username or ""
             )
-        # drop the notifier's TTL cache so the new subscriber gets events now
         for notifier in getattr(container_ref, "notifiers", []):
             invalidate = getattr(notifier, "invalidate_subscribers", None)
             if callable(invalidate):
                 invalidate()
-        await message.answer("✅ Подписка оформлена! Этот чат добавлен в рассылку.")
+        await message.answer("\u2705 \u041f\u043e\u0434\u043f\u0438\u0441\u043a\u0430 \u043e\u0444\u043e\u0440\u043c\u043b\u0435\u043d\u0430! \u042d\u0442\u043e\u0442 \u0447\u0430\u0442 \u0434\u043e\u0431\u0430\u0432\u043b\u0435\u043d \u0432 \u0440\u0430\u0441\u0441\u044b\u043b\u043a\u0443.")
+
+    @dp.message(Command("unsubscribe"))
+    async def cmd_unsubscribe(message: Message) -> None:
+        db = getattr(container_ref, "db", None)
+        if db is None:
+            await message.answer("\u0411\u0414 \u043d\u0435\u0434\u043e\u0441\u0442\u0443\u043f\u043d\u0430.")
+            return
+        from database.repositories.telegram import TelegramSubscriberRepository
+
+        async with db.session() as session:
+            await TelegramSubscriberRepository(session).remove(message.chat.id)
+        for notifier in getattr(container_ref, "notifiers", []):
+            invalidate = getattr(notifier, "invalidate_subscribers", None)
+            if callable(invalidate):
+                invalidate()
+        await message.answer("\u0412\u044b \u043e\u0442\u043f\u0438\u0441\u0430\u043d\u044b \u043e\u0442 \u0440\u0430\u0441\u0441\u044b\u043b\u043a\u0438.")
 
     return dp
 

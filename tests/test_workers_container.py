@@ -132,7 +132,7 @@ class TestChart:
             ("2026-11-30 10:00:00", 1050.0, 2),
         ]
         captured: dict = {}
-        original_subplots = plt.subplots
+        from utils.chart import _new_canvas as original_subplots
 
         def spy_subplots(*a, **kw):
             fig, ax = original_subplots(*a, **kw)
@@ -140,7 +140,7 @@ class TestChart:
             captured.setdefault("ax", ax)
             return fig, ax
 
-        with patch("utils.chart.plt.subplots", side_effect=spy_subplots):
+        with patch("utils.chart._new_canvas", side_effect=spy_subplots):
             render_price_chart("t", daily, current_price=950.0)
         fig = captured["fig"]
         try:
@@ -195,7 +195,7 @@ class TestChart:
             ("2026-11-30 10:00:00", 30_300_000.0, 5),
         ]
         captured: dict = {}
-        original_subplots = plt.subplots
+        from utils.chart import _new_canvas as original_subplots
 
         def spy_subplots(*a, **kw):
             fig, ax = original_subplots(*a, **kw)
@@ -203,7 +203,7 @@ class TestChart:
             captured.setdefault("ax", ax)
             return fig, ax
 
-        with patch("utils.chart.plt.subplots", side_effect=spy_subplots):
+        with patch("utils.chart._new_canvas", side_effect=spy_subplots):
             png = render_price_chart("t", daily, current_price=30_200_000.0)
         assert png[:4] == b"\x89PNG"
         ax = captured["ax"]
@@ -255,7 +255,7 @@ class TestChart:
         from unittest.mock import patch
 
         captured: dict = {}
-        original_subplots = plt.subplots
+        from utils.chart import _new_canvas as original_subplots
 
         def spy_subplots(*a, **kw):
             fig, ax = original_subplots(*a, **kw)
@@ -263,7 +263,7 @@ class TestChart:
             captured["ax"] = ax
             return fig, ax
 
-        with patch("utils.chart.plt.subplots", side_effect=spy_subplots):
+        with patch("utils.chart._new_canvas", side_effect=spy_subplots):
             render_price_chart(title, daily, current_price=700.0, rarity_color="#E74C3C")
         fig, ax = captured["fig"], captured["ax"]
         try:

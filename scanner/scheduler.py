@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import heapq
 import time
+from pathlib import Path
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
@@ -19,6 +21,7 @@ log = structlog.get_logger(__name__)
 class _ScheduledItem:
     due_at: float
     item_id: str = field(compare=False)
+    gen: int = field(compare=False, default=0)
 
 
 # Fallback artifact used when an id is missing from the registry (defensive:
@@ -73,8 +76,14 @@ class WeightedScheduler:
         #: item_id -> True when the item currently has active lots / recent sales
         self.activity_provider = activity_provider
         self._heap: list[_ScheduledItem] = []
+        self._gen: dict[str, int] = {}
         self._deferred: set[str] = set()
         self.rebuild()
+
+    def _push(self, item_id: str, due_at: float) -> None:
+        g = self._gen.get(item_id, 0) + 1
+        self._gen[item_id] = g
+        heapq.heappush(self._heap, _ScheduledItem(due_at, item_id, g))
 
     def interval_for(self, artifact: ArtifactConfig) -> float:
         """Poll cadence strictly driven by the liquidity tier weight.
@@ -140,39 +149,51 @@ class WeightedScheduler:
 
     def rebuild(self) -> None:
         self._heap = []
+        self._gen.clear()
         now = time.monotonic()
         for idx, art in enumerate(self.registry.all()):
             weight = self._weight_for(art) or 1
             tier_offset = 0.0 if self.base_interval <= 0 else (max(0, 5 - weight) * 1.5 + (idx % 8) * 0.1)
-            heapq.heappush(
-                self._heap, _ScheduledItem(now + tier_offset, art.item_id)
-            )
+            self._push(art.item_id, now + tier_offset)
         self._deferred.clear()
+
+    def add(self, artifact: ArtifactConfig) -> None:
+        if artifact.item_id not in self._gen:
+            self._push(artifact.item_id, time.monotonic())
+
+    def complete(self, item_id: str) -> None:
+        if self.registry.get(item_id) is None:
+            self._gen.pop(item_id, None)
+            self._deferred.discard(item_id)
+            return
+        self._push(item_id, time.monotonic() + self.effective_interval(item_id))
 
     def defer(self, item_id: str, delay: float) -> None:
         self._deferred.add(item_id)
-        heapq.heappush(self._heap, _ScheduledItem(time.monotonic() + delay, item_id))
+        self._push(item_id, time.monotonic() + delay)
 
     def due_ids(self, limit: int = 8) -> list[str]:
         now = time.monotonic()
         out: list[str] = []
-        skipped: list[_ScheduledItem] = []
         while self._heap and len(out) < limit:
-            item = heapq.heappop(self._heap)
-            if item.due_at > now:
-                skipped.append(item)
+            top = self._heap[0]
+            if top.gen != self._gen.get(top.item_id):
+                heapq.heappop(self._heap)
+                continue
+            if top.due_at > now:
                 break
-            art = self.registry.get(item.item_id)
-            if art is not None:
-                out.append(item.item_id)
-                skipped.append(
-                    _ScheduledItem(now + self.effective_interval(item.item_id), item.item_id)
-                )
-        for item in skipped:
-            heapq.heappush(self._heap, item)
+            heapq.heappop(self._heap)
+            art = self.registry.get(top.item_id)
+            if art is None:
+                self._gen.pop(top.item_id, None)
+                continue
+            out.append(top.item_id)
+            self._push(top.item_id, now + max(3600.0, self.effective_interval(top.item_id)))
         return out
 
     def next_due_in(self) -> float:
+        while self._heap and self._heap[0].gen != self._gen.get(self._heap[0].item_id):
+            heapq.heappop(self._heap)
         if not self._heap:
             return self.base_interval
         return max(0.0, self._heap[0].due_at - time.monotonic())
@@ -182,6 +203,20 @@ class WeightedScheduler:
         return len(self._deferred)
 
 
+async def _wait_stop(delay: float, stop: asyncio.Event) -> None:
+    if delay <= 0:
+        return
+    with contextlib.suppress(TimeoutError):
+        await asyncio.wait_for(stop.wait(), timeout=delay)
+
+
+def _touch_heartbeat() -> None:
+    with contextlib.suppress(OSError):
+        hb = Path("data/.heartbeat")
+        if hb.parent.exists():
+            hb.touch(exist_ok=True)
+
+
 async def scheduler_loop(
     scheduler: WeightedScheduler,
     acquire_budget: Callable[[], Awaitable[bool]],
@@ -189,19 +224,20 @@ async def scheduler_loop(
     batch_size: int = 8,
     stop_event: asyncio.Event | None = None,
 ) -> None:
-    """Main scan loop: never violates the API budget — defers items when short."""
+    """Main scan loop: never violates the API budget - defers items when short."""
     stop = stop_event or asyncio.Event()
     while not stop.is_set():
+        _touch_heartbeat()
         ids = scheduler.due_ids(limit=batch_size)
         if not ids:
-            await asyncio.sleep(min(scheduler.next_due_in(), 5.0))
+            await _wait_stop(min(scheduler.next_due_in(), 5.0), stop)
             continue
         ready: list[str] = []
         for item_id in ids:
             if stop.is_set():
+                scheduler.defer(item_id, delay=0.5)
                 break
             if not await acquire_budget():
-                # not enough API budget -> push the item back, never violate the limit
                 scheduler.defer(item_id, delay=2.0)
                 log.info("scheduler_deferred", item_id=item_id)
                 continue
@@ -210,9 +246,11 @@ async def scheduler_loop(
         if ready:
             async def _safe_scan(iid: str) -> None:
                 try:
-                    await scan_item(iid)
+                    await asyncio.wait_for(scan_item(iid), timeout=45.0)
                 except Exception as exc:
                     log.error("scan_item_failed", item_id=iid, error=str(exc))
+                finally:
+                    scheduler.complete(iid)
 
             await asyncio.gather(*(_safe_scan(iid) for iid in ready))
-        await asyncio.sleep(0.1)
+        await _wait_stop(0.1, stop)

@@ -7,6 +7,11 @@ services:
     dns:
       - 1.1.1.1
       - 8.8.8.8
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   stalzone:
     build: .
@@ -20,8 +25,21 @@ services:
     volumes:
       - stalzone-data:/app/data
       - stalzone-logs:/app/logs
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
     restart: unless-stopped
     mem_limit: 768m
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
 volumes:
   stalzone-data:

@@ -130,18 +130,41 @@ class CircuitBreaker:
 
     # --- lightweight sync probes (single event loop; used by the API client) ---
     def allow(self) -> bool:
+        if self._state == CircuitState.CLOSED:
+            return True
         if self._state == CircuitState.OPEN:
-            return (time.monotonic() - self._opened_at) >= self.recovery_timeout
+            if (time.monotonic() - self._opened_at) < self.recovery_timeout:
+                return False
+            self._state = CircuitState.HALF_OPEN
+            self._half_open_in_flight = 0
+            self._half_open_successes = 0
+            self._notify()
+        if self._half_open_in_flight >= max(1, self.half_open_max_calls):
+            return False
+        self._half_open_in_flight += 1
         return True
 
     def on_success(self) -> None:
-        if self._state != CircuitState.CLOSED:
+        if self._state == CircuitState.HALF_OPEN:
+            self._half_open_in_flight = max(0, self._half_open_in_flight - 1)
+            self._half_open_successes += 1
+            if self._half_open_successes >= max(1, self.half_open_max_calls):
+                self._state = CircuitState.CLOSED
+                self._failures.clear()
+                self._notify()
+        elif self._state != CircuitState.CLOSED:
             self._state = CircuitState.CLOSED
             self._failures.clear()
             self._notify()
 
     def on_failure(self) -> None:
         now = time.monotonic()
+        if self._state == CircuitState.HALF_OPEN:
+            self._half_open_in_flight = max(0, self._half_open_in_flight - 1)
+            self._state = CircuitState.OPEN
+            self._opened_at = now
+            self._notify()
+            return
         self._failures.append(now)
         cutoff = now - self.window_sec
         while self._failures and self._failures[0] < cutoff:

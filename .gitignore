@@ -10,3 +10,13 @@ venv/
 .env.*
 *.log
 *.tmp
+data/*.db
+data/*.db-*
+data/*.json
+data/*.etag
+logs/
+!.env.example
+data/.heartbeat
+uv.lock
+
+*.bak

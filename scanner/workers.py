@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import math
 import json
 from collections.abc import Set as ABSet
 from typing import Any
@@ -14,6 +15,7 @@ from analytics import meta as meta_engine
 from analytics.meta import MetaThresholds
 from api.client import cgroup_memory_limit_bytes, cgroup_memory_usage_bytes
 from database.repositories.history import HistoryRepository
+from database.repositories.misc import SentLotsRepository
 from database.repositories.misc import DLQRepository
 from models.events import NotificationEvent
 from scanner.providers import HistoryMetaProvider
@@ -49,6 +51,11 @@ async def history_sync_worker(container: Any, stop: asyncio.Event) -> None:
         for item_id in container.artifacts.ids():
             if stop.is_set():
                 break
+            rl = getattr(container, "rate_limiter", None)
+            if rl is not None and hasattr(rl, "has_headroom") and not rl.has_headroom(reserve=100.0):
+                await interruptible_sleep(2.0, stop)
+                if stop.is_set():
+                    break
             try:
                 raw = await container.client.get_history(
                     item_id, limit=max(200, settings.history_rows_per_item)
@@ -75,13 +82,16 @@ async def history_sync_worker(container: Any, stop: asyncio.Event) -> None:
                         from datetime import datetime
                         with contextlib.suppress(ValueError):
                             created_at = datetime.fromisoformat(raw_time.replace("Z", "+00:00"))
+                    raw_price = float(entry.get("price", 0) or 0)
+                    if not math.isfinite(raw_price) or raw_price <= 0 or raw_price > 10_000_000_000:
+                        continue
                     rows.append(
                         {
                             "item_id": item_id,
                             "quality": int(extra.get("qlt", entry.get("quality", 0)) or 0),
                             "upgrade": upgrade,
-                            "price": float(entry.get("price", 0) or 0),
-                            "amount": int(entry.get("amount", 1) or 1),
+                            "price": raw_price,
+                            "amount": max(1, int(entry.get("amount", 1) or 1)),
                             "source": "history",
                             "created_at": created_at,
                         }
@@ -270,6 +280,8 @@ async def retention_worker(container: Any, stop: asyncio.Event) -> None:
                 )
                 rolled = await repo.rollup_daily()
                 pruned = await repo.prune_older_than(settings.history_retention_days)
+                sent_repo = SentLotsRepository(session, cooldown_min=settings.notify_cooldown_min)
+                await sent_repo.cleanup(48)
             log.info("retention_done", rolled=rolled, pruned=pruned)
         except Exception as exc:
             log.warning("retention_failed", error=str(exc))

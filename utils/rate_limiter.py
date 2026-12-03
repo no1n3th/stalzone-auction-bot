@@ -28,15 +28,18 @@ class TokenBucket:
     def _refill(self) -> None:
         now = time.monotonic()
         if self._reset_at is not None and now >= self._reset_at:
-            # Budget window closed: restore the full configured capacity and
-            # let the refill rate drift back to its baseline (adaptive speed).
             self._tokens = float(self.capacity)
             self.refill_rate = self.base_refill_rate
             self._reset_at = None
+            self._updated = now
         elapsed = now - self._updated
         if elapsed > 0:
             self._tokens = min(float(self.capacity), self._tokens + elapsed * self.refill_rate)
             self._updated = now
+
+    def has_headroom(self, reserve: float = 20.0) -> bool:
+        self._refill()
+        return self._tokens > reserve
 
     async def acquire(self, tokens: float = 1.0) -> None:
         """Wait until `tokens` are available and consume them."""
@@ -68,8 +71,7 @@ class TokenBucket:
             now = time.monotonic()
             try:
                 if remaining is not None:
-                    rem = float(int(remaining))
-                    self.capacity = max(self.capacity, int(rem))
+                    rem = max(0.0, min(float(int(remaining)), self._base_capacity))
                     # Fresh hints clamp the token count; stale ones are ignored.
                     if now - self._last_remaining_ts < self._base_capacity / max(
                         self.base_refill_rate, 0.001
@@ -92,9 +94,11 @@ class TokenBucket:
                 pass
             try:
                 if reset:
-                    # reset is unix epoch in milliseconds (production probe)
                     reset_sec = int(reset) / 1000.0
-                    self._reset_at = time.monotonic() + max(0.0, reset_sec - time.time())
+                    delta = reset_sec - time.time()
+                    max_win = (self._base_capacity / max(self.base_refill_rate, 0.001)) * 2.0
+                    if 0.0 < delta <= max(120.0, max_win):
+                        self._reset_at = time.monotonic() + delta
             except (TypeError, ValueError):
                 pass
 
