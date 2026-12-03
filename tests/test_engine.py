@@ -3,11 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-
-
 from pathlib import Path
 from types import SimpleNamespace
-from metrics.metrics import MetricsCollector
 from unittest.mock import AsyncMock
 
 import pytest
@@ -85,7 +82,9 @@ def make_scanner(settings, session_factory, lots, tmp_path, notifiers=None):
     return scanner, bus, metrics
 
 
-async def seed_history(session, item_id="y5vw", quality=4, upgrade=0, prices=None, rows_per_item=50):
+async def seed_history(
+    session, item_id="y5vw", quality=4, upgrade=0, prices=None, rows_per_item=50
+):
     from database.repositories.history import HistoryRepository
 
     repo = HistoryRepository(session, rows_per_item=rows_per_item)
@@ -102,9 +101,9 @@ class TestScannerEngine:
                 "id": "lot1",
                 "buyoutPrice": 300,
                 "amount": 1,
-                    "additional": {"qlt": 4, "ptn": 0},
-                }
-            ]
+                "additional": {"qlt": 4, "ptn": 0},
+            }
+        ]
         scanner, bus, metrics = make_scanner(settings, session_factory, lots, tmp_path)
         # exact artefact icon path from the synced items DB -> event carries it
         scanner.item_icons = {"y5vw": "global/icons/artefact/biochemical/y5vw.png"}
@@ -122,7 +121,8 @@ class TestScannerEngine:
         scanner.item_icons = {}
         await scanner.scan_item("y5vw")  # different price below avoids dedup? same price -> deduped
         assert all(
-            e.fields.get("icon_url") != (
+            e.fields.get("icon_url")
+            != (
                 "https://raw.githubusercontent.com/EXBO-Studio/stalzone-database/"
                 "main/global/icons/amulet/y5vw.png"
             )
@@ -150,9 +150,9 @@ class TestScannerEngine:
                 "id": "lot1",
                 "buyoutPrice": 300,
                 "amount": 1,
-                    "additional": {"qlt": 4, "ptn": 0},
-                }
-            ]
+                "additional": {"qlt": 4, "ptn": 0},
+            }
+        ]
         scanner, bus, _m = make_scanner(settings, session_factory, lots, tmp_path)
         received = []
         bus.subscribe(lambda e: received.append(e) or _noop())
@@ -182,9 +182,9 @@ class TestScannerEngine:
                 "id": "lot-card",
                 "buyoutPrice": 300,
                 "amount": 1,
-                    "additional": {"qlt": 4, "ptn": 0},
-                }
-            ]
+                "additional": {"qlt": 4, "ptn": 0},
+            }
+        ]
         scanner, bus, _m = make_scanner(settings, session_factory, lots, tmp_path)
         # exact artefact icon path from the synced items DB (no amulet guess)
         scanner.item_icons = {"y5vw": "global/icons/artefact/biochemical/y5vw.png"}
@@ -368,13 +368,13 @@ class TestScannerEngine:
             return [
                 {
                     "id": f"lot-chart-{tag}",
-                # y5vw is Tier D (illiquid) with profit_threshold_pct=60: the
-                # lot must be cheap enough (300/290 vs avg 1000 -> >200%) to
-                # pass ProfitFilter. The second run uses a different price so
-                # the content-signature dedup ((item_id, quality, upgrade,
-                # round(price))) does not suppress the repeat notification.
-                "buyoutPrice": price,
-                "amount": 1,
+                    # y5vw is Tier D (illiquid) with profit_threshold_pct=60: the
+                    # lot must be cheap enough (300/290 vs avg 1000 -> >200%) to
+                    # pass ProfitFilter. The second run uses a different price so
+                    # the content-signature dedup ((item_id, quality, upgrade,
+                    # round(price))) does not suppress the repeat notification.
+                    "buyoutPrice": price,
+                    "amount": 1,
                     "additional": {"qlt": 4, "ptn": 0},
                 }
             ]
@@ -384,12 +384,14 @@ class TestScannerEngine:
             settings.chart_enabled = True
             # rows_per_item must exceed the seeded count, otherwise the
             # ring-buffer cap prunes history below the >30 chart threshold.
-            await seed_history(
-                session, prices=[1000.0] * count, rows_per_item=max(50, count + 10)
-            )
+            await seed_history(session, prices=[1000.0] * count, rows_per_item=max(50, count + 10))
             notifier = CapturingNotifier()
             scanner, _bus, _m = make_scanner(
-                settings, session_factory, make_lots(str(count), price), tmp_path, notifiers=[notifier]
+                settings,
+                session_factory,
+                make_lots(str(count), price),
+                tmp_path,
+                notifiers=[notifier],
             )
             render_calls: list = []
 
@@ -432,7 +434,14 @@ class TestClaimReleaseT5:
         settings = make_settings(tmp_path)
         settings.chart_enabled = True
         await seed_history(session, prices=[1_000_000.0] * 35)
-        lots = [{"id": "lot-t5", "buyoutPrice": 500_000, "amount": 1, "additional": {"qlt": 4, "ptn": 0}}]
+        lots = [
+            {
+                "id": "lot-t5",
+                "buyoutPrice": 500_000,
+                "amount": 1,
+                "additional": {"qlt": 4, "ptn": 0},
+            }
+        ]
         scanner, bus, _ = make_scanner(settings, session_factory, lots, tmp_path)
         received: list = []
         bus.subscribe(lambda e: received.append(e) or _noop())
@@ -456,13 +465,22 @@ class TestClaimReleaseT5:
     ) -> None:
         settings = make_settings(tmp_path)
         await seed_history(session, prices=[1_000_000.0] * 15)
-        lots = [{"id": "lot-qfull", "buyoutPrice": 500_000, "amount": 1, "additional": {"qlt": 4, "ptn": 0}}]
+        lots = [
+            {
+                "id": "lot-qfull",
+                "buyoutPrice": 500_000,
+                "amount": 1,
+                "additional": {"qlt": 4, "ptn": 0},
+            }
+        ]
         scanner, _bus, _ = make_scanner(settings, session_factory, lots, tmp_path)
 
         class FullNotifier:
             channel = "telegram"
+
             def render_event(self, ev, item_name=""):
                 return "msg"
+
             async def enqueue(self, *_a, **_kw):
                 raise asyncio.QueueFull()
 
@@ -470,10 +488,13 @@ class TestClaimReleaseT5:
         await scanner.scan_item("y5vw")
 
         sent: list[str] = []
+
         class OkNotifier:
             channel = "telegram"
+
             def render_event(self, ev, item_name=""):
                 return "msg"
+
             async def enqueue(self, key, *_a, **_kw):
                 sent.append(key)
 

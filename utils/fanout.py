@@ -24,7 +24,11 @@ async def publish_and_fanout(
     await bus.publish(event)
     if not notifiers:
         return
-    key = dedup_key or event.lot_signature or f"{event.event_type.value}:{event.item_id}:{event.title}"
+    key = (
+        dedup_key
+        or event.lot_signature
+        or f"{event.event_type.value}:{event.item_id}:{event.title}"
+    )
     resolved_name = item_name or event.item_id
     for notifier in notifiers:
         try:

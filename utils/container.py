@@ -108,16 +108,16 @@ class AppContainer:
         self._dlq_factory = dlq_factory
         assert self.session is not None
         if s.discord_webhooks:
-            self.notifiers.append(
-                DiscordNotifier(s, self.session, dlq_factory=dlq_factory)
-            )
+            self.notifiers.append(DiscordNotifier(s, self.session, dlq_factory=dlq_factory))
         if s.telegram_bot_token.get_secret_value():
             notifier = TelegramNotifier(
                 s,
                 bot=None,
                 dlq_factory=dlq_factory,
                 subscribers_provider=self._telegram_subscribers,
-                bot_provider=lambda: self.telegram_bot.bot if self.telegram_bot is not None else None,
+                bot_provider=lambda: (
+                    self.telegram_bot.bot if self.telegram_bot is not None else None
+                ),
                 db=self.db,
             )
             self.notifiers.append(notifier)
@@ -172,6 +172,7 @@ class AppContainer:
                 previous_exit=info["reason"],
             )
             from scanner.scheduler import _touch_heartbeat
+
             _touch_heartbeat()
             self._start_workers()
             title_online = "🟢 Бот запущен и онлайн"
@@ -200,7 +201,11 @@ class AppContainer:
                     renderable = notifier.render_event(online_event)
                     await notifier.enqueue(sig, renderable, online_event.detected_at)
                 except Exception as exc:
-                    log.warning("online_notify_failed", channel=getattr(notifier, "channel", "?"), error=str(exc))
+                    log.warning(
+                        "online_notify_failed",
+                        channel=getattr(notifier, "channel", "?"),
+                        error=str(exc),
+                    )
         self._started_ok = True
 
     async def _telegram_subscribers(self) -> list[int]:

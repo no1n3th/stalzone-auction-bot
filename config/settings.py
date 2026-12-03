@@ -2,15 +2,13 @@
 
 from __future__ import annotations
 
-from pydantic import SecretStr
-
 import json
 from functools import lru_cache
 from pathlib import Path
-from urllib.parse import quote
 from typing import Literal
+from urllib.parse import quote
 
-from pydantic import field_validator
+from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEFAULT_BASE_API_URL = "https://eapi.stalzone.com"
@@ -277,7 +275,9 @@ class Settings(BaseSettings):
 
     def auction_history_path(self, item_id: str) -> str:
         """Relative API path for the sales history of an item."""
-        return f"/{self.region}" + self.auction_history_path_tpl.format(item=quote(item_id, safe=""))
+        return f"/{self.region}" + self.auction_history_path_tpl.format(
+            item=quote(item_id, safe="")
+        )
 
 
 @lru_cache

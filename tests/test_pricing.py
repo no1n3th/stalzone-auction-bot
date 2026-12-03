@@ -112,6 +112,7 @@ class TestMidLevels:
 
 async def test_price_cache_monotonic_cap_independent_of_insert_order(session_factory) -> None:
     from datetime import UTC, datetime, timedelta
+
     from database.repositories.history import HistoryRepository
 
     base = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)

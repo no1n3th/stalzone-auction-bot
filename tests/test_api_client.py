@@ -97,6 +97,7 @@ class TestSecretAuth:
             await client.get_lots("y5vw")
         assert s.get_calls == 1  # no refetch/retry on 401
 
+
 class TestGetJson:
     async def test_success(self):
         s = FakeSession()
@@ -160,7 +161,9 @@ class TestGetJson:
         assert not breaker.allow()
         settings = Settings(
             _env_file=None,
-            database_url="sqlite+aiosqlite:///:memory:", client_id="i", client_secret="s"
+            database_url="sqlite+aiosqlite:///:memory:",
+            client_id="i",
+            client_secret="s",
         )
         client = StalzoneClient(settings, s, breaker=breaker)
         with pytest.raises(RuntimeError, match="circuit"):
@@ -176,7 +179,9 @@ class TestGetJson:
         limiter = TokenBucket(capacity=400, refill_rate=6.0)
         settings = Settings(
             _env_file=None,
-            database_url="sqlite+aiosqlite:///:memory:", client_id="i", client_secret="s"
+            database_url="sqlite+aiosqlite:///:memory:",
+            client_id="i",
+            client_secret="s",
         )
         client = StalzoneClient(settings, s, rate_limiter=limiter)
         await client.get_lots("y5vw")
@@ -223,6 +228,7 @@ class TestItemsDbCache:
 
 async def test_client_raises_on_unexpected_payload_shape() -> None:
     import pytest
+
     from api.client import StalzoneClient
     from config.settings import Settings
     from metrics.metrics import MetricsCollector
@@ -230,12 +236,16 @@ async def test_client_raises_on_unexpected_payload_shape() -> None:
     class FakeResp:
         status = 200
         headers = {}
+
         def raise_for_status(self) -> None:
             pass
+
         async def json(self):
             return {"error": "maintenance"}
+
         async def __aenter__(self):
             return self
+
         async def __aexit__(self, *a):
             return False
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+
 import yaml
 
 
@@ -22,7 +23,9 @@ def main() -> None:
     root = Path(__file__).resolve().parent.parent
     mapping = build_icon_map(root / "config" / "artifacts.yaml")
     dest = root / "config" / "icon_categories.json"
-    dest.write_text(json.dumps(mapping, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+    dest.write_text(
+        json.dumps(mapping, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n"
+    )
     print(f"Wrote {len(mapping)} entries to {dest}")
 
 

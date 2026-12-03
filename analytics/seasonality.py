@@ -211,9 +211,7 @@ class SeasonEngine:
                         fields={
                             "season": season_name_ru(season.name),
                             "starts": season.start,
-                            "items": resolve_season_item_names(
-                                list(season.item_ids), live_names
-                            ),
+                            "items": resolve_season_item_names(list(season.item_ids), live_names),
                             "prewarn_days": self.prewarn_days,
                         },
                     )
@@ -241,9 +239,7 @@ class SeasonEngine:
                             title=f"Сезонный сдвиг рынка: {season_name_ru(season.name)}",
                             fields={
                                 "season": season_name_ru(season.name),
-                                "period_days": format_period_days(
-                                    self.seasonal_window_days
-                                ),
+                                "period_days": format_period_days(self.seasonal_window_days),
                                 "items": resolve_season_item_names(
                                     list(season.item_ids), live_names
                                 ),

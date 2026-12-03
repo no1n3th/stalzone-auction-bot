@@ -42,7 +42,15 @@ class FakeResp:
             import aiohttp
 
             raise aiohttp.ClientResponseError(
-                request_info=__import__('aiohttp').RequestInfo(url=__import__('yarl').URL('https://example.com'), method='GET', headers={}, real_url=__import__('yarl').URL('https://example.com')), history=(), status=self.status, message='err'
+                request_info=__import__("aiohttp").RequestInfo(
+                    url=__import__("yarl").URL("https://example.com"),
+                    method="GET",
+                    headers={},
+                    real_url=__import__("yarl").URL("https://example.com"),
+                ),
+                history=(),
+                status=self.status,
+                message="err",
             )
 
 
@@ -150,7 +158,11 @@ class TestItemsDbSync:
             "tree": [
                 {"path": "ru/items/amulet/normal/KVUn.json", "type": "blob", "sha": "aaa"},
                 {"path": "ru/items/consumable/food/Water.json", "type": "blob", "sha": "bbb"},
-                {"path": "global/icons/artefact/biochemical/KVUn.png", "type": "blob", "sha": "ccc"},
+                {
+                    "path": "global/icons/artefact/biochemical/KVUn.png",
+                    "type": "blob",
+                    "sha": "ccc",
+                },
                 {"path": "README.md", "type": "blob", "sha": "ddd"},
             ]
         }
@@ -227,9 +239,7 @@ class TestItemIconResolution:
     Stalzone API ids like ``Y5VW`` must resolve to repo files like
     ``global/icons/artefact/biochemical/y5vw.png``."""
 
-    async def test_lowercase_tree_file_matches_uppercase_item_id(
-        self, tmp_path: Any
-    ) -> None:
+    async def test_lowercase_tree_file_matches_uppercase_item_id(self, tmp_path: Any) -> None:
         s = make_settings()
         tree = {
             "tree": [
@@ -272,7 +282,9 @@ class TestItemIconResolution:
 def test_build_items_from_zip_rejects_oversized_uncompressed_entry() -> None:
     import io
     import zipfile
+
     import pytest
+
     from api.client import StalzoneClient
     from config.settings import Settings
 

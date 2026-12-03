@@ -6,7 +6,7 @@ import asyncio
 import contextlib
 import json
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -230,7 +230,11 @@ class DiscordNotifier(BaseNotifier):
         icon_url: str | None = None,
         item_names: dict[str, str] | None = None,
     ) -> dict[str, Any]:
-        if isinstance(event.fields, dict) and isinstance(event.fields.get("card"), dict) and event.fields["card"].get("card") is True:
+        if (
+            isinstance(event.fields, dict)
+            and isinstance(event.fields.get("card"), dict)
+            and event.fields["card"].get("card") is True
+        ):
             card = event.fields["card"]
             color_raw = str(card.get("color") or "#2ECC71").lstrip("#")
             try:
@@ -270,7 +274,6 @@ class DiscordNotifier(BaseNotifier):
         if icon_url:
             embed["thumbnail"] = {"url": icon_url}
         return embed
-
 
     # ---------- queue / sending ----------
     async def enqueue(
@@ -336,7 +339,9 @@ class DiscordNotifier(BaseNotifier):
                             "payload_json", json.dumps(body), content_type="application/json"
                         )
                         form.add_field(
-                            "files[0]", chart_png, filename="chart.png",
+                            "files[0]",
+                            chart_png,
+                            filename="chart.png",
                             content_type="image/png",
                         )
                         resp_cm = session.post(hook, data=form)
@@ -459,6 +464,7 @@ def resolve_item_name(item_id: Any, item_names: dict[str, str] | None) -> str:
 def resolve_item_names(ids: list[Any], item_names: dict[str, str] | None) -> str:
     """Comma-joined Russian item names with a safe fallback to raw ids."""
     return ", ".join(resolve_item_name(i, item_names) for i in ids if str(i))
+
 
 #: Human-readable Russian labels for the raw machine field keys that used to
 #: leak into live season notifications ("season", "period_days", ...).

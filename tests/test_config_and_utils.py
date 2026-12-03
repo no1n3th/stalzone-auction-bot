@@ -236,7 +236,9 @@ class TestCircuitBreaker:
 def test_probe_neutral_outcomes_do_not_leak_half_open_permits() -> None:
     from utils.circuit_breaker import CircuitBreaker, CircuitState
 
-    cb = CircuitBreaker("t1-neutral", failure_threshold=1, recovery_timeout=0.0, half_open_max_calls=2)
+    cb = CircuitBreaker(
+        "t1-neutral", failure_threshold=1, recovery_timeout=0.0, half_open_max_calls=2
+    )
     cb.on_failure()
     assert cb.state == CircuitState.OPEN
     for _ in range(5):
@@ -298,6 +300,7 @@ def test_metrics_collector_lazily_registers_dynamic_counters() -> None:
 
 async def test_container_start_applies_timezone_to_footer(tmp_path) -> None:
     from datetime import UTC, datetime
+
     from config.settings import Settings
     from utils.container import AppContainer
     from utils.notify_card import footer_text, set_default_timezone

@@ -3,17 +3,16 @@
 from __future__ import annotations
 
 import contextlib
-import os
-
 import json
 import logging
+import os
+import re
+import sys
 from datetime import UTC, datetime
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from zoneinfo import ZoneInfo
-import re
-import sys
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import structlog
 from structlog.contextvars import merge_contextvars
@@ -22,7 +21,9 @@ MASK = "***"
 _SENSITIVE_KEYS = {"password", "token", "secret", "authorization", "api_key", "apikey"}
 
 # scheme://user:password@host[:port] -> mask the password part of proxy URLs.
-_URL_CREDENTIALS_RE = re.compile(r"(?P<scheme>[a-zA-Z][a-zA-Z0-9+.\-]*://)(?P<user>[^:/@\s]+):(?P<password>[^@\s/]+)@")
+_URL_CREDENTIALS_RE = re.compile(
+    r"(?P<scheme>[a-zA-Z][a-zA-Z0-9+.\-]*://)(?P<user>[^:/@\s]+):(?P<password>[^@\s/]+)@"
+)
 
 
 def mask_url_credentials(text: str) -> str:
@@ -150,7 +151,6 @@ def configure_logging(settings: Any, level: str = "INFO") -> None:
         wrapper_class=structlog.stdlib.BoundLogger,
         cache_logger_on_first_use=True,
     )
-
 
 
 def _format_duration(seconds: float) -> str:

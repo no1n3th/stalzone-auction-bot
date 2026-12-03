@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import math
 import json
+import math
 from collections.abc import Set as ABSet
 from typing import Any
 
@@ -15,8 +15,7 @@ from analytics import meta as meta_engine
 from analytics.meta import MetaThresholds
 from api.client import cgroup_memory_limit_bytes, cgroup_memory_usage_bytes
 from database.repositories.history import HistoryRepository
-from database.repositories.misc import SentLotsRepository
-from database.repositories.misc import DLQRepository
+from database.repositories.misc import DLQRepository, SentLotsRepository
 from models.events import NotificationEvent
 from scanner.providers import HistoryMetaProvider
 
@@ -52,7 +51,11 @@ async def history_sync_worker(container: Any, stop: asyncio.Event) -> None:
             if stop.is_set():
                 break
             rl = getattr(container, "rate_limiter", None)
-            if rl is not None and hasattr(rl, "has_headroom") and not rl.has_headroom(reserve=100.0):
+            if (
+                rl is not None
+                and hasattr(rl, "has_headroom")
+                and not rl.has_headroom(reserve=100.0)
+            ):
                 await interruptible_sleep(2.0, stop)
                 if stop.is_set():
                     break
@@ -80,6 +83,7 @@ async def history_sync_worker(container: Any, stop: asyncio.Event) -> None:
                     created_at = None
                     if isinstance(raw_time, str) and raw_time:
                         from datetime import datetime
+
                         with contextlib.suppress(ValueError):
                             created_at = datetime.fromisoformat(raw_time.replace("Z", "+00:00"))
                     if created_at is None:
@@ -103,7 +107,9 @@ async def history_sync_worker(container: Any, stop: asyncio.Event) -> None:
                 if rows:
                     async with container.db.session() as session:
                         from sqlalchemy import select
+
                         from database.orm import AuctionHistoryRow
+
                         repo = HistoryRepository(
                             session,
                             rows_per_item=settings.history_rows_per_item,
@@ -126,7 +132,12 @@ async def history_sync_worker(container: Any, stop: asyncio.Event) -> None:
                             if r.get("created_at") is None:
                                 container.metrics.inc("history_rows_no_time_dropped")
                                 continue
-                            if (r["quality"], r["upgrade"], r["price"], r["created_at"]) not in existing:
+                            if (
+                                r["quality"],
+                                r["upgrade"],
+                                r["price"],
+                                r["created_at"],
+                            ) not in existing:
                                 fresh_rows.append(r)
                         if fresh_rows:
                             await repo.bulk_insert(fresh_rows)
@@ -177,9 +188,12 @@ async def _publish_events(container: Any, events: list[NotificationEvent]) -> No
     for event in events:
         if db is not None and event.item_id:
             async with db.session() as session:
-                if await NotificationsRepository(session).count_since(
-                    event.event_type.value, event.item_id, minutes=180
-                ) > 0:
+                if (
+                    await NotificationsRepository(session).count_since(
+                        event.event_type.value, event.item_id, minutes=180
+                    )
+                    > 0
+                ):
                     continue
         name = container.item_names.get(event.item_id, event.item_id)
         await publish_and_fanout(container.bus, container.notifiers, event, item_name=name)
@@ -210,14 +224,19 @@ async def meta_monitor_worker(container: Any, stop: asyncio.Event) -> None:
                 break
             seasonal = container.seasons.is_seasonal(art.item_id)
             observed_pairs: set[tuple[int, int]] = set()
-            for lot in (container.scanner.market_lots.get(art.item_id) or []):
+            for lot in container.scanner.market_lots.get(art.item_id) or []:
                 if lot.quality >= art.effective_min_quality:
                     observed_pairs.add((lot.quality, lot.upgrade))
             for upg in art.upgrades:
                 for qlt in range(art.effective_min_quality, 6):
                     observed_pairs.add((qlt, upg))
             for quality, upgrade in sorted(observed_pairs):
-                if await provider.window_count(art.item_id, quality, upgrade, hours=thresholds.dump_window_hours) <= 0:
+                if (
+                    await provider.window_count(
+                        art.item_id, quality, upgrade, hours=thresholds.dump_window_hours
+                    )
+                    <= 0
+                ):
                     continue
                 if True:
                     try:
@@ -279,7 +298,9 @@ async def season_monitor_worker(container: Any, stop: asyncio.Event) -> None:
     store = _ConfigSeasonStateStore(container.db)
     while not stop.is_set():
         try:
-            events = await container.seasons.check_transitions(store, item_names=container.item_names)
+            events = await container.seasons.check_transitions(
+                store, item_names=container.item_names
+            )
             if events:
                 container.metrics.inc("seasonal_events", len(events))
                 await _publish_events(container, events)
@@ -488,6 +509,7 @@ def _hot_register_new_items(container: Any, new_ids: list[str]) -> None:
     if registry is None:
         return
     import re
+
     from api.client import load_items_db_full
     from config.artifacts import ArtifactConfig
 
@@ -519,7 +541,8 @@ def _hot_register_new_items(container: Any, new_ids: list[str]) -> None:
                     scheduler.add(art)
     scanner = getattr(container, "scanner", None)
     if scanner is not None:
-        if hasattr(scanner, "invalidate_caches"): scanner.invalidate_caches()
+        if hasattr(scanner, "invalidate_caches"):
+            scanner.invalidate_caches()
     log.info("new_items_hot_tracked", count=len(added), items=added[:20])
 
 

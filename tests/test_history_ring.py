@@ -100,11 +100,13 @@ class TestRingBuffer:
         await repo.add_sale("a", 4, 0, 200.0, amount=1)
         await repo.add_sale("a", 4, 0, 105.0, amount=0)
         await repo.add_sale("a", 4, 0, 95.0, amount=-2)
-        rows = (await repo.session.execute(
-            select(AuctionHistoryRow.price, AuctionHistoryRow.amount)
-            .where(AuctionHistoryRow.item_id == "a")
-            .order_by(AuctionHistoryRow.id.asc())
-        )).all()
+        rows = (
+            await repo.session.execute(
+                select(AuctionHistoryRow.price, AuctionHistoryRow.amount)
+                .where(AuctionHistoryRow.item_id == "a")
+                .order_by(AuctionHistoryRow.id.asc())
+            )
+        ).all()
         assert [int(a) for _, a in rows] == [3, 1, 1, 1]
         # get_avg stays outlier-resistant: 200 lies outside the Tukey fence
         # [Q1-1.5*IQR, Q3+1.5*IQR] = [77.5, 187.5] and must be clipped,
@@ -184,7 +186,9 @@ class TestWindows:
 
     async def test_bulk_insert_and_cap(self, session):
         repo = HistoryRepository(session, rows_per_item=5)
-        rows = [{"item_id": "a", "quality": 4, "upgrade": 0, "price": float(p + 1)} for p in range(10)]
+        rows = [
+            {"item_id": "a", "quality": 4, "upgrade": 0, "price": float(p + 1)} for p in range(10)
+        ]
         inserted = await repo.bulk_insert(rows)
         assert inserted == 10
         assert await repo.sample_size("a", 4, 0) == 5
@@ -267,6 +271,7 @@ class TestPriceCacheMonotonicity:
 class TestHistoryNaturalDedupT4:
     async def test_bulk_insert_deduplicates_identical_rows_in_same_batch(self, session) -> None:
         from datetime import UTC, datetime
+
         from database.repositories.history import HistoryRepository
 
         repo = HistoryRepository(session)
@@ -280,6 +285,7 @@ class TestHistoryNaturalDedupT4:
 
     async def test_add_sale_twice_with_identical_key_stores_once(self, session) -> None:
         from datetime import UTC, datetime
+
         from database.repositories.history import HistoryRepository
 
         repo = HistoryRepository(session)
@@ -292,6 +298,7 @@ class TestHistoryNaturalDedupT4:
 async def test_auction_history_check_constraints_reject_invalid_values(session_factory) -> None:
     import pytest
     from sqlalchemy.exc import IntegrityError
+
     from database.orm import AuctionHistoryRow
 
     async with session_factory() as ses:

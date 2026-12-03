@@ -35,7 +35,6 @@ from utils.notify_card import (
     artifact_icon_url,
     build_lot_card_fields,
     footer_text,
-    icon_url_for,
     normalize_icon_url,
     rarity_hex,
     rarity_name,
@@ -73,6 +72,7 @@ def _icon_category_map() -> dict[str, str]:
             return {str(k).lower(): str(v) for k, v in data.items()}
     return {}
 
+
 def icon_category_for_id(item_id: str) -> str:
     """Best-effort artefact icon sub-category for a bare item id.
 
@@ -109,7 +109,9 @@ class AuctionScanner:
         self.preseason_provider = preseason_provider
         self.filters = default_chain()
         self.market_lots: dict[str, list[Lot]] = {}
-        self._market_snap_sig: dict[str, tuple[tuple[int, int, float, int], ...]] = {}  # shared with meta worker
+        self._market_snap_sig: dict[str, tuple[tuple[int, int, float, int], ...]] = (
+            {}
+        )  # shared with meta worker
         #: item_id -> display name from the items DB cache (optional)
         self.item_names: dict[str, str] = {}
         #: item_id -> icon URL (EXBO stalzone-database), wired by the container
@@ -236,14 +238,15 @@ class AuctionScanner:
                     "quality": q,
                     "upgrade": u,
                     "min_price": p,
-                    "lots_count": sum(
-                        1 for lot_ in lots if (lot_.quality, lot_.upgrade) == (q, u)
-                    ),
+                    "lots_count": sum(1 for lot_ in lots if (lot_.quality, lot_.upgrade) == (q, u)),
                 }
                 for (q, u), p in market_min.items()
             ]
             snap_sig = tuple(
-                sorted((r["quality"], r["upgrade"], float(r["min_price"]), int(r["lots_count"])) for r in snap_rows)
+                sorted(
+                    (r["quality"], r["upgrade"], float(r["min_price"]), int(r["lots_count"]))
+                    for r in snap_rows
+                )
             )
             if self._market_snap_sig.get(item_id) != snap_sig:
                 await MarketRepository(session).replace_for_item(item_id, snap_rows)
@@ -256,7 +259,9 @@ class AuctionScanner:
             samples: dict[tuple[int, int], int] = {
                 key: raw_samples.get(key, 0) for key in set(list(avg_cache) + list(market_min))
             }
-            below_min = sum(1 for key in market_min if samples.get(key, 0) < self.settings.min_sample_size)
+            below_min = sum(
+                1 for key in market_min if samples.get(key, 0) < self.settings.min_sample_size
+            )
             if below_min > 0:
                 log.debug(
                     "tiers_below_min_sample",
@@ -357,7 +362,11 @@ class AuctionScanner:
 
         try:
 
-            icon_url = self.resolve_icon_url(lot.item_id, getattr(ctx.artifact, "icon_category", None) or getattr(ctx.artifact, "category", None))
+            icon_url = self.resolve_icon_url(
+                lot.item_id,
+                getattr(ctx.artifact, "icon_category", None)
+                or getattr(ctx.artifact, "category", None),
+            )
             item_name = ctx.artifact.name or self.item_display_name(lot.item_id) or lot.item_id
             # sharpened lot with zero sale rows for its exact (quality, upgrade)
             # tier in the DB: the card must not show a foreign (+0) average there
@@ -477,7 +486,9 @@ class AuctionScanner:
                     session, rows_per_item=self.settings.history_rows_per_item
                 )
                 try:
-                    points = await history.sale_points(lot.item_id, lot.quality, lot.upgrade, days=30)
+                    points = await history.sale_points(
+                        lot.item_id, lot.quality, lot.upgrade, days=30
+                    )
                 except AttributeError:  # pragma: no cover - defensive for stubs
                     points = []
                 if not points:
@@ -523,9 +534,12 @@ class AuctionScanner:
                 from utils.fanout import publish_and_fanout
 
                 async with self.db.session() as session:
-                    if await NotificationsRepository(session).count_since(
-                        event.event_type.value, item_id, minutes=180
-                    ) > 0:
+                    if (
+                        await NotificationsRepository(session).count_since(
+                            event.event_type.value, item_id, minutes=180
+                        )
+                        > 0
+                    ):
                         continue
                 self.metrics.inc("seasonal_events")
                 name = self.item_display_name(item_id)

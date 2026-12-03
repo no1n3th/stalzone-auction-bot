@@ -236,9 +236,7 @@ def artifact_icon_url(item_id: str, sub_category: str) -> str:
     return f"{ARTEFACT_ICONS_RAW_BASE}/{sub}/{item_id}.png"
 
 
-def resolve_artifact_icon_path(
-    item_id: str, tree_paths: list[str] | set[str] | None = None
-) -> str:
+def resolve_artifact_icon_path(item_id: str, tree_paths: list[str] | set[str] | None = None) -> str:
     """Locate the artefact icon path inside a GitHub tree blob listing.
 
     Scans all blob paths under ``global/icons/artefact/`` (the verified repo
@@ -331,9 +329,7 @@ def build_lot_card_fields(
         profit_next_pct = round(profit_next / price * 100.0, 1)
 
     if next_price is not None and profit_next is not None:
-        profit_next_value = (
-            f"**{signed_money(profit_next)} ({signed_pct(profit_next_pct)})**"
-        )
+        profit_next_value = f"**{signed_money(profit_next)} ({signed_pct(profit_next_pct)})**"
     else:
         profit_next_value = "—"
 
@@ -383,9 +379,7 @@ def build_lot_card_fields(
         },
         {
             "name": "Следующий лот",
-            "value": (
-                f"{money(next_price)} руб." if next_price is not None else "Нет конкурентов"
-            ),
+            "value": (f"{money(next_price)} руб." if next_price is not None else "Нет конкурентов"),
             "inline": False,
         },
         {
@@ -444,6 +438,8 @@ def footer_text(
     else:
         zone = tz
     local = dt.astimezone(zone)
-    date_part = f"{local.day:02d}.{local.month:02d}.{local.year} {local.hour:02d}:{local.minute:02d}"
+    date_part = (
+        f"{local.day:02d}.{local.month:02d}.{local.year} {local.hour:02d}:{local.minute:02d}"
+    )
     count = int(db_records_count or 0)
     return f"Мониторинг аукциона • База: {count} шт. • {date_part}"

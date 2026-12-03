@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from sqlalchemy import (
     BigInteger,
     Boolean,
+    CheckConstraint,
     DateTime,
     Float,
     Index,
@@ -14,7 +15,6 @@ from sqlalchemy import (
     String,
     Text,
     TypeDecorator,
-    CheckConstraint,
     UniqueConstraint,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -24,7 +24,6 @@ BigId = BigInteger().with_variant(Integer, "sqlite")
 
 def utcnow() -> datetime:
     return datetime.now(UTC)
-
 
 
 class UTCDateTime(TypeDecorator):
@@ -56,7 +55,9 @@ class AuctionHistoryRow(Base, TimestampMixin):
     __tablename__ = "auction_history"
     __table_args__ = (
         Index("ix_history_item_q_u", "item_id", "quality", "upgrade", "created_at"),
-        UniqueConstraint("item_id", "quality", "upgrade", "created_at", "price", name="uq_history_sale"),
+        UniqueConstraint(
+            "item_id", "quality", "upgrade", "created_at", "price", name="uq_history_sale"
+        ),
         Index("ix_history_created_at", "created_at"),
         CheckConstraint("price > 0 AND price <= 10000000000", name="ck_history_price_range"),
         CheckConstraint("amount >= 1", name="ck_history_amount_pos"),
@@ -113,9 +114,7 @@ class ConfigRow(Base):
 
     key: Mapped[str] = mapped_column(String(128), primary_key=True)
     value: Mapped[str] = mapped_column(Text)
-    updated_at: Mapped[datetime] = mapped_column(
-        UTCDateTime(), default=utcnow, onupdate=utcnow
-    )
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, onupdate=utcnow)
 
 
 class AuditLogRow(Base, TimestampMixin):
@@ -163,9 +162,7 @@ class TelegramSubscriberRow(Base):
 
     chat_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     username: Mapped[str] = mapped_column(String(64), default="")
-    subscribed_at: Mapped[datetime] = mapped_column(
-        UTCDateTime(), default=utcnow
-    )
+    subscribed_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
 
 
 class MetaStateRow(Base):
@@ -173,6 +170,4 @@ class MetaStateRow(Base):
 
     key: Mapped[str] = mapped_column(String(192), primary_key=True)  # e.g. invalid:y5vw:4:0
     value: Mapped[str] = mapped_column(Text, default="")
-    updated_at: Mapped[datetime] = mapped_column(
-        UTCDateTime(), default=utcnow, onupdate=utcnow
-    )
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, onupdate=utcnow)

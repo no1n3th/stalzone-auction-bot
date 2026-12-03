@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Set as ABSet
+from collections.abc import Iterable
+from collections.abc import Set as ABSet
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -56,7 +57,11 @@ class SentLotsRepository:
         await self.session.flush()
 
     async def cleanup(self, older_than_hours: int = 24) -> int:
-        cutoff = _utcnow() + timedelta(seconds=1) if older_than_hours <= 0 else _utcnow() - timedelta(hours=older_than_hours)
+        cutoff = (
+            _utcnow() + timedelta(seconds=1)
+            if older_than_hours <= 0
+            else _utcnow() - timedelta(hours=older_than_hours)
+        )
         result = await self.session.execute(
             delete(SentLotRow).where(SentLotRow.created_at < cutoff)
         )
@@ -66,7 +71,6 @@ class SentLotsRepository:
         sigs = [s for s in signatures if s]
         if sigs:
             await self.session.execute(delete(SentLotRow).where(SentLotRow.signature.in_(sigs)))
-
 
     async def sent_set(self, signatures: Iterable[str]) -> set[str]:
         uniq = list({s for s in signatures if s})
@@ -136,9 +140,7 @@ class DLQRepository:
         )
 
     async def mark_done(self, row_id: int) -> None:
-        await self.session.execute(
-            update(DLQRow).where(DLQRow.id == row_id).values(done=True)
-        )
+        await self.session.execute(update(DLQRow).where(DLQRow.id == row_id).values(done=True))
 
     async def cleanup_done(self, older_than_hours: int = 48) -> int:
         cutoff = _utcnow() - timedelta(hours=older_than_hours)

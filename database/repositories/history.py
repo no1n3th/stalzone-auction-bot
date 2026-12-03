@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -104,7 +103,6 @@ def _robust_avg(prices: list[float], amounts: list[int] | None = None) -> float 
     if not kept:
         return med
     return _wavg(kept)
-
 
 
 def _to_utc(dt: datetime) -> datetime:
@@ -242,7 +240,15 @@ class HistoryRepository:
         now_utc = datetime.now(UTC)
         for r in rows:
             raw_dt = r.get("created_at")
-            dt = now_utc if raw_dt is None else (_to_utc(raw_dt) if isinstance(raw_dt, datetime) else _to_utc(datetime.fromisoformat(str(raw_dt))))
+            dt = (
+                now_utc
+                if raw_dt is None
+                else (
+                    _to_utc(raw_dt)
+                    if isinstance(raw_dt, datetime)
+                    else _to_utc(datetime.fromisoformat(str(raw_dt)))
+                )
+            )
             item_id = str(r["item_id"])
             quality = int(r.get("quality", 0))
             upgrade = int(r.get("upgrade", 0))
@@ -486,8 +492,7 @@ class HistoryRepository:
         """
         since = datetime.now(UTC) - timedelta(days=days)
         stmt = (
-            select(AuctionHistoryRow.created_at, AuctionHistoryRow.price,
-                   AuctionHistoryRow.amount)
+            select(AuctionHistoryRow.created_at, AuctionHistoryRow.price, AuctionHistoryRow.amount)
             .where(
                 AuctionHistoryRow.item_id == item_id,
                 AuctionHistoryRow.quality == quality,

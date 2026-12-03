@@ -170,8 +170,10 @@ class TestChart:
         a screen-wide grey volume bar — fewer than 4 buckets -> None."""
         from utils.chart import render_price_chart
 
-        same_day = [("2026-11-30 %02d:%02d:00" % (h, m), 30_000_000.0 + h, 1)
-                    for h, m in [(8, 0), (8, 5), (8, 10), (8, 15), (8, 20)]]
+        same_day = [
+            ("2026-11-30 %02d:%02d:00" % (h, m), 30_000_000.0 + h, 1)
+            for h, m in [(8, 0), (8, 5), (8, 10), (8, 15), (8, 20)]
+        ]
         assert render_price_chart("t", same_day, 29_999_000.0) is None
         three_buckets = [
             ("2026-11-30 08:00:00", 100.0, 1),
@@ -349,7 +351,8 @@ class TestSmallUtils:
 
         s = Settings(
             _env_file=None,
-            database_url="sqlite+aiosqlite:///:memory:", client_secret="verysecretvalue123"
+            database_url="sqlite+aiosqlite:///:memory:",
+            client_secret="verysecretvalue123",
         )
         secrets = _collect_secrets(s)
         assert "verysecretvalue123" in secrets
@@ -365,9 +368,7 @@ class TestWorkers:
         stop.set()
         await interruptible_sleep(60.0, stop)  # returns immediately
 
-    async def test_history_sync_drops_invalid_ptn_without_zero_fallback(
-        self, session_factory
-    ):
+    async def test_history_sync_drops_invalid_ptn_without_zero_fallback(self, session_factory):
         """Strict ptn regression: rows whose ``additional.ptn`` is non-numeric
         or outside 0..15 are DROPPED at sync time — never silently coerced to
         +0 (foreign garbage must not pollute the stock sale history)."""
@@ -378,11 +379,31 @@ class TestWorkers:
         raw_rows = [
             {"price": 100.0, "amount": 1, "time": "2026-12-01T10:00:01Z", "additional": {}},
             {"price": 200.0, "amount": 1, "time": "2026-12-01T10:00:02Z", "additional": {"ptn": 0}},
-            {"price": 300.0, "amount": 1, "time": "2026-12-01T10:00:03Z", "additional": {"ptn": "7"}},
+            {
+                "price": 300.0,
+                "amount": 1,
+                "time": "2026-12-01T10:00:03Z",
+                "additional": {"ptn": "7"},
+            },
             {"price": 555.0, "amount": 1, "additional": {"ptn": 0}},  # no timestamp -> dropped
-            {"price": 400.0, "amount": 1, "time": "2026-12-01T10:00:04Z", "additional": {"ptn": "abc"}},
-            {"price": 500.0, "amount": 1, "time": "2026-12-01T10:00:05Z", "additional": {"ptn": 99}},
-            {"price": 600.0, "amount": 1, "time": "2026-12-01T10:00:06Z", "additional": {"ptn": -3}},
+            {
+                "price": 400.0,
+                "amount": 1,
+                "time": "2026-12-01T10:00:04Z",
+                "additional": {"ptn": "abc"},
+            },
+            {
+                "price": 500.0,
+                "amount": 1,
+                "time": "2026-12-01T10:00:05Z",
+                "additional": {"ptn": 99},
+            },
+            {
+                "price": 600.0,
+                "amount": 1,
+                "time": "2026-12-01T10:00:06Z",
+                "additional": {"ptn": -3},
+            },
         ]
 
         class FakeClient:
@@ -558,7 +579,8 @@ class TestWorkers:
 
         settings = Settings(
             _env_file=None,
-            database_url="sqlite+aiosqlite:///:memory:", season_check_interval_sec=0.01
+            database_url="sqlite+aiosqlite:///:memory:",
+            season_check_interval_sec=0.01,
         )
         seasons_registry = SeasonRegistry(pathlib.Path("config/seasons.yaml"))
         container = SimpleNamespace(
@@ -596,7 +618,9 @@ class TestWorkers:
 
                 return _CM()
 
-        settings = Settings(_env_file=None, database_url="sqlite+aiosqlite:///:memory:", history_retention_days=90)
+        settings = Settings(
+            _env_file=None, database_url="sqlite+aiosqlite:///:memory:", history_retention_days=90
+        )
         container = SimpleNamespace(settings=settings, db=FakeDB())
         stop = asyncio.Event()
         task = asyncio.create_task(retention_worker(container, stop))
@@ -609,8 +633,7 @@ class TestWorkers:
         from scanner.workers import oom_monitor_worker
 
         settings = Settings(
-            _env_file=None,
-            database_url="sqlite+aiosqlite:///:memory:", oom_check_interval_sec=0.01
+            _env_file=None, database_url="sqlite+aiosqlite:///:memory:", oom_check_interval_sec=0.01
         )
         container = SimpleNamespace(
             settings=settings,
@@ -642,7 +665,9 @@ class TestContainer:
         from utils.container import AppContainer
 
         settings = Settings(
-            _env_file=None, client_id="cid", client_secret="csec",
+            _env_file=None,
+            client_id="cid",
+            client_secret="csec",
             database_url=f"sqlite+aiosqlite:///{tmp_path}/data/test.db",
             metrics_enabled=False,
             discord_webhook_url="",
@@ -662,7 +687,9 @@ class TestSupervisorT2:
         from utils.container import AppContainer
 
         s = Settings(
-            _env_file=None, client_id="cid", client_secret="csec",
+            _env_file=None,
+            client_id="cid",
+            client_secret="csec",
             database_url=f"sqlite+aiosqlite:///{tmp_path / 't2.db'}",
             artifacts_config_path="config/artifacts.yaml",
             seasons_config_path="config/seasons.yaml",
@@ -694,7 +721,9 @@ class TestSupervisorT2:
         from utils.container import AppContainer
 
         s = Settings(
-            _env_file=None, client_id="cid", client_secret="csec",
+            _env_file=None,
+            client_id="cid",
+            client_secret="csec",
             database_url=f"sqlite+aiosqlite:///{tmp_path / 't2_ret.db'}",
             artifacts_config_path="config/artifacts.yaml",
             seasons_config_path="config/seasons.yaml",
@@ -712,6 +741,7 @@ class TestSupervisorT2:
                 await c.stop_event.wait()
 
         import scanner.workers as wmod
+
         orig = wmod.oom_monitor_worker
         wmod.oom_monitor_worker = early_exit  # type: ignore[assignment]
         try:
@@ -727,6 +757,7 @@ class TestSupervisorT2:
 def test_hot_register_new_items_filters_only_artefacts(tmp_path) -> None:
     import json
     from types import SimpleNamespace
+
     from config.artifacts import ArtifactRegistry
     from config.settings import Settings
     from scanner.workers import _hot_register_new_items
@@ -743,7 +774,9 @@ def test_hot_register_new_items_filters_only_artefacts(tmp_path) -> None:
         ),
         encoding="utf-8",
     )
-    s = Settings(_env_file=None, database_url="sqlite+aiosqlite:///:memory:", items_db_path=str(db_file))
+    s = Settings(
+        _env_file=None, database_url="sqlite+aiosqlite:///:memory:", items_db_path=str(db_file)
+    )
     (tmp_path / "artifacts.yaml").write_text("tiers:\n  S:\n    weight: 5\nartifacts: []\n")
     reg = ArtifactRegistry(tmp_path / "artifacts.yaml")
     container = SimpleNamespace(
@@ -760,25 +793,32 @@ def test_hot_register_new_items_filters_only_artefacts(tmp_path) -> None:
 class TestItemsDbSyncT7T15:
     async def test_failed_blob_download_does_not_persist_sha(self, tmp_path) -> None:
         import json
+
         from api.client import StalzoneClient
         from config.settings import Settings
 
         dest = tmp_path / "items_db.json"
         sha_file = dest.with_name("items_db_sha.json")
-        s = Settings(_env_file=None, database_url="sqlite+aiosqlite:///:memory:", items_db_path=str(dest))
+        s = Settings(
+            _env_file=None, database_url="sqlite+aiosqlite:///:memory:", items_db_path=str(dest)
+        )
 
         class FakeResp:
             def __init__(self, status: int, payload=None, headers=None):
                 self.status = status
                 self._payload = payload
                 self.headers = headers or {}
+
             def raise_for_status(self):
                 if self.status >= 400:
                     raise RuntimeError(f"HTTP {self.status}")
+
             async def json(self, **_kw):
                 return self._payload
+
             async def __aenter__(self):
                 return self
+
             async def __aexit__(self, *a):
                 return False
 
@@ -787,7 +827,16 @@ class TestItemsDbSyncT7T15:
                 if "git/trees" in url:
                     return FakeResp(
                         200,
-                        {"truncated": False, "tree": [{"type": "blob", "path": "ru/items/artefact/bio/KVUn.json", "sha": "abc123"}]},
+                        {
+                            "truncated": False,
+                            "tree": [
+                                {
+                                    "type": "blob",
+                                    "path": "ru/items/artefact/bio/KVUn.json",
+                                    "sha": "abc123",
+                                }
+                            ],
+                        },
                         headers={"ETag": "etag-1"},
                     )
                 if "archive/refs/heads/main.zip" in url:
@@ -803,22 +852,31 @@ class TestItemsDbSyncT7T15:
 
     async def test_truncated_tree_aborts_without_touching_cache(self, tmp_path) -> None:
         import json
+
         from api.client import StalzoneClient
         from config.settings import Settings
 
         dest = tmp_path / "items_db.json"
-        dest.write_text(json.dumps({"KVUn": {"name": "Old", "category": "artefact/bio"}}), encoding="utf-8")
-        s = Settings(_env_file=None, database_url="sqlite+aiosqlite:///:memory:", items_db_path=str(dest))
+        dest.write_text(
+            json.dumps({"KVUn": {"name": "Old", "category": "artefact/bio"}}), encoding="utf-8"
+        )
+        s = Settings(
+            _env_file=None, database_url="sqlite+aiosqlite:///:memory:", items_db_path=str(dest)
+        )
 
         class FakeResp:
             status = 200
             headers = {"ETag": "etag-trunc"}
+
             def raise_for_status(self):
                 pass
+
             async def json(self, **_kw):
                 return {"truncated": True, "tree": []}
+
             async def __aenter__(self):
                 return self
+
             async def __aexit__(self, *a):
                 return False
 
@@ -847,19 +905,24 @@ class TestDLQPoisonT8:
         class FakeDB:
             def session(self):
                 factory = session_factory
+
                 class _CM:
                     async def __aenter__(self):
                         self.s = factory()
                         return self.s
+
                     async def __aexit__(self, *a):
                         await self.s.commit()
                         await self.s.close()
                         return False
+
                 return _CM()
 
         replay_called = 0
+
         class FakeNotifier:
             channel = "telegram"
+
             async def replay_dlq(self, payloads):
                 nonlocal replay_called
                 replay_called += 1
@@ -888,12 +951,17 @@ class TestHeartbeatReadinessT11:
         hb = tmp_path / "data" / ".heartbeat"
         monkeypatch.setattr("scanner.scheduler._HEARTBEAT_PATH", hb)
 
-        (tmp_path / "artifacts.yaml").write_text("tiers:\n  S:\n    weight: 5\nartifacts: []\n", encoding="utf-8")
+        (tmp_path / "artifacts.yaml").write_text(
+            "tiers:\n  S:\n    weight: 5\nartifacts: []\n", encoding="utf-8"
+        )
         reg = ArtifactRegistry(tmp_path / "artifacts.yaml")
-        reg.add(ArtifactConfig(item_id="y5vw", name="HB", category="liquid", profit_threshold_pct=15.0))
+        reg.add(
+            ArtifactConfig(item_id="y5vw", name="HB", category="liquid", profit_threshold_pct=15.0)
+        )
         sched = WeightedScheduler(reg, base_interval=0.05)
 
         stop = asyncio.Event()
+
         async def budget_ok() -> bool:
             return True
 
@@ -906,6 +974,7 @@ class TestHeartbeatReadinessT11:
 
         stop2 = asyncio.Event()
         sched2 = WeightedScheduler(reg, base_interval=0.05)
+
         async def ok_scan(iid: str) -> bool:
             stop2.set()
             return True
@@ -919,10 +988,16 @@ class TestSchedulerAndTgPruneT12T13:
         from config.artifacts import ArtifactConfig, ArtifactRegistry
         from scanner.scheduler import WeightedScheduler
 
-        (tmp_path / "artifacts.yaml").write_text("tiers:\n  S:\n    weight: 5\nartifacts: []\n", encoding="utf-8")
+        (tmp_path / "artifacts.yaml").write_text(
+            "tiers:\n  S:\n    weight: 5\nartifacts: []\n", encoding="utf-8"
+        )
         reg = ArtifactRegistry(tmp_path / "artifacts.yaml")
-        art_hot = ArtifactConfig(item_id="hot1", name="Hot", tier="S", category="liquid", profit_threshold_pct=15.0)
-        art_cold = ArtifactConfig(item_id="cold1", name="Cold", tier="S", category="liquid", profit_threshold_pct=15.0)
+        art_hot = ArtifactConfig(
+            item_id="hot1", name="Hot", tier="S", category="liquid", profit_threshold_pct=15.0
+        )
+        art_cold = ArtifactConfig(
+            item_id="cold1", name="Cold", tier="S", category="liquid", profit_threshold_pct=15.0
+        )
         reg.add(art_hot)
         reg.add(art_cold)
         active = {"hot1"}
@@ -949,14 +1024,17 @@ class TestSchedulerAndTgPruneT12T13:
         class FakeDB:
             def session(self):
                 factory = session_factory
+
                 class _CM:
                     async def __aenter__(self):
                         self.s = factory()
                         return self.s
+
                     async def __aexit__(self, *a):
                         await self.s.commit()
                         await self.s.close()
                         return False
+
                 return _CM()
 
         async def provider() -> list[int]:
@@ -972,11 +1050,14 @@ class TestSchedulerAndTgPruneT12T13:
 class TestP3HardeningT16ToT20:
     async def test_run_migrations_does_not_mutate_os_environ(self, tmp_path, monkeypatch) -> None:
         import os
+
         from database.engine import Database
 
         monkeypatch.delenv("DATABASE_URL", raising=False)
         db_file = tmp_path / "t16.db"
-        await asyncio.to_thread(Database._run_migrations, f"sqlite+aiosqlite:///{db_file.as_posix()}")
+        await asyncio.to_thread(
+            Database._run_migrations, f"sqlite+aiosqlite:///{db_file.as_posix()}"
+        )
         assert "DATABASE_URL" not in os.environ
 
     def test_icon_category_map_loads_from_json(self) -> None:
@@ -1007,6 +1088,7 @@ class TestP3HardeningT16ToT20:
         class FakeNotifier:
             def render_event(self, ev, item_name: str = "") -> str:
                 return f"{item_name}:{ev.title}"
+
             async def enqueue(self, key: str, renderable: str, detected_at) -> None:
                 enqueued.append((key, renderable))
 
@@ -1018,6 +1100,7 @@ class TestP3HardeningT16ToT20:
 
 async def test_container_start_fails_fast_on_missing_prod_credentials(tmp_path) -> None:
     import pytest
+
     from config.settings import ConfigurationError, Settings
     from utils.container import AppContainer
 
@@ -1035,7 +1118,9 @@ async def test_container_start_fails_fast_on_missing_prod_credentials(tmp_path) 
 
 def test_icon_categories_json_consistent_with_artifacts_yaml() -> None:
     from pathlib import Path
+
     import yaml
+
     from scanner.engine import _icon_category_map, icon_category_for_id
 
     _icon_category_map.cache_clear()
@@ -1059,15 +1144,19 @@ async def test_publish_and_fanout_isolates_channel_failures() -> None:
 
     class FailingNotifier:
         channel = "discord"
+
         def render_event(self, ev, item_name: str = "") -> str:
             raise RuntimeError("boom")
+
         async def enqueue(self, key: str, renderable: str, detected_at) -> None:
             pass
 
     class OkNotifier:
         channel = "telegram"
+
         def render_event(self, ev, item_name: str = "") -> str:
             return ev.title
+
         async def enqueue(self, key: str, renderable: str, detected_at) -> None:
             received.append(renderable)
 
@@ -1094,6 +1183,7 @@ async def test_container_stop_flushes_undrained_queue_items_to_dlq(tmp_path) -> 
     c.notifiers.append(n)
     for i in range(3):
         from datetime import UTC, datetime
+
         await n.enqueue(f"k-{i}", f"msg-{i}", datetime.now(UTC))
     await c.stop()
 
@@ -1107,6 +1197,7 @@ async def test_container_stop_flushes_undrained_queue_items_to_dlq(tmp_path) -> 
 
 async def test_publish_events_suppresses_meta_duplicates_within_cooldown(session_factory) -> None:
     from types import SimpleNamespace
+
     from database.repositories.misc import NotificationsRepository
     from models.events import EventType, NotificationEvent
     from scanner.workers import _publish_events
@@ -1122,14 +1213,17 @@ async def test_publish_events_suppresses_meta_duplicates_within_cooldown(session
     class FakeDB:
         def session(self):
             factory = session_factory
+
             class _CM:
                 async def __aenter__(self):
                     self.s = factory()
                     return self.s
+
                 async def __aexit__(self, *a):
                     await self.s.commit()
                     await self.s.close()
                     return False
+
             return _CM()
 
     db = FakeDB()
@@ -1139,4 +1233,9 @@ async def test_publish_events_suppresses_meta_duplicates_within_cooldown(session
     await _publish_events(container, [ev])
     await _publish_events(container, [ev])
     async with session_factory() as ses:
-        assert await NotificationsRepository(ses).count_since(EventType.DUMP.value, "y5vw", minutes=180) == 1
+        assert (
+            await NotificationsRepository(ses).count_since(
+                EventType.DUMP.value, "y5vw", minutes=180
+            )
+            == 1
+        )

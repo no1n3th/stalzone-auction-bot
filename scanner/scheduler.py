@@ -6,9 +6,9 @@ import asyncio
 import contextlib
 import heapq
 import time
-from pathlib import Path
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import structlog
 
@@ -153,7 +153,9 @@ class WeightedScheduler:
         now = time.monotonic()
         for idx, art in enumerate(self.registry.all()):
             weight = self._weight_for(art) or 1
-            tier_offset = 0.0 if self.base_interval <= 0 else (max(0, 5 - weight) * 1.5 + (idx % 8) * 0.1)
+            tier_offset = (
+                0.0 if self.base_interval <= 0 else (max(0, 5 - weight) * 1.5 + (idx % 8) * 0.1)
+            )
             self._push(art.item_id, now + tier_offset)
         self._deferred.clear()
 
@@ -250,6 +252,7 @@ async def scheduler_loop(
             scheduler._deferred.discard(item_id)
             ready.append(item_id)
         if ready:
+
             async def _safe_scan(iid: str) -> None:
                 try:
                     res = await asyncio.wait_for(scan_item(iid), timeout=45.0)

@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Callable, Protocol
+from typing import Protocol
 
 from config.artifacts import ArtifactConfig
 from models.lot import Lot
@@ -105,9 +106,7 @@ class DedupFilter(Filter):
     def check(self, lot: Lot, ctx: ScanContext) -> bool:
         if ctx.sent_checker is not None and ctx.sent_checker(lot.signature):
             return False
-        if ctx.content_sent_checker is not None and ctx.content_sent_checker(
-            lot.content_signature
-        ):
+        if ctx.content_sent_checker is not None and ctx.content_sent_checker(lot.content_signature):
             return False
         return True
 
@@ -157,9 +156,7 @@ class ProfitFilter(Filter):
         # buffer for this exact (quality, upgrade) pair holds at least
         # min_sample_size (50) sales: below that it is statistically useless.
         own_samples = ctx.sample(q, lvl)
-        own_avg_usable = (
-            avg_own is not None and own_samples >= ctx.min_sample_size
-        )
+        own_avg_usable = avg_own is not None and own_samples >= ctx.min_sample_size
         if lot.upgrade > 0:
             # Sharpened lots (+1..+14 intermediates AND tracked +15) without
             # enough OWN sale statistics in the DB must never be judged by the
@@ -203,7 +200,9 @@ class ProfitFilter(Filter):
             target = avg_own if avg_own is not None else avg0
             if target is not None and profit_pct(target, lot.price, ctx.fee) >= threshold:
                 return True
-            if lot.price <= p_ref(avg0, ctx.fee, ctx.tier_threshold_for(lot.item_id, q, lot.price, 0)):
+            if lot.price <= p_ref(
+                avg0, ctx.fee, ctx.tier_threshold_for(lot.item_id, q, lot.price, 0)
+            ):
                 return True
             return False
         # Sharpened lots WITH enough own sale statistics: judged ONLY by the

@@ -17,16 +17,14 @@ def upgrade() -> None:
     tables = set(insp.get_table_names())
 
     if "auction_history" in tables:
-        op.execute(
-            """
+        op.execute("""
             DELETE FROM auction_history
             WHERE id NOT IN (
                 SELECT MIN(id)
                 FROM auction_history
                 GROUP BY item_id, quality, upgrade, created_at, price
             )
-            """
-        )
+            """)
         cols = {c["name"] for c in insp.get_columns("auction_history")}
         uqs = {u["name"] for u in insp.get_unique_constraints("auction_history")}
         idxs = {i["name"] for i in insp.get_indexes("auction_history")}

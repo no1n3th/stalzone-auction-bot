@@ -9,9 +9,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hmac
-from collections import defaultdict
 import json
 import time
+from collections import defaultdict
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from html import escape
@@ -78,6 +78,7 @@ def render_event_html(renderable: Any, limit: int = TG_MESSAGE_LIMIT) -> str:
             return text[:limit]
     if not isinstance(renderable, dict):
         return str(renderable)[:limit]
+
     def _join_bounded(html_lines: list[str]) -> str:
         out: list[str] = []
         used = 0
@@ -152,9 +153,7 @@ class TelegramNotifier(BaseNotifier):
         self.db = db
         #: proxy-strategy rotator shared with TelegramBot (split routing);
         #: network errors switch to the next byedpi strategy + reconnect.
-        self.rotator = rotator or ProxyRotator(
-            settings.get_telegram_proxies(), channel="telegram"
-        )
+        self.rotator = rotator or ProxyRotator(settings.get_telegram_proxies(), channel="telegram")
         #: in-memory TTL cache for DB subscriber chat ids (avoids a SELECT
         #: per notification batch); invalidated via invalidate_subscribers().
         self._subs_cache: list[int] | None = None
@@ -204,8 +203,8 @@ class TelegramNotifier(BaseNotifier):
         if isinstance(card, dict):
             return json.dumps(card, ensure_ascii=False)[:TG_MESSAGE_LIMIT]
         from notify.discord import (
-            EVENT_FIELD_LABELS_RU,
             _HIDDEN_EVENT_FIELDS,
+            EVENT_FIELD_LABELS_RU,
             resolve_item_names,
         )
 
@@ -329,14 +328,14 @@ class TelegramNotifier(BaseNotifier):
                         except network_errors:
                             raise
                         except Exception as exc:
-                            log.warning("telegram_chart_photo_failed", chat_id=chat_id, error=str(exc))
+                            log.warning(
+                                "telegram_chart_photo_failed", chat_id=chat_id, error=str(exc)
+                            )
                             await self.bot.send_message(chat_id, text, link_preview_options=None)
                     elif photo_url is not None:
                         caption = render_event_html(renderable, limit=TG_CAPTION_LIMIT)
                         try:
-                            await self.bot.send_photo(
-                                chat_id, photo=photo_url, caption=caption
-                            )
+                            await self.bot.send_photo(chat_id, photo=photo_url, caption=caption)
                         except network_errors:
                             raise  # route problem: rotate proxy & retry below
                         except Exception as exc:
@@ -369,9 +368,7 @@ class TelegramNotifier(BaseNotifier):
                                 self._sent += 1
                             break
                     else:
-                        await self.bot.send_message(
-                            chat_id, text, link_preview_options=None
-                        )
+                        await self.bot.send_message(chat_id, text, link_preview_options=None)
                     self._sent += 1
                     break
                 except network_errors as exc:
@@ -408,7 +405,11 @@ class TelegramNotifier(BaseNotifier):
                     attempts_left -= 1
                     message = str(exc)
                     retry_after_attr = getattr(exc, "retry_after", None)
-                    retryable = retry_after_attr is not None or "retry after" in message.lower() or "too many requests" in message.lower()
+                    retryable = (
+                        retry_after_attr is not None
+                        or "retry after" in message.lower()
+                        or "too many requests" in message.lower()
+                    )
                     if retryable and attempts_left > 0:
                         delay = 1.0
                         if isinstance(retry_after_attr, (int, float)):
@@ -555,7 +556,9 @@ def build_dispatcher(
         def mget(name: str) -> float:
             return metrics.get(name) if metrics is not None else 0.0
 
-        queues = [f"{n.channel}: {n.queue_size}" for n in (getattr(container_ref, "notifiers", []) or [])]
+        queues = [
+            f"{n.channel}: {n.queue_size}" for n in (getattr(container_ref, "notifiers", []) or [])
+        ]
         lines = [
             "\U0001f916 <b>\u0421\u0442\u0430\u0442\u0443\u0441</b>",
             f"Uptime: {_uptime()}",
@@ -565,7 +568,11 @@ def build_dispatcher(
             f"\u0421\u0435\u0437\u043e\u043d\u043d\u044b\u0445 \u0441\u043e\u0431\u044b\u0442\u0438\u0439: {int(mget('seasonal_events'))}",
             f"\u041e\u0448\u0438\u0431\u043a\u0438 \u0430\u0432\u0442\u043e\u0440\u0438\u0437\u0430\u0446\u0438\u0438 API: {int(mget('auth_errors'))}",
             f"\u0421\u0431\u043e\u0438 \u0432\u043e\u0440\u043a\u0435\u0440\u043e\u0432: {int(sum(v for k, v in getattr(metrics, '_local', {}).items() if k.startswith('worker_crash_')))}",
-            f"\u041f\u043e\u0441\u043b\u0435\u0434\u043d\u0438\u0439 \u0443\u0441\u043f\u0435\u0448\u043d\u044b\u0439 \u0441\u043a\u0430\u043d: {int(time.time() - getattr(container_ref, 'last_scan_ts', 0.0))} \u0441 \u043d\u0430\u0437\u0430\u0434" if getattr(container_ref, 'last_scan_ts', 0.0) > 0 else "\u041f\u043e\u0441\u043b\u0435\u0434\u043d\u0438\u0439 \u0443\u0441\u043f\u0435\u0448\u043d\u044b\u0439 \u0441\u043a\u0430\u043d: \u0435\u0449\u0451 \u043d\u0435 \u0431\u044b\u043b\u043e",
+            (
+                f"\u041f\u043e\u0441\u043b\u0435\u0434\u043d\u0438\u0439 \u0443\u0441\u043f\u0435\u0448\u043d\u044b\u0439 \u0441\u043a\u0430\u043d: {int(time.time() - getattr(container_ref, 'last_scan_ts', 0.0))} \u0441 \u043d\u0430\u0437\u0430\u0434"
+                if getattr(container_ref, "last_scan_ts", 0.0) > 0
+                else "\u041f\u043e\u0441\u043b\u0435\u0434\u043d\u0438\u0439 \u0443\u0441\u043f\u0435\u0448\u043d\u044b\u0439 \u0441\u043a\u0430\u043d: \u0435\u0449\u0451 \u043d\u0435 \u0431\u044b\u043b\u043e"
+            ),
             f"\u041e\u0447\u0435\u0440\u0435\u0434\u0438 \u043d\u043e\u0442\u0438\u0444\u0438\u043a\u0430\u0442\u043e\u0440\u043e\u0432: {', '.join(queues) or '\u043d\u0435\u0442 \u0430\u043a\u0442\u0438\u0432\u043d\u044b\u0445 \u043a\u0430\u043d\u0430\u043b\u043e\u0432'}",
         ]
         await message.answer("\n".join(lines))
@@ -577,7 +584,9 @@ def build_dispatcher(
         registry = getattr(container_ref, "artifacts", None)
         names = getattr(container_ref, "item_names", {}) or {}
         if registry is None:
-            await message.answer("\u0420\u0435\u0435\u0441\u0442\u0440 \u043f\u0440\u0435\u0434\u043c\u0435\u0442\u043e\u0432 \u0435\u0449\u0451 \u043d\u0435 \u0433\u043e\u0442\u043e\u0432.")
+            await message.answer(
+                "\u0420\u0435\u0435\u0441\u0442\u0440 \u043f\u0440\u0435\u0434\u043c\u0435\u0442\u043e\u0432 \u0435\u0449\u0451 \u043d\u0435 \u0433\u043e\u0442\u043e\u0432."
+            )
             return
         arts = registry.all()
         head = f"\u041e\u0442\u0441\u043b\u0435\u0436\u0438\u0432\u0430\u0435\u0442\u0441\u044f \u043f\u0440\u0435\u0434\u043c\u0435\u0442\u043e\u0432: <b>{len(arts)}</b>\n"
@@ -602,16 +611,22 @@ def build_dispatcher(
                 limit = max(1, min(int(command.args.split()[0]), 20))
         db = getattr(container_ref, "db", None)
         if db is None:
-            await message.answer("\u0411\u0414 \u043d\u0435\u0434\u043e\u0441\u0442\u0443\u043f\u043d\u0430.")
+            await message.answer(
+                "\u0411\u0414 \u043d\u0435\u0434\u043e\u0441\u0442\u0443\u043f\u043d\u0430."
+            )
             return
         from database.repositories.misc import NotificationsRepository
 
         async with db.session() as session:
             rows = await NotificationsRepository(session).recent(limit=limit)
         if not rows:
-            await message.answer("\u041f\u043e\u043a\u0430 \u043f\u0443\u0441\u0442\u043e \u2014 \u0443\u0432\u0435\u0434\u043e\u043c\u043b\u0435\u043d\u0438\u0439 \u0435\u0449\u0451 \u043d\u0435 \u0431\u044b\u043b\u043e.")
+            await message.answer(
+                "\u041f\u043e\u043a\u0430 \u043f\u0443\u0441\u0442\u043e \u2014 \u0443\u0432\u0435\u0434\u043e\u043c\u043b\u0435\u043d\u0438\u0439 \u0435\u0449\u0451 \u043d\u0435 \u0431\u044b\u043b\u043e."
+            )
             return
-        lines = ["\U0001f552 <b>\u041f\u043e\u0441\u043b\u0435\u0434\u043d\u0438\u0435 \u0443\u0432\u0435\u0434\u043e\u043c\u043b\u0435\u043d\u0438\u044f</b>"]
+        lines = [
+            "\U0001f552 <b>\u041f\u043e\u0441\u043b\u0435\u0434\u043d\u0438\u0435 \u0443\u0432\u0435\u0434\u043e\u043c\u043b\u0435\u043d\u0438\u044f</b>"
+        ]
         used = len(lines[0])
         for row in rows:
             ts = row.created_at.astimezone(UTC).strftime("%d.%m %H:%M") if row.created_at else "?"
@@ -625,23 +640,37 @@ def build_dispatcher(
     @dp.message(Command("subscribe"))
     async def cmd_subscribe(message: Message, command: CommandObject) -> None:
         if getattr(message.chat, "type", "private") != "private":
-            await message.answer("\u041f\u043e\u0434\u043f\u0438\u0441\u043a\u0430 \u2014 \u0442\u043e\u043b\u044c\u043a\u043e \u0432 \u043b\u0438\u0447\u043d\u043e\u043c \u0447\u0430\u0442\u0435 \u0441 \u0431\u043e\u0442\u043e\u043c.")
+            await message.answer(
+                "\u041f\u043e\u0434\u043f\u0438\u0441\u043a\u0430 \u2014 \u0442\u043e\u043b\u044c\u043a\u043e \u0432 \u043b\u0438\u0447\u043d\u043e\u043c \u0447\u0430\u0442\u0435 \u0441 \u0431\u043e\u0442\u043e\u043c."
+            )
             return
         uid = getattr(getattr(message, "from_user", None), "id", None) or message.chat.id
         if _sub_locked(int(uid)):
-            await message.answer("\u0421\u043b\u0438\u0448\u043a\u043e\u043c \u043c\u043d\u043e\u0433\u043e \u043f\u043e\u043f\u044b\u0442\u043e\u043a. \u041f\u043e\u043f\u0440\u043e\u0431\u0443\u0439\u0442\u0435 \u043f\u043e\u0437\u0436\u0435.")
+            await message.answer(
+                "\u0421\u043b\u0438\u0448\u043a\u043e\u043c \u043c\u043d\u043e\u0433\u043e \u043f\u043e\u043f\u044b\u0442\u043e\u043a. \u041f\u043e\u043f\u0440\u043e\u0431\u0443\u0439\u0442\u0435 \u043f\u043e\u0437\u0436\u0435."
+            )
             return
         secret = (command.args or "").strip() if command else ""
-        expected = settings.telegram_subscribe_secret.get_secret_value() if settings.telegram_subscribe_secret else ""
-        if not expected or not hmac.compare_digest(secret.encode("utf-8"), expected.encode("utf-8")):
+        expected = (
+            settings.telegram_subscribe_secret.get_secret_value()
+            if settings.telegram_subscribe_secret
+            else ""
+        )
+        if not expected or not hmac.compare_digest(
+            secret.encode("utf-8"), expected.encode("utf-8")
+        ):
             _SUB_FAILS[int(uid)].append(time.monotonic())
-            await message.answer("\u041d\u0435\u0432\u0435\u0440\u043d\u0430\u044f \u0441\u0435\u043a\u0440\u0435\u0442\u043d\u0430\u044f \u0444\u0440\u0430\u0437\u0430. \u0414\u043e\u0441\u0442\u0443\u043f\u043d\u044b \u0442\u043e\u043b\u044c\u043a\u043e \u0430\u0434\u043c\u0438\u043d\u0438\u0441\u0442\u0440\u0430\u0442\u043e\u0440\u044b.")
+            await message.answer(
+                "\u041d\u0435\u0432\u0435\u0440\u043d\u0430\u044f \u0441\u0435\u043a\u0440\u0435\u0442\u043d\u0430\u044f \u0444\u0440\u0430\u0437\u0430. \u0414\u043e\u0441\u0442\u0443\u043f\u043d\u044b \u0442\u043e\u043b\u044c\u043a\u043e \u0430\u0434\u043c\u0438\u043d\u0438\u0441\u0442\u0440\u0430\u0442\u043e\u0440\u044b."
+            )
             return
         with contextlib.suppress(Exception):
             await message.delete()
         db = getattr(container_ref, "db", None)
         if db is None:
-            await message.answer("\u0411\u0414 \u043d\u0435\u0434\u043e\u0441\u0442\u0443\u043f\u043d\u0430.")
+            await message.answer(
+                "\u0411\u0414 \u043d\u0435\u0434\u043e\u0441\u0442\u0443\u043f\u043d\u0430."
+            )
             return
         from database.repositories.telegram import TelegramSubscriberRepository
 
@@ -654,7 +683,9 @@ def build_dispatcher(
             invalidate = getattr(notifier, "invalidate_subscribers", None)
             if callable(invalidate):
                 invalidate()
-        await message.answer("\u2705 \u041f\u043e\u0434\u043f\u0438\u0441\u043a\u0430 \u043e\u0444\u043e\u0440\u043c\u043b\u0435\u043d\u0430! \u042d\u0442\u043e\u0442 \u0447\u0430\u0442 \u0434\u043e\u0431\u0430\u0432\u043b\u0435\u043d \u0432 \u0440\u0430\u0441\u0441\u044b\u043b\u043a\u0443.")
+        await message.answer(
+            "\u2705 \u041f\u043e\u0434\u043f\u0438\u0441\u043a\u0430 \u043e\u0444\u043e\u0440\u043c\u043b\u0435\u043d\u0430! \u042d\u0442\u043e\u0442 \u0447\u0430\u0442 \u0434\u043e\u0431\u0430\u0432\u043b\u0435\u043d \u0432 \u0440\u0430\u0441\u0441\u044b\u043b\u043a\u0443."
+        )
 
     @dp.message(Command("unsubscribe"))
     async def cmd_unsubscribe(message: Message) -> None:
@@ -662,7 +693,9 @@ def build_dispatcher(
             return
         db = getattr(container_ref, "db", None)
         if db is None:
-            await message.answer("\u0411\u0414 \u043d\u0435\u0434\u043e\u0441\u0442\u0443\u043f\u043d\u0430.")
+            await message.answer(
+                "\u0411\u0414 \u043d\u0435\u0434\u043e\u0441\u0442\u0443\u043f\u043d\u0430."
+            )
             return
         from database.repositories.telegram import TelegramSubscriberRepository
 
@@ -672,7 +705,9 @@ def build_dispatcher(
             invalidate = getattr(notifier, "invalidate_subscribers", None)
             if callable(invalidate):
                 invalidate()
-        await message.answer("\u0412\u044b \u043e\u0442\u043f\u0438\u0441\u0430\u043d\u044b \u043e\u0442 \u0440\u0430\u0441\u0441\u044b\u043b\u043a\u0438.")
+        await message.answer(
+            "\u0412\u044b \u043e\u0442\u043f\u0438\u0441\u0430\u043d\u044b \u043e\u0442 \u0440\u0430\u0441\u0441\u044b\u043b\u043a\u0438."
+        )
 
     return dp
 
@@ -706,9 +741,7 @@ class TelegramBot:
         self.container_ref = container_ref
         self._task: asyncio.Task[None] | None = None
         self._bot: Any = None
-        self.rotator = ProxyRotator(
-            settings.get_telegram_proxies(), channel="telegram"
-        )
+        self.rotator = ProxyRotator(settings.get_telegram_proxies(), channel="telegram")
 
     @property
     def bot(self) -> Any:
@@ -728,9 +761,7 @@ class TelegramBot:
             )
         else:
             log.info("telegram_direct_route")
-        self._task = asyncio.create_task(
-            self._run(), name="telegram_bot"
-        )
+        self._task = asyncio.create_task(self._run(), name="telegram_bot")
 
     def _make_bot(self) -> Any:
         from aiogram import Bot
@@ -776,7 +807,11 @@ class TelegramBot:
             log.error("telegram_bot_init_failed", error=str(exc))
             raise RuntimeError("telegram_bot_init_failed") from exc
         tg_n = next(
-            (n for n in getattr(self.container_ref, "notifiers", []) if isinstance(n, TelegramNotifier)),
+            (
+                n
+                for n in getattr(self.container_ref, "notifiers", [])
+                if isinstance(n, TelegramNotifier)
+            ),
             None,
         )
         if tg_n is not None:

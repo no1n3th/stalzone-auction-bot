@@ -4,14 +4,17 @@ Revision ID: 003_history_dedup
 Revises: 002
 Create Date: 2026-12-03
 """
-from typing import Sequence, Union
-from alembic import op
+
+from collections.abc import Sequence
+
 import sqlalchemy as sa
+from alembic import op
 
 revision: str = "003_history_dedup"
-down_revision: Union[str, None] = "002"
-branch_labels: Union[str, Sequence[str], None] = None
-depends_on: Union[str, Sequence[str], None] = None
+down_revision: str | None = "002"
+branch_labels: str | Sequence[str] | None = None
+depends_on: str | Sequence[str] | None = None
+
 
 def upgrade() -> None:
     op.execute("""
@@ -31,9 +34,12 @@ def upgrade() -> None:
         if "ix_auction_history_item_id" in idxs:
             b.drop_index("ix_auction_history_item_id")
         if "uq_history_sale" not in uqs:
-            b.create_unique_constraint("uq_history_sale", ["item_id", "quality", "upgrade", "created_at", "price", "seq"])
+            b.create_unique_constraint(
+                "uq_history_sale", ["item_id", "quality", "upgrade", "created_at", "price", "seq"]
+            )
         if "ix_history_created_at" not in idxs:
             b.create_index("ix_history_created_at", ["created_at"])
+
 
 def downgrade() -> None:
     bind = op.get_bind()

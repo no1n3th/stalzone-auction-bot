@@ -17,9 +17,8 @@ Liquidity tier system (5 tiers: S, A, B, C, D + fallback):
 
 from __future__ import annotations
 
-import re
-
 import os
+import re
 from pathlib import Path
 from typing import Literal
 

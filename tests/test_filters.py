@@ -108,7 +108,11 @@ class TestSampleSizeFilter:
         assert not SampleSizeFilter().check(lot(upgrade=0), ctx)
 
     def test_mid_requires_own_sample(self):
-        ctx = make_ctx(avg_cache={(2, 5): 1000.0, (2, 11): 2000.0}, samples={(2, 5): 49, (2, 11): 50}, min_sample_size=50)
+        ctx = make_ctx(
+            avg_cache={(2, 5): 1000.0, (2, 11): 2000.0},
+            samples={(2, 5): 49, (2, 11): 50},
+            min_sample_size=50,
+        )
         assert not SampleSizeFilter().check(lot(upgrade=5), ctx)
         assert SampleSizeFilter().check(lot(upgrade=11), ctx)
 
@@ -239,9 +243,7 @@ class TestProfitFilter:
     def test_liquid_threshold_table(self):
         # liquid artifact: static threshold table (fee 5% + earnings) wins,
         # q0 -> 15%; avg 1000 needs price <= 1000*0.95/1.15 ~= 826
-        ctx = make_ctx(
-            avg_cache={(0, 0): 1000.0}, samples={(0, 0): 50}, market_min={(0, 0): 800.0}
-        )
+        ctx = make_ctx(avg_cache={(0, 0): 1000.0}, samples={(0, 0): 50}, market_min={(0, 0): 800.0})
         ctx.artifact = ArtifactConfig(
             item_id="liq",
             name="L",
@@ -454,12 +456,22 @@ def test_sample_size_filter_threshold_10_vs_9() -> None:
     flt = SampleSizeFilter()
 
     ctx_9 = ScanContext(
-        artifact=art, fee=0.05, fee_pct=5.0, earnings_by_quality={},
-        avg_cache={(2, 0): 1_000_000.0}, samples={(2, 0): 9}, min_sample_size=10,
+        artifact=art,
+        fee=0.05,
+        fee_pct=5.0,
+        earnings_by_quality={},
+        avg_cache={(2, 0): 1_000_000.0},
+        samples={(2, 0): 9},
+        min_sample_size=10,
     )
     ctx_10 = ScanContext(
-        artifact=art, fee=0.05, fee_pct=5.0, earnings_by_quality={},
-        avg_cache={(2, 0): 1_000_000.0}, samples={(2, 0): 10}, min_sample_size=10,
+        artifact=art,
+        fee=0.05,
+        fee_pct=5.0,
+        earnings_by_quality={},
+        avg_cache={(2, 0): 1_000_000.0},
+        samples={(2, 0): 10},
+        min_sample_size=10,
     )
     assert flt.check(lot, ctx_9) is False
     assert flt.check(lot, ctx_10) is True

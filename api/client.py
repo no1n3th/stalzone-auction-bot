@@ -23,9 +23,9 @@ import asyncio
 import base64
 import contextlib
 import json
-import tempfile
 import os
 import random
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -47,9 +47,7 @@ GITHUB_TREE_API = f"https://api.github.com/repos/{ITEMS_DB_REPO}/git/trees/{ITEM
 ITEMS_DB_RAW_BASE = f"https://raw.githubusercontent.com/{ITEMS_DB_REPO}/{ITEMS_DB_REF}"
 #: single-archive download used on cold start (empty SHA cache) instead of
 #: thousands of per-file raw requests
-ITEMS_DB_ZIP_URL = (
-    f"https://github.com/{ITEMS_DB_REPO}/archive/refs/heads/{ITEMS_DB_REF}.zip"
-)
+ITEMS_DB_ZIP_URL = f"https://github.com/{ITEMS_DB_REPO}/archive/refs/heads/{ITEMS_DB_REF}.zip"
 #: max concurrent per-file downloads during incremental items-db updates
 _ITEMS_DOWNLOAD_CONCURRENCY = 10
 
@@ -190,7 +188,9 @@ class StalzoneClient:
                             if resp.status == 401:
                                 self._inc_auth_error()
                                 log.error("api_401_fatal_auth", path=path)
-                                raise TokenInvalidError(f"authentication rejected (HTTP 401): {path}")
+                                raise TokenInvalidError(
+                                    f"authentication rejected (HTTP 401): {path}"
+                                )
                             if resp.status == 429:
                                 retry_after = _parse_retry_after(resp.headers.get("Retry-After"))
                                 log.warning("api_429_backoff", retry_after=retry_after)
@@ -249,7 +249,8 @@ class StalzoneClient:
         """GET /{region}/auction/{item_id}/history (case-sensitive item id)."""
         limit = max(1, min(limit, 200))
         data = await self._get_json(
-            self.settings.auction_history_path(item_id), params={"limit": limit, "additional": "true"}
+            self.settings.auction_history_path(item_id),
+            params={"limit": limit, "additional": "true"},
         )
         if isinstance(data, dict):
             if "prices" not in data and "data" not in data:
@@ -313,8 +314,9 @@ class StalzoneClient:
         return item_id, category_path
 
     @classmethod
-    def _item_icon_category(cls, item_id: str, category_path: str,
-                           artefact_icons: dict[str, str]) -> str:
+    def _item_icon_category(
+        cls, item_id: str, category_path: str, artefact_icons: dict[str, str]
+    ) -> str:
         """Exact icon category for an item — never a guessed ``amulet``.
 
         Artefacts always resolve to the precise tree location
@@ -333,7 +335,7 @@ class StalzoneClient:
                     break
         if artefact_path:
             # exact tree location: "<prefix><sub>/<id>.png" -> "<prefix><sub>"
-            rel = artefact_path[len(cls.ARTEFACT_ICON_PREFIX):]
+            rel = artefact_path[len(cls.ARTEFACT_ICON_PREFIX) :]
             return cls.ARTEFACT_ICON_PREFIX + rel.split("/")[0]
         cat = (category_path or "").strip("/")
         if cat == ARTEFACT_ICON_PREFIX or cat.startswith(f"{ARTEFACT_ICON_PREFIX}/"):
@@ -388,9 +390,7 @@ class StalzoneClient:
                     continue
                 if not isinstance(item, dict):
                     continue
-                icon_category = StalzoneClient._item_icon_category(
-                    item_id, category_path, icons
-                )
+                icon_category = StalzoneClient._item_icon_category(item_id, category_path, icons)
                 icon_path = _resolve_icon_path(icons, item_id)
                 entry: dict[str, Any] = {
                     "name": _extract_item_name(item, fallback=item_id),
@@ -505,9 +505,7 @@ class StalzoneClient:
                     if tree_doc.get("truncated"):
                         log.warning("items_db_tree_truncated_fallback_local")
                         return len(cached_db), []
-                    entries = [
-                        e for e in tree_doc.get("tree", []) if e.get("type") == "blob"
-                    ]
+                    entries = [e for e in tree_doc.get("tree", []) if e.get("type") == "blob"]
         except Exception as exc:
             log.warning("items_db_github_unavailable_fallback_local", error=str(exc))
             return len(cached_db), []
@@ -536,9 +534,7 @@ class StalzoneClient:
                 and cached_db[item_id].get("category") == category_path
             )
             if not unchanged:
-                url = (
-                    f"{ITEMS_DB_RAW_BASE}/ru/items/{category_path}/{item_id}.json"
-                )
+                url = f"{ITEMS_DB_RAW_BASE}/ru/items/{category_path}/{item_id}.json"
                 downloads.append((item_id, category_path, url))
 
         if not cached_db:
@@ -564,13 +560,9 @@ class StalzoneClient:
                 log.info("items_db_cold_start_zip", updated=updated)
             except Exception as exc:
                 log.warning("items_db_zip_fallback_per_file", error=str(exc))
-                updated = await self._download_changed_items(
-                    downloads, cached_db, artefact_icons
-                )
+                updated = await self._download_changed_items(downloads, cached_db, artefact_icons)
         else:
-            updated = await self._download_changed_items(
-                downloads, cached_db, artefact_icons
-            )
+            updated = await self._download_changed_items(downloads, cached_db, artefact_icons)
 
         dest.parent.mkdir(parents=True, exist_ok=True)
         for item_id, icon_path in artefact_icons.items():
@@ -580,9 +572,7 @@ class StalzoneClient:
             entry["icon_path"] = icon_path
             entry["icon_url"] = f"{ITEMS_DB_RAW_BASE}/{icon_path}"
         await asyncio.to_thread(_atomic_write_json, dest, cached_db)
-        persisted_sha = {
-            k: v for k, v in new_sha.items() if k.split("\x00", 1)[0] in cached_db
-        }
+        persisted_sha = {k: v for k, v in new_sha.items() if k.split("\x00", 1)[0] in cached_db}
         try:
             await asyncio.to_thread(
                 _atomic_write_text, sha_file, json.dumps(persisted_sha, ensure_ascii=False)

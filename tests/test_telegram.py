@@ -28,7 +28,9 @@ class RecordingBot:
             raise RuntimeError(self.fail_with)
         self.messages.append((chat_id, text))
 
-    async def send_photo(self, chat_id: int, photo: Any = None, caption: str = "", **kw: Any) -> None:
+    async def send_photo(
+        self, chat_id: int, photo: Any = None, caption: str = "", **kw: Any
+    ) -> None:
         self.photos.append((chat_id, photo, caption))
 
     class _Session:
@@ -144,7 +146,9 @@ class TestSending:
         s = make_settings()
 
         class TextOnlyBot(RecordingBot):
-            async def send_photo(self, chat_id: int, photo: Any = None, caption: str = "", **kw: Any) -> None:
+            async def send_photo(
+                self, chat_id: int, photo: Any = None, caption: str = "", **kw: Any
+            ) -> None:
                 raise RuntimeError("photo upload failed")
 
         bot = TextOnlyBot()
@@ -193,7 +197,9 @@ class TestSending:
         s = make_settings()
 
         class BrokenPhotoBot(RecordingBot):
-            async def send_photo(self, chat_id: int, photo: Any = None, caption: str = "", **kw: Any) -> None:
+            async def send_photo(
+                self, chat_id: int, photo: Any = None, caption: str = "", **kw: Any
+            ) -> None:
                 raise RuntimeError("telegram cannot fetch url")
 
         bot = BrokenPhotoBot()
@@ -217,9 +223,7 @@ class TestSending:
         s = make_settings()
         bot = RecordingBot()
         notifier = TelegramNotifier(s, bot=bot)
-        await notifier.enqueue(
-            "k2", {"title": "Chart"}, datetime.now(UTC), chart_png=b"PNGDATA"
-        )
+        await notifier.enqueue("k2", {"title": "Chart"}, datetime.now(UTC), chart_png=b"PNGDATA")
         stop = asyncio.Event()
         task = asyncio.create_task(notifier.run_sender(stop))
         for _ in range(50):
@@ -247,7 +251,12 @@ class TestSending:
             dlq.append(entry)
 
         notifier = TelegramNotifier(s, bot=BrokenBot(), dlq_factory=dlq_factory)
-        payload = {"key": "k3", "renderable": {"title": "X"}, "detected_at": None, "chart_png": None}
+        payload = {
+            "key": "k3",
+            "renderable": {"title": "X"},
+            "detected_at": None,
+            "chart_png": None,
+        }
         ok = await notifier._send_one(payload)
         assert not ok
         sent, failed = await notifier.replay_dlq([payload])
@@ -364,12 +373,18 @@ class TestSubscribeCommand:
 class TestSubscribePrivateAndExceptionsT14:
     async def test_subscribe_rejected_in_group_chat(self) -> None:
         from types import SimpleNamespace
+
         from aiogram.filters import CommandObject
         from aiogram.types import Chat, User
+
         from config.settings import Settings
         from notify.telegram_bot import build_dispatcher
 
-        s = Settings(_env_file=None, database_url="sqlite+aiosqlite:///:memory:", telegram_subscribe_secret="secret123")
+        s = Settings(
+            _env_file=None,
+            database_url="sqlite+aiosqlite:///:memory:",
+            telegram_subscribe_secret="secret123",
+        )
         dp = build_dispatcher(s, SimpleNamespace(db=None, notifiers=[]))
         answers: list[str] = []
         msg = SimpleNamespace(
@@ -378,26 +393,39 @@ class TestSubscribePrivateAndExceptionsT14:
             answer=lambda text, **_kw: answers.append(text) or asyncio.sleep(0),
             delete=lambda: asyncio.sleep(0),
         )
-        handler = next(h.callback for h in dp.message.handlers if h.callback.__name__ == "cmd_subscribe")
+        handler = next(
+            h.callback for h in dp.message.handlers if h.callback.__name__ == "cmd_subscribe"
+        )
         await handler(msg, CommandObject(command="subscribe", args="secret123"))
-        assert answers and "\u043b\u0438\u0447\u043d\u043e\u043c \u0447\u0430\u0442\u0435" in answers[0]
+        assert (
+            answers
+            and "\u043b\u0438\u0447\u043d\u043e\u043c \u0447\u0430\u0442\u0435" in answers[0]
+        )
 
     async def test_telegram_retry_after_sleeps_and_retries(self) -> None:
         from aiogram.exceptions import TelegramRetryAfter
         from aiogram.methods import SendMessage
+
         from config.settings import Settings
         from notify.telegram_bot import TelegramNotifier
 
         calls = 0
+
         class FakeBot:
             async def send_message(self, chat_id: int, text: str, **_kw):
                 nonlocal calls
                 calls += 1
                 if calls == 1:
-                    raise TelegramRetryAfter(method=SendMessage(chat_id=chat_id, text=text), message="Flood", retry_after=0.1)
+                    raise TelegramRetryAfter(
+                        method=SendMessage(chat_id=chat_id, text=text),
+                        message="Flood",
+                        retry_after=0.1,
+                    )
                 return True
 
-        s = Settings(_env_file=None, database_url="sqlite+aiosqlite:///:memory:", telegram_chat_ids="12345")
+        s = Settings(
+            _env_file=None, database_url="sqlite+aiosqlite:///:memory:", telegram_chat_ids="12345"
+        )
         notifier = TelegramNotifier(s, bot=FakeBot())
         ok = await notifier._send_one({"renderable": "hello", "chart_png": None})
         assert ok is True
@@ -416,7 +444,9 @@ async def test_telegram_notifier_returns_false_until_bot_ready() -> None:
             sent.append(text)
             return True
 
-    s = Settings(_env_file=None, database_url="sqlite+aiosqlite:///:memory:", telegram_chat_ids="12345")
+    s = Settings(
+        _env_file=None, database_url="sqlite+aiosqlite:///:memory:", telegram_chat_ids="12345"
+    )
     notifier = TelegramNotifier(s, bot=None, bot_provider=lambda: bot_box[0])
     assert await notifier._send_one({"renderable": "early", "chart_png": None}) is False
     bot_box[0] = FakeBot()

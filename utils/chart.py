@@ -21,25 +21,28 @@ from datetime import UTC, datetime
 import matplotlib
 
 matplotlib.use("Agg")
-import matplotlib.dates as mdates  # noqa: E402
-from matplotlib.axes import Axes  # noqa: E402
-from matplotlib.backends.backend_agg import FigureCanvasAgg  # noqa: E402
-from matplotlib.figure import Figure  # noqa: E402
+import matplotlib.dates as mdates
+from matplotlib.axes import Axes
+from matplotlib.backends.backend_agg import FigureCanvasAgg
+from matplotlib.figure import Figure
+
 
 def _new_canvas(figsize=(8, 4), dpi=110):
     fig = Figure(figsize=figsize, dpi=dpi)
     FigureCanvasAgg(fig)
     return fig, fig.subplots()
+
+
 import matplotlib.ticker as mticker  # noqa: E402
 
 #: Stalzone dark palette
-BG_COLOR = "#18191C"        # figure background
-AXES_BG = "#202225"         # plot area background
-GRID_COLOR = "#2F3136"      # grid lines / spines
-TEXT_PRIMARY = "#DCDDDE"    # titles, axis labels
+BG_COLOR = "#18191C"  # figure background
+AXES_BG = "#202225"  # plot area background
+GRID_COLOR = "#2F3136"  # grid lines / spines
+TEXT_PRIMARY = "#DCDDDE"  # titles, axis labels
 TEXT_SECONDARY = "#B9BBBE"  # tick labels, legend
 CURRENT_LOT_COLOR = "#F39C12"  # buyout dashed line + badge
-VOLUME_COLOR = "#8E9297"       # translucent volume bars
+VOLUME_COLOR = "#8E9297"  # translucent volume bars
 
 #: Hard cap for a single volume bar (matplotlib date units = days). Without it
 #: a few clustered sale points merge into one giant grey rectangle covering
