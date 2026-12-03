@@ -60,6 +60,7 @@ class AppContainer:
 
     async def start(self, with_workers: bool = True) -> None:
         s = self.settings
+        s.validate_api_credentials()
         await self.db.connect()
         self.started_at = time.time()
 

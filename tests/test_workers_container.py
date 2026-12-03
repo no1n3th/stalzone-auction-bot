@@ -1013,3 +1013,20 @@ class TestP3HardeningT16ToT20:
         await publish_and_fanout(FakeBus(), [FakeNotifier()], ev, item_name="????????")
         assert len(published) == 1
         assert enqueued and "????????:Start" in enqueued[0][1]
+
+
+async def test_container_start_fails_fast_on_missing_prod_credentials(tmp_path) -> None:
+    import pytest
+    from config.settings import ConfigurationError, Settings
+    from utils.container import AppContainer
+
+    s = Settings(
+        _env_file=None,
+        base_api_url="https://stalcraft.net",
+        client_id="",
+        client_secret="",
+        database_url=f"sqlite+aiosqlite:///{tmp_path / 't4.db'}",
+    )
+    c = AppContainer(s)
+    with pytest.raises(ConfigurationError):
+        await c.start(with_workers=False)
