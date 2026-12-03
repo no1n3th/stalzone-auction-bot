@@ -764,7 +764,7 @@ class TestItemsDbSyncT7T15:
         from config.settings import Settings
 
         dest = tmp_path / "items_db.json"
-        sha_file = dest.with_suffix(".sha.json")
+        sha_file = dest.with_name("items_db_sha.json")
         s = Settings(_env_file=None, database_url="sqlite+aiosqlite:///:memory:", items_db_path=str(dest))
 
         class FakeResp:
@@ -795,7 +795,7 @@ class TestItemsDbSyncT7T15:
                 return FakeResp(500)
 
         client = StalzoneClient(s, FakeSession())  # type: ignore[arg-type]
-        count, new_ids = await client.sync_items_db(dest)
+        count, new_ids = await client.sync_items_db(dest, sha_cache_path=sha_file)
         assert count == 0
         assert new_ids == []
         saved_sha = json.loads(sha_file.read_text(encoding="utf-8")) if sha_file.exists() else {}
@@ -830,7 +830,7 @@ class TestItemsDbSyncT7T15:
         count, new_ids = await client.sync_items_db(dest)
         assert count == 1
         assert new_ids == []
-        assert not dest.with_suffix(".sha.json").exists()
+        assert not dest.with_name("items_db_sha.json").exists()
 
 
 class TestDLQPoisonT8:
@@ -928,13 +928,14 @@ class TestSchedulerAndTgPruneT12T13:
         active = {"hot1"}
         sched = WeightedScheduler(
             reg,
-            base_interval=0.5,
+            base_interval=60.0,
+            illiquid_mult=6.0,
             hot_poll_interval_sec=5.0,
-            cold_poll_interval_sec=60.0,
+            cold_poll_interval_sec=30.0,
             activity_provider=lambda iid: iid in active,
         )
-        assert sched.effective_interval(art_hot) == 5.0
-        assert sched.effective_interval(art_cold) == 5.0
+        assert sched.effective_interval("hot1") == 5.0
+        assert sched.effective_interval("cold1") == 30.0
 
     async def test_prune_blocked_chat_removes_subscriber_from_db(self, session_factory) -> None:
         from config.settings import Settings
