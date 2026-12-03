@@ -402,3 +402,23 @@ class TestSubscribePrivateAndExceptionsT14:
         ok = await notifier._send_one({"renderable": "hello", "chart_png": None})
         assert ok is True
         assert calls == 2
+
+
+async def test_telegram_notifier_returns_false_until_bot_ready() -> None:
+    from config.settings import Settings
+    from notify.telegram_bot import TelegramNotifier
+
+    bot_box: list = [None]
+    sent: list[str] = []
+
+    class FakeBot:
+        async def send_message(self, chat_id: int, text: str, **_kw):
+            sent.append(text)
+            return True
+
+    s = Settings(_env_file=None, database_url="sqlite+aiosqlite:///:memory:", telegram_chat_ids="12345")
+    notifier = TelegramNotifier(s, bot=None, bot_provider=lambda: bot_box[0])
+    assert await notifier._send_one({"renderable": "early", "chart_png": None}) is False
+    bot_box[0] = FakeBot()
+    assert await notifier._send_one({"renderable": "early", "chart_png": None}) is True
+    assert sent == ["early"]

@@ -283,8 +283,8 @@ class TelegramNotifier(BaseNotifier):
         if self.bot is None and self.bot_provider is not None:
             self.bot = self.bot_provider()
         if self.bot is None:
-            log.info("telegram_no_bot_skip")
-            return True
+            log.warning("telegram_bot_not_ready_retry")
+            return False
         renderable = payload["renderable"]
         text = render_event_html(renderable)
         chart_png = payload.get("chart_png")
