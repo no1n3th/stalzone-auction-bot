@@ -695,23 +695,44 @@ class TelegramBot:
             with contextlib.suppress(Exception):
                 await self._bot.session.close()
 
+    async def run_forever(self) -> None:
+        """Supervised entrypoint for AppContainer."""
+        if not self.settings.telegram_bot_token:
+            log.info("telegram_bot_disabled_no_token")
+            return
+        if self.rotator.enabled:
+            from utils.logging_config import mask_url_credentials
+
+            log.info(
+                "telegram_proxy_enabled",
+                strategies=len(self.rotator.proxies),
+                proxy=mask_url_credentials(self.rotator.current_proxy or ""),
+            )
+        else:
+            log.info("telegram_direct_route")
+        await self._run()
+
     async def _run(self) -> None:
         stop: asyncio.Event = self.container_ref.stop_event
         try:
             self._bot = self._make_bot()
-        except Exception as exc:  # invalid token format must not kill the app
+        except Exception as exc:
             log.error("telegram_bot_init_failed", error=str(exc))
-            return
-        tg_n = next((n for n in getattr(self.container_ref, 'notifiers', []) if isinstance(n, TelegramNotifier)), None)
+            raise RuntimeError("telegram_bot_init_failed") from exc
+        tg_n = next(
+            (n for n in getattr(self.container_ref, "notifiers", []) if isinstance(n, TelegramNotifier)),
+            None,
+        )
         if tg_n is not None:
             tg_n.bot = self._bot
             tg_n.rotator = self.rotator
         try:
             await self._poll_until_stopped(stop)
+        except asyncio.CancelledError:
+            raise
         except Exception as exc:
-            # Isolated failure: a dead/invalid token or unreachable Telegram
-            # API stops only the bot task, never AppContainer/scanner/Discord.
             log.error("telegram_bot_fatal", error=str(exc), error_type=type(exc).__name__)
+            raise
         finally:
             await self._close_bot_session()
             self._bot = None
@@ -760,7 +781,9 @@ class TelegramBot:
             finally:
                 watcher.cancel()
             if network_exc is None:
-                return  # polling stopped cleanly (shutdown)
+                if stop.is_set():
+                    return
+                raise RuntimeError("telegram_polling_exited")
             # Network drop: rotate the DPI-bypass strategy, reconnect, restart.
             await self.rotator.rotate(f"{type(network_exc).__name__}: {network_exc}")
             await self._close_bot_session()
@@ -768,7 +791,7 @@ class TelegramBot:
                 self._bot = self._make_bot()
             except Exception as init_exc:
                 log.error("telegram_bot_reinit_failed", error=str(init_exc))
-                return
+                raise RuntimeError("telegram_bot_reinit_failed") from init_exc
             tg_notifier = next(
                 (
                     n

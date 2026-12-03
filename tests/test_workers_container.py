@@ -653,3 +653,71 @@ class TestContainer:
         assert len(container.artifacts) == 104
         assert container.scheduler is not None
         await container.stop()
+
+
+class TestSupervisorT2:
+    async def test_telegram_bot_supervised_and_restarted_on_crash(self, tmp_path) -> None:
+        from config.settings import Settings
+        from utils.container import AppContainer
+
+        s = Settings(
+            _env_file=None,
+            database_url=f"sqlite+aiosqlite:///{tmp_path / 't2.db'}",
+            artifacts_config_path="config/artifacts.yaml",
+            seasons_config_path="config/seasons.yaml",
+            items_db_path=str(tmp_path / "items.json"),
+            telegram_bot_token="123456:TESTTOKEN",
+            metrics_enabled=False,
+        )
+        c = AppContainer(s)
+        await c.start(with_workers=False)
+        calls = 0
+
+        async def boom() -> None:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise RuntimeError("boom")
+            await c.stop_event.wait()
+
+        assert c.telegram_bot is not None
+        c.telegram_bot.run_forever = boom  # type: ignore[method-assign]
+        c._start_workers()
+        await asyncio.sleep(1.2)
+        await c.stop()
+        assert calls >= 2
+        assert c.metrics.get("worker_crash_telegram_bot") >= 1.0
+
+    async def test_worker_unexpected_return_triggers_restart(self, tmp_path) -> None:
+        from config.settings import Settings
+        from utils.container import AppContainer
+
+        s = Settings(
+            _env_file=None,
+            database_url=f"sqlite+aiosqlite:///{tmp_path / 't2_ret.db'}",
+            artifacts_config_path="config/artifacts.yaml",
+            seasons_config_path="config/seasons.yaml",
+            items_db_path=str(tmp_path / "items.json"),
+            metrics_enabled=False,
+        )
+        c = AppContainer(s)
+        await c.start(with_workers=False)
+        runs = 0
+
+        async def early_exit(*_a, **_kw) -> None:
+            nonlocal runs
+            runs += 1
+            if runs >= 2:
+                await c.stop_event.wait()
+
+        import scanner.workers as wmod
+        orig = wmod.oom_monitor_worker
+        wmod.oom_monitor_worker = early_exit  # type: ignore[assignment]
+        try:
+            c._start_workers()
+            await asyncio.sleep(1.2)
+            await c.stop()
+        finally:
+            wmod.oom_monitor_worker = orig  # type: ignore[assignment]
+        assert runs >= 2
+        assert c.metrics.get("worker_crash_oom_monitor") >= 1.0

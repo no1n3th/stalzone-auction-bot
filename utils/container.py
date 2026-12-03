@@ -147,13 +147,6 @@ class AppContainer:
 
         if s.telegram_bot_token:
             self.telegram_bot = TelegramBot(s, self)
-            self.telegram_bot.start()
-            tg_notifier = next(
-                (n for n in self.notifiers if isinstance(n, TelegramNotifier)), None
-            )
-            if tg_notifier is not None and self.telegram_bot.bot is not None:
-                # give the notifier access to the running Bot instance lazily
-                tg_notifier.bot = self.telegram_bot.bot
 
         if with_workers:
             from models.events import EventType, NotificationEvent
@@ -220,7 +213,9 @@ class AppContainer:
             while not self.stop_event.is_set():
                 try:
                     await factory()
-                    return
+                    if self.stop_event.is_set():
+                        return
+                    raise RuntimeError(f"worker '{name}' exited unexpectedly")
                 except asyncio.CancelledError:
                     raise
                 except Exception:
@@ -250,6 +245,8 @@ class AppContainer:
             ("items_db", lambda: workers.items_db_worker(self, self.stop_event)),
             ("dlq_replay", lambda: workers.dlq_replay_worker(self, self.stop_event)),
         ]
+        if self.telegram_bot is not None:
+            factories.append(("telegram_bot", lambda: self.telegram_bot.run_forever()))
         for notifier in self.notifiers:
             factories.append(
                 (f"{notifier.channel}_sender", lambda n=notifier: n.run_sender(self.stop_event))
