@@ -286,3 +286,11 @@ def test_secret_str_hides_secrets_and_masks_dsn_password() -> None:
     masked = mask_text("connect failed with DbPassWord123 and super_secret_value_99", secrets)
     assert "DbPassWord123" not in masked
     assert "super_secret_value_99" not in masked
+
+
+def test_metrics_collector_lazily_registers_dynamic_counters() -> None:
+    from metrics.metrics import MetricsCollector
+
+    m = MetricsCollector(enabled=True)
+    m.inc("worker_crash_x")
+    assert b"stalzone_worker_crash_x" in m.render()

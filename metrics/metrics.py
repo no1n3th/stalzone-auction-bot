@@ -41,7 +41,11 @@ class MetricsCollector:
 
     def inc(self, name: str, value: float = 1.0) -> None:
         self._local[name] = self._local.get(name, 0.0) + value
-        if self.enabled and name in self._counters:
+        if self.enabled:
+            if name not in self._counters:
+                self._counters[name] = Counter(
+                    f"stalzone_{name}", f"stalzone {name}", registry=self.registry
+                )
             self._counters[name].inc(value)
 
     def set_gauge(self, name: str, value: float) -> None:
