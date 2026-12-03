@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
+
+
 from pathlib import Path
 from types import SimpleNamespace
+from metrics.metrics import MetricsCollector
 from unittest.mock import AsyncMock
 
 import pytest
@@ -419,3 +423,60 @@ class TestScannerEngine:
 
 async def _noop():
     return None
+
+
+class TestClaimReleaseT5:
+    async def test_render_chart_failure_releases_claim_for_next_scan(
+        self, session, session_factory, tmp_path
+    ) -> None:
+        settings = make_settings(tmp_path)
+        settings.chart_enabled = True
+        await seed_history(session, prices=[1_000_000.0] * 35)
+        lots = [{"id": "lot-t5", "buyoutPrice": 500_000, "amount": 1, "additional": {"qlt": 4, "ptn": 0}}]
+        scanner, bus, _ = make_scanner(settings, session_factory, lots, tmp_path)
+        received: list = []
+        bus.subscribe(lambda e: received.append(e) or _noop())
+
+        async def boom_chart(*_a, **_kw):
+            raise RuntimeError("chart boom")
+
+        scanner._render_chart = boom_chart  # type: ignore[method-assign]
+        await scanner.scan_item("y5vw")
+        assert received == []
+
+        async def ok_chart(*_a, **_kw):
+            return None
+
+        scanner._render_chart = ok_chart  # type: ignore[method-assign]
+        await scanner.scan_item("y5vw")
+        assert len(received) == 1
+
+    async def test_enqueue_queue_full_releases_claim(
+        self, session, session_factory, tmp_path
+    ) -> None:
+        settings = make_settings(tmp_path)
+        await seed_history(session, prices=[1_000_000.0] * 15)
+        lots = [{"id": "lot-qfull", "buyoutPrice": 500_000, "amount": 1, "additional": {"qlt": 4, "ptn": 0}}]
+        scanner, _bus, _ = make_scanner(settings, session_factory, lots, tmp_path)
+
+        class FullNotifier:
+            channel = "telegram"
+            def render_event(self, ev, item_name=""):
+                return "msg"
+            async def enqueue(self, *_a, **_kw):
+                raise asyncio.QueueFull()
+
+        scanner.notifiers = [FullNotifier()]
+        await scanner.scan_item("y5vw")
+
+        sent: list[str] = []
+        class OkNotifier:
+            channel = "telegram"
+            def render_event(self, ev, item_name=""):
+                return "msg"
+            async def enqueue(self, key, *_a, **_kw):
+                sent.append(key)
+
+        scanner.notifiers = [OkNotifier()]
+        await scanner.scan_item("y5vw")
+        assert len(sent) == 1

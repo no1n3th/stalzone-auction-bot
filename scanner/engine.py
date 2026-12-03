@@ -361,101 +361,116 @@ class AuctionScanner:
             claimed_lot = await sent_repo.try_claim(lot.signature, lot.item_id, lot.price)
             if not claimed_lot:
                 return
-            await sent_repo.try_claim(lot.content_signature, lot.item_id, lot.price)
+            if lot.content_signature != lot.signature:
+                claimed_content = await sent_repo.try_claim(
+                    lot.content_signature, lot.item_id, lot.price
+                )
+                if not claimed_content:
+                    await sent_repo.release(lot.signature)
+                    return
             db_records_count = ctx.samples.get((lot.quality, lot.upgrade), 0)
 
-        icon_url = self.resolve_icon_url(lot.item_id, getattr(ctx.artifact, "icon_category", None) or getattr(ctx.artifact, "category", None))
-        item_name = ctx.artifact.name or self.item_display_name(lot.item_id) or lot.item_id
-        # sharpened lot with zero sale rows for its exact (quality, upgrade)
-        # tier in the DB: the card must not show a foreign (+0) average there
-        no_db_sales = db_records_count == 0 and lot.upgrade > 0
-        own_samples = ctx.sample(lot.quality, lot.upgrade)
-        own_avg = ProfitFilter._own_avg(ctx, lot.quality, lot.upgrade)
-        has_own_stats = lot.upgrade == 0 or (
-            own_avg is not None and own_samples >= self.settings.min_sample_size
-        )
-        # Chart gating: more than CHART_MIN_DB_RECORDS sale rows AND at least
-        # MIN_CHART_BUCKETS aggregated time buckets — otherwise the "chart"
-        # degenerates into one lonely point (live bug: 35 same-day rows ->
-        # single column, giant grey volume bar, Y axis from zero).
-        chart_png: bytes | None = None
-        if self.settings.chart_enabled and db_records_count > CHART_MIN_DB_RECORDS:
-            chart_png = await self._render_chart(lot, item_name=item_name)
-        has_chart = chart_png is not None
+        try:
 
-        event_type = EventType.MID_LOT if is_mid else EventType.LOT
-        # canonical card payload shared by every channel: Discord renders the
-        # same structure through build_embed(), Telegram receives it verbatim
-        # via event.fields["card"] (title + ordered fields + single footer).
-        # Sharpened lots without enough own sale statistics get avg_price=None
-        # so the card never renders the stock (+0) price as their own average.
-        card_avg = avg
-        card = {
-            "card": True,
-            "title": LOT_CARD_TITLE,
-            "color": rarity_hex(lot.quality),
-            "icon_url": icon_url,
-            "fields": build_lot_card_fields(
-                item_name=item_name,
-                upgrade=lot.upgrade,
-                quality=lot.quality,
-                price=lot.price,
-                next_price=next_price,
-                avg_price=card_avg,
-                fee_pct=self.settings.fee_pct,
-                db_records_count=db_records_count,
-                has_own_avg=has_own_stats,
-                base_avg_price=base_avg_price,
-                no_db_sales=no_db_sales,
-            ),
-            "footer": footer_text(db_records_count, datetime.now(UTC)),
-        }
-        event = NotificationEvent(
-            event_type=event_type,
-            item_id=lot.item_id,
-            title=f"{'Промежуточная заточка' if is_mid else LOT_CARD_TITLE}",
-            fields={
-                "card": card,
+            icon_url = self.resolve_icon_url(lot.item_id, getattr(ctx.artifact, "icon_category", None) or getattr(ctx.artifact, "category", None))
+            item_name = ctx.artifact.name or self.item_display_name(lot.item_id) or lot.item_id
+            # sharpened lot with zero sale rows for its exact (quality, upgrade)
+            # tier in the DB: the card must not show a foreign (+0) average there
+            no_db_sales = db_records_count == 0 and lot.upgrade > 0
+            own_samples = ctx.sample(lot.quality, lot.upgrade)
+            own_avg = ProfitFilter._own_avg(ctx, lot.quality, lot.upgrade)
+            has_own_stats = lot.upgrade == 0 or (
+                own_avg is not None and own_samples >= self.settings.min_sample_size
+            )
+            # Chart gating: more than CHART_MIN_DB_RECORDS sale rows AND at least
+            # MIN_CHART_BUCKETS aggregated time buckets — otherwise the "chart"
+            # degenerates into one lonely point (live bug: 35 same-day rows ->
+            # single column, giant grey volume bar, Y axis from zero).
+            chart_png: bytes | None = None
+            if self.settings.chart_enabled and db_records_count > CHART_MIN_DB_RECORDS:
+                chart_png = await self._render_chart(lot, item_name=item_name)
+            has_chart = chart_png is not None
+
+            event_type = EventType.MID_LOT if is_mid else EventType.LOT
+            # canonical card payload shared by every channel: Discord renders the
+            # same structure through build_embed(), Telegram receives it verbatim
+            # via event.fields["card"] (title + ordered fields + single footer).
+            # Sharpened lots without enough own sale statistics get avg_price=None
+            # so the card never renders the stock (+0) price as their own average.
+            card_avg = avg
+            card = {
+                "card": True,
+                "title": LOT_CARD_TITLE,
+                "color": rarity_hex(lot.quality),
                 "icon_url": icon_url,
-                "item_name": item_name,
-                "quality": lot.quality,
-                "upgrade": lot.upgrade,
-                "price": lot.price,
-                "avg": avg,
-                "market_min": market_min,
-                "next_price": next_price,
-                "fee_pct": self.settings.fee_pct,
-                "db_records_count": db_records_count,
-                "no_db_sales": no_db_sales,
-                "base_avg_price": base_avg_price,
-                "has_chart": has_chart,
-            },
-            lot_signature=lot.signature,
-        )
-        self.metrics.inc("mid_level_hits" if is_mid else "lots_profitable")
-        await self.bus.publish(event)
-
-        if self.notifiers:
-            discord = next((n for n in self.notifiers if isinstance(n, DiscordNotifier)), None)
-            if discord is not None:
-                embed = discord.build_embed(
-                    lot,
+                "fields": build_lot_card_fields(
                     item_name=item_name,
-                    avg_price=card_avg,
+                    upgrade=lot.upgrade,
+                    quality=lot.quality,
+                    price=lot.price,
                     next_price=next_price,
-                    market_min=market_min,
-                    icon_url=icon_url,
+                    avg_price=card_avg,
+                    fee_pct=self.settings.fee_pct,
                     db_records_count=db_records_count,
-                    has_chart=chart_png is not None,
-                    detected_at=event.detected_at,
+                    has_own_avg=has_own_stats,
                     base_avg_price=base_avg_price,
-                )
-                await discord.enqueue(lot.signature, embed, event.detected_at, chart_png)
-            for notifier in self.notifiers:
-                if notifier is discord:
-                    continue
-                renderable = notifier.render_event(event, item_name=item_name)
-                await notifier.enqueue(lot.signature, renderable, event.detected_at, chart_png)
+                    no_db_sales=no_db_sales,
+                ),
+                "footer": footer_text(db_records_count, datetime.now(UTC)),
+            }
+            event = NotificationEvent(
+                event_type=event_type,
+                item_id=lot.item_id,
+                title=f"{'Промежуточная заточка' if is_mid else LOT_CARD_TITLE}",
+                fields={
+                    "card": card,
+                    "icon_url": icon_url,
+                    "item_name": item_name,
+                    "quality": lot.quality,
+                    "upgrade": lot.upgrade,
+                    "price": lot.price,
+                    "avg": avg,
+                    "market_min": market_min,
+                    "next_price": next_price,
+                    "fee_pct": self.settings.fee_pct,
+                    "db_records_count": db_records_count,
+                    "no_db_sales": no_db_sales,
+                    "base_avg_price": base_avg_price,
+                    "has_chart": has_chart,
+                },
+                lot_signature=lot.signature,
+            )
+            self.metrics.inc("mid_level_hits" if is_mid else "lots_profitable")
+            await self.bus.publish(event)
+
+            if self.notifiers:
+                discord = next((n for n in self.notifiers if isinstance(n, DiscordNotifier)), None)
+                if discord is not None:
+                    embed = discord.build_embed(
+                        lot,
+                        item_name=item_name,
+                        avg_price=card_avg,
+                        next_price=next_price,
+                        market_min=market_min,
+                        icon_url=icon_url,
+                        db_records_count=db_records_count,
+                        has_chart=chart_png is not None,
+                        detected_at=event.detected_at,
+                        base_avg_price=base_avg_price,
+                    )
+                    await discord.enqueue(lot.signature, embed, event.detected_at, chart_png)
+                for notifier in self.notifiers:
+                    if notifier is discord:
+                        continue
+                    renderable = notifier.render_event(event, item_name=item_name)
+                    await notifier.enqueue(lot.signature, renderable, event.detected_at, chart_png)
+        except BaseException:
+            with contextlib.suppress(Exception):
+                async with self.db.session() as rel_session:
+                    await SentLotsRepository(
+                        rel_session, cooldown_min=self.settings.notify_cooldown_min
+                    ).release(lot.signature, lot.content_signature)
+            raise
 
     def chart_title(self, item_name: str, quality: int, upgrade: int) -> str:
         """Human-readable chart title: ``Кристалл Изнанки • Исключительный (+15)``."""

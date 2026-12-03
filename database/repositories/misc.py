@@ -99,6 +99,11 @@ class SentLotsRepository:
         res = await self.session.execute(stmt)
         return bool(res.rowcount and res.rowcount > 0)
 
+    async def release(self, *signatures: str) -> None:
+        sigs = [s for s in signatures if s]
+        if sigs:
+            await self.session.execute(delete(SentLotRow).where(SentLotRow.signature.in_(sigs)))
+
 
     async def sent_set(self, signatures: Iterable[str]) -> set[str]:
         uniq = list({s for s in signatures if s})
