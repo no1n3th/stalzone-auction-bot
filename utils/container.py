@@ -61,6 +61,9 @@ class AppContainer:
     async def start(self, with_workers: bool = True) -> None:
         s = self.settings
         s.validate_api_credentials()
+        from utils.notify_card import set_default_timezone
+
+        set_default_timezone(s.timezone)
         await self.db.connect()
         self.started_at = time.time()
 

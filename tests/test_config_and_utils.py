@@ -294,3 +294,26 @@ def test_metrics_collector_lazily_registers_dynamic_counters() -> None:
     m = MetricsCollector(enabled=True)
     m.inc("worker_crash_x")
     assert b"stalzone_worker_crash_x" in m.render()
+
+
+async def test_container_start_applies_timezone_to_footer(tmp_path) -> None:
+    from datetime import UTC, datetime
+    from config.settings import Settings
+    from utils.container import AppContainer
+    from utils.notify_card import footer_text, set_default_timezone
+
+    s = Settings(
+        _env_file=None,
+        client_id="cid",
+        client_secret="csec",
+        timezone="UTC",
+        database_url=f"sqlite+aiosqlite:///{tmp_path / 't13.db'}",
+    )
+    c = AppContainer(s)
+    await c.start(with_workers=False)
+    try:
+        ft = footer_text(10, when=datetime(2026, 12, 1, 15, 0, tzinfo=UTC))
+        assert "UTC" in ft
+    finally:
+        await c.stop()
+        set_default_timezone("Europe/Moscow")
