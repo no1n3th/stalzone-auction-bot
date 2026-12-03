@@ -235,7 +235,9 @@ async def test_client_raises_on_unexpected_payload_shape() -> None:
 
     class FakeResp:
         status = 200
-        headers = {}
+
+        def __init__(self) -> None:
+            self.headers: dict[str, str] = {}
 
         def raise_for_status(self) -> None:
             pass

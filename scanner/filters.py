@@ -106,9 +106,9 @@ class DedupFilter(Filter):
     def check(self, lot: Lot, ctx: ScanContext) -> bool:
         if ctx.sent_checker is not None and ctx.sent_checker(lot.signature):
             return False
-        if ctx.content_sent_checker is not None and ctx.content_sent_checker(lot.content_signature):
-            return False
-        return True
+        return not (
+            ctx.content_sent_checker is not None and ctx.content_sent_checker(lot.content_signature)
+        )
 
 
 class SampleSizeFilter(Filter):
@@ -200,11 +200,9 @@ class ProfitFilter(Filter):
             target = avg_own if avg_own is not None else avg0
             if target is not None and profit_pct(target, lot.price, ctx.fee) >= threshold:
                 return True
-            if lot.price <= p_ref(
+            return lot.price <= p_ref(
                 avg0, ctx.fee, ctx.tier_threshold_for(lot.item_id, q, lot.price, 0)
-            ):
-                return True
-            return False
+            )
         # Sharpened lots WITH enough own sale statistics: judged ONLY by the
         # direct comparison against avg_own (the concrete (quality, upgrade)
         # average from the DB) and by the next live competitor of the very

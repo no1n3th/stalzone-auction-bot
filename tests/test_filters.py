@@ -381,11 +381,11 @@ class TestHardIsolationAndLossBan:
             market_min={(2, 0): 1_500_000.0},
             market_group={(2, 0): [1_500_000.0, 3_000_000.0]},
         )
-        l = lot(price=1_500_000.0)
+        test_lot = lot(price=1_500_000.0)
         from scanner.pricing import profit_pct
 
         assert profit_pct(1_420_000.0, 1_500_000.0, ctx.fee) == pytest.approx(-9.5, abs=1.0)
-        assert ProfitFilter().check(l, ctx) is False
+        assert ProfitFilter().check(test_lot, ctx) is False
 
     def test_plus15_below_tier_threshold_rejected(self):
         # +15 uses the 1.0x tier threshold; competitor profit below it fails

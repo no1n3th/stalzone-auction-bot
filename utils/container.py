@@ -285,7 +285,7 @@ class AppContainer:
     async def _drain_or_cancel(self, tasks: list[asyncio.Task], timeout: float) -> None:
         if not tasks:
             return
-        done, pending = await asyncio.wait(tasks, timeout=timeout)
+        _done, pending = await asyncio.wait(tasks, timeout=timeout)
         for task in pending:
             task.cancel()
         for task in tasks:

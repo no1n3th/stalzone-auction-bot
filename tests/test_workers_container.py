@@ -278,7 +278,7 @@ class TestChart:
             poly = ax.collections[0]
             assert poly.get_alpha() == pytest.approx(0.15)
             # current lot: bright dashed horizontal
-            hline = next(l for l in ax.lines if l.get_linestyle() == "--")
+            hline = next(line for line in ax.lines if line.get_linestyle() == "--")
             assert matplotlib.colors.to_hex(hline.get_color()).upper() == CURRENT_LOT_COLOR
         finally:
             plt.close(fig)
@@ -866,7 +866,7 @@ class TestItemsDbSyncT7T15:
 
         class FakeResp:
             status = 200
-            headers = {"ETag": "etag-trunc"}
+            headers: dict[str, str] = {"ETag": "etag-trunc"}
 
             def raise_for_status(self):
                 pass

@@ -33,6 +33,8 @@ def _new_canvas(figsize=(8, 4), dpi=110):
     return fig, fig.subplots()
 
 
+import itertools
+
 import matplotlib.ticker as mticker  # noqa: E402
 
 #: Stalzone dark palette
@@ -312,7 +314,7 @@ def render_price_chart(
             # turns into one giant grey rectangle spanning the whole plot
             # (live bug: single-day dumps rendered one screen-wide bar).
             if len(xs) > 1:
-                gaps = sorted(b - a for a, b in zip(xs, xs[1:], strict=False) if b > a)
+                gaps = sorted(b - a for a, b in itertools.pairwise(xs) if b > a)
                 step = gaps[len(gaps) // 2] if gaps else (xs[-1] - xs[0]) or 1.0
             else:
                 step = 1.0

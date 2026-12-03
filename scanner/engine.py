@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools as _functools
+import json
 import re
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import structlog
@@ -52,17 +55,13 @@ RARITY_PRIORITY: dict[int, int] = {3: 0, 4: 1, 2: 2, 5: 3, 1: 4, 0: 5}
 #: nor the synced GitHub tree knows the exact folder for an item id.
 DEFAULT_ICON_CATEGORY = "other_arts"
 
+
 #: Curated id -> sub-category map for the tracked artefacts, taken verbatim
 #: from the EXBO-Studio/stalzone-database tree
 #: (``global/icons/artefact/{sub}/{id}.png``). Used as the last-resort
 #: fallback in :meth:`AuctionScanner.resolve_icon_url` so even an item that
 #: is missing both from the registry config and from the synced items-db
 #: cache still gets its exact icon folder instead of a guaranteed-404 guess.
-import functools as _functools
-import json
-from pathlib import Path
-
-
 @_functools.lru_cache(maxsize=1)
 def _icon_category_map() -> dict[str, str]:
     path = Path(__file__).resolve().parent.parent / "config" / "icon_categories.json"
@@ -311,7 +310,10 @@ class AuctionScanner:
 
         ordered_lots = sorted(
             lots,
-            key=lambda l: (RARITY_PRIORITY.get(int(l.quality), 99), float(l.price)),
+            key=lambda item_lot: (
+                RARITY_PRIORITY.get(int(item_lot.quality), 99),
+                float(item_lot.price),
+            ),
         )
         for lot in ordered_lots:
             if not all(f.check(lot, ctx) for f in self.filters):
