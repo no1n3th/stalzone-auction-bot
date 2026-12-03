@@ -20,3 +20,6 @@ data/.heartbeat
 uv.lock
 
 *.bak
+code_dump.txt
+make_code_dump.ps1
+*.bak.*
