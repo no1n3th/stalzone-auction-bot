@@ -147,7 +147,7 @@ class NotificationRow(Base, TimestampMixin):
 
     id: Mapped[int] = mapped_column(BigId, primary_key=True, autoincrement=True)
     event_type: Mapped[str] = mapped_column(String(32))
-    item_id: Mapped[str] = mapped_column(String(32), default="", index=True)
+    item_id: Mapped[str] = mapped_column(String(32), default="")
     payload: Mapped[str] = mapped_column(Text, default="{}")
 
 
