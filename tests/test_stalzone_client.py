@@ -267,3 +267,19 @@ class TestItemIconResolution:
         assert keys["rn1z"] == "global/icons/artefact/gravity/RN1Z.png"
         assert all(not v.startswith("ru/icons/") for v in mapping.values())
         assert all(not v.startswith("global/icons/amulet/") for v in mapping.values())
+
+
+def test_build_items_from_zip_rejects_oversized_uncompressed_entry() -> None:
+    import io
+    import zipfile
+    import pytest
+    from api.client import StalzoneClient
+    from config.settings import Settings
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("repo-main/ru/items/artefact/bio/KVUn.json", "x" * (21 * 1024 * 1024))
+    s = Settings(_env_file=None, database_url="sqlite+aiosqlite:///:memory:")
+    client = StalzoneClient(s, None)  # type: ignore[arg-type]
+    with pytest.raises(RuntimeError, match="uncompressed size exceeds limit"):
+        client._build_items_from_zip(buf.getvalue(), {})

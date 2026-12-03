@@ -359,7 +359,14 @@ class StalzoneClient:
         except (zipfile.BadZipFile, OSError) as exc:
             log.warning("items_db_zip_invalid", error=str(exc))
             return 0
+        max_uncompressed_total = 1024 * 1024 * 1024
+        max_uncompressed_file = 20 * 1024 * 1024
         with zf:
+            infos = zf.infolist()
+            if sum(i.file_size for i in infos) > max_uncompressed_total or any(
+                i.file_size > max_uncompressed_file for i in infos
+            ):
+                raise RuntimeError("items_db zip uncompressed size exceeds limit")
             for name in zf.namelist():
                 # entries are prefixed with "<repo>-<ref>/"
                 _, _, rel = name.partition("/")
