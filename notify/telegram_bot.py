@@ -142,12 +142,14 @@ class TelegramNotifier(BaseNotifier):
         subscribers_provider: Callable[[], Awaitable[list[int]]] | None = None,
         rotator: ProxyRotator | None = None,
         bot_provider: Callable[[], Any] | None = None,
+        db: Any = None,
     ) -> None:
         self.settings = settings
         self.bot = bot
         self.bot_provider = bot_provider
         self.dlq_factory = dlq_factory
         self.subscribers_provider = subscribers_provider
+        self.db = db
         #: proxy-strategy rotator shared with TelegramBot (split routing);
         #: network errors switch to the next byedpi strategy + reconnect.
         self.rotator = rotator or ProxyRotator(
@@ -404,8 +406,7 @@ class TelegramNotifier(BaseNotifier):
         if self.subscribers_provider is None:
             return
         with contextlib.suppress(Exception):
-            db = getattr(self, "db", None)
-            if db is not None:
+            if self.db is not None:
                 from database.repositories.telegram import TelegramSubscriberRepository
                 async with db.session() as session:
                     await TelegramSubscriberRepository(session).remove(chat_id)
