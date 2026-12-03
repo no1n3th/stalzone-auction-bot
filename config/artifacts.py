@@ -1,3 +1,4 @@
+import re
 """Artifacts machine config: pydantic-validated, hot-reloadable (mtime polling).
 
 Liquidity tier system (5 tiers: S, A, B, C, D + fallback):
@@ -143,8 +144,8 @@ class ArtifactConfig(BaseModel, frozen=True):
     def _id_not_empty(cls, v: str) -> str:
         # Stalzone EXBO item ids are CASE-SENSITIVE: never normalize the case.
         v = v.strip()
-        if not v:
-            raise ValueError("item_id must not be empty")
+        if not v or not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", v):
+            raise ValueError("item_id must match [A-Za-z0-9_-]{1,32}")
         return v
 
     @field_validator("min_quality")

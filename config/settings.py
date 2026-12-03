@@ -7,6 +7,7 @@ from pydantic import SecretStr
 import json
 from functools import lru_cache
 from pathlib import Path
+from urllib.parse import quote
 from typing import Literal
 
 from pydantic import field_validator
@@ -272,11 +273,11 @@ class Settings(BaseSettings):
     # --- auction endpoint paths (region-prefixed, item ids are case-sensitive) ---
     def auction_lots_path(self, item_id: str) -> str:
         """Relative API path for the active lots of an item."""
-        return f"/{self.region}" + self.auction_lots_path_tpl.format(item=item_id)
+        return f"/{self.region}" + self.auction_lots_path_tpl.format(item=quote(item_id, safe=""))
 
     def auction_history_path(self, item_id: str) -> str:
         """Relative API path for the sales history of an item."""
-        return f"/{self.region}" + self.auction_history_path_tpl.format(item=item_id)
+        return f"/{self.region}" + self.auction_history_path_tpl.format(item=quote(item_id, safe=""))
 
 
 @lru_cache
