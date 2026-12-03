@@ -12,7 +12,7 @@ import structlog
 
 from analytics.analytics import AnalyticsEngine
 from analytics.seasonality import SeasonEngine
-from api.client import StalcraftClient, load_items_db_cache, load_items_db_full
+from api.client import StalzoneClient, load_items_db_cache, load_items_db_full
 from config.artifacts import ArtifactRegistry
 from config.seasons import SeasonRegistry
 from config.settings import Settings
@@ -41,7 +41,7 @@ class AppContainer:
         self.stop_event = asyncio.Event()
         self.started_at: float = time.time()
         self.session: aiohttp.ClientSession | None = None
-        self.client: StalcraftClient | None = None
+        self.client: StalzoneClient | None = None
         #: active notification channels (discord and/or telegram)
         self.notifiers: list[BaseNotifier] = []
         self.bus: NotificationBus | None = None
@@ -87,7 +87,7 @@ class AppContainer:
             refill_rate=s.rate_limit_capacity / s.rate_limit_window_sec,
         )
         breaker = CircuitBreaker("stalzone_api", failure_threshold=5, recovery_timeout=30.0)
-        self.client = StalcraftClient(s, self.session, self.rate_limiter, breaker)
+        self.client = StalzoneClient(s, self.session, self.rate_limiter, breaker)
 
         self.bus = NotificationBus(self.db)
 

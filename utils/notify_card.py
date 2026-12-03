@@ -406,17 +406,17 @@ def build_lot_card_fields(
     ]
 
 
+_CONFIGURED_TZ: str | None = None
+
+
+def set_default_timezone(tz: str) -> None:
+    global _CONFIGURED_TZ
+    _CONFIGURED_TZ = str(tz or "").strip() or None
+
+
 def display_tz() -> ZoneInfo:
     """Card display timezone from settings (default ``Europe/Moscow``)."""
-    name = DEFAULT_DISPLAY_TZ
-    try:
-        from config.settings import Settings
-
-        candidate = str(Settings(_env_file=None).timezone or "").strip()
-        if candidate:
-            name = candidate
-    except Exception:
-        pass
+    name = _CONFIGURED_TZ or DEFAULT_DISPLAY_TZ
     try:
         return ZoneInfo(name)
     except Exception:
