@@ -383,12 +383,13 @@ class HistoryRepository:
         for (quality, upgrade), avg in cache.items():
             by_quality.setdefault(quality, {})[upgrade] = avg
         for quality, levels in by_quality.items():
-            for upgrade, avg in list(levels.items()):
-                higher = [v for u, v in levels.items() if u > upgrade]
-                if higher:
-                    cap = min(higher)
-                    if avg > cap:
-                        cache[(quality, upgrade)] = cap
+            running: float | None = None
+            for upgrade in sorted(levels, reverse=True):
+                avg = levels[upgrade]
+                if running is not None and avg > running:
+                    avg = running
+                    cache[(quality, upgrade)] = avg
+                running = avg if running is None else min(running, avg)
         return cache
 
     async def window_avg(

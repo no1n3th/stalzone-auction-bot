@@ -108,3 +108,51 @@ class TestMidLevels:
         assert mid_level_profitable(
             2, 105.0, p_ref_0=100.0, p_ref_15=None, min_15_price=None, low_mult=1.10
         )
+
+
+async def test_price_cache_monotonic_cap_independent_of_insert_order(session_factory) -> None:
+    from datetime import UTC, datetime, timedelta
+    from database.repositories.history import HistoryRepository
+
+    base = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
+    async with session_factory() as ses:
+        repo = HistoryRepository(ses)
+        # Insert in ascending order 13 -> 14 -> 15 so SELECT ORDER BY created_at ASC yields 13, 14, 15
+        for idx, (upg, price) in enumerate([(13, 500.0), (14, 400.0), (15, 300.0)]):
+            await repo.bulk_insert(
+                [
+                    {
+                        "item_id": "t2_item",
+                        "quality": 2,
+                        "upgrade": upg,
+                        "price": price,
+                        "amount": 1,
+                        "source": "history",
+                        "created_at": base + timedelta(minutes=idx),
+                    }
+                ]
+            )
+        await ses.commit()
+        c_asc = await repo.get_price_cache("t2_item")
+
+    async with session_factory() as ses:
+        repo = HistoryRepository(ses)
+        # Insert in descending order 15 -> 14 -> 13
+        for idx, (upg, price) in enumerate([(15, 300.0), (14, 400.0), (13, 500.0)]):
+            await repo.bulk_insert(
+                [
+                    {
+                        "item_id": "t2_item_desc",
+                        "quality": 2,
+                        "upgrade": upg,
+                        "price": price,
+                        "amount": 1,
+                        "source": "history",
+                        "created_at": base + timedelta(minutes=idx),
+                    }
+                ]
+            )
+        await ses.commit()
+        c_desc = await repo.get_price_cache("t2_item_desc")
+
+    assert c_asc == c_desc == {(2, 13): 300.0, (2, 14): 300.0, (2, 15): 300.0}
