@@ -928,7 +928,7 @@ class TestSchedulerAndTgPruneT12T13:
         active = {"hot1"}
         sched = WeightedScheduler(
             reg,
-            base_interval=15.0,
+            base_interval=0.5,
             hot_poll_interval_sec=5.0,
             cold_poll_interval_sec=60.0,
             activity_provider=lambda iid: iid in active,
