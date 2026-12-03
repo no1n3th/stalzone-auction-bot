@@ -831,3 +831,47 @@ class TestItemsDbSyncT7T15:
         assert count == 1
         assert new_ids == []
         assert not dest.with_suffix(".sha.json").exists()
+
+
+class TestDLQPoisonT8:
+    async def test_poison_payload_abandoned_after_max_attempts(self, session_factory) -> None:
+        from database.repositories.misc import DLQRepository
+        from scanner.workers import MAX_DLQ_ATTEMPTS, dlq_replay_worker
+
+        async with session_factory() as ses:
+            repo = DLQRepository(ses)
+            row = await repo.add("telegram", {"text": "poison"})
+            row.attempts = MAX_DLQ_ATTEMPTS
+            await ses.commit()
+
+        class FakeDB:
+            def session(self):
+                factory = session_factory
+                class _CM:
+                    async def __aenter__(self):
+                        self.s = factory()
+                        return self.s
+                    async def __aexit__(self, *a):
+                        await self.s.commit()
+                        await self.s.close()
+                        return False
+                return _CM()
+
+        replay_called = 0
+        class FakeNotifier:
+            channel = "telegram"
+            async def replay_dlq(self, payloads):
+                nonlocal replay_called
+                replay_called += 1
+                return 0, 1
+
+        stop = asyncio.Event()
+        container = SimpleNamespace(db=FakeDB(), notifiers=[FakeNotifier()])
+        task = asyncio.create_task(dlq_replay_worker(container, stop))
+        await asyncio.sleep(0.2)
+        stop.set()
+        await task
+
+        assert replay_called == 0
+        async with session_factory() as ses:
+            assert await DLQRepository(ses).count_pending() == 0

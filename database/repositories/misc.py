@@ -7,7 +7,7 @@ from collections.abc import Iterable, Set as ABSet
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -163,17 +163,26 @@ class DLQRepository:
         return list(rows)
 
     async def mark_retry(self, row_id: int, backoff_sec: float) -> None:
-        row = await self.session.get(DLQRow, row_id)
-        if row is not None:
-            row.attempts += 1
-            row.next_retry_at = _utcnow() + timedelta(seconds=backoff_sec)
-            await self.session.flush()
+        await self.session.execute(
+            update(DLQRow)
+            .where(DLQRow.id == row_id)
+            .values(
+                attempts=DLQRow.attempts + 1,
+                next_retry_at=_utcnow() + timedelta(seconds=backoff_sec),
+            )
+        )
 
     async def mark_done(self, row_id: int) -> None:
-        row = await self.session.get(DLQRow, row_id)
-        if row is not None:
-            row.done = True
-            await self.session.flush()
+        await self.session.execute(
+            update(DLQRow).where(DLQRow.id == row_id).values(done=True)
+        )
+
+    async def cleanup_done(self, older_than_hours: int = 48) -> int:
+        cutoff = _utcnow() - timedelta(hours=older_than_hours)
+        res = await self.session.execute(
+            delete(DLQRow).where(DLQRow.done.is_(True), DLQRow.created_at < cutoff)
+        )
+        return int(getattr(res, "rowcount", 0) or 0)
 
     async def count_pending(self) -> int:
         return int(

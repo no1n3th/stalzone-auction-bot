@@ -286,6 +286,7 @@ async def retention_worker(container: Any, stop: asyncio.Event) -> None:
                 pruned = await repo.prune_older_than(settings.history_retention_days)
                 sent_repo = SentLotsRepository(session, cooldown_min=settings.notify_cooldown_min)
                 await sent_repo.cleanup(48)
+                await DLQRepository(session).cleanup_done(48)
             log.info("retention_done", rolled=rolled, pruned=pruned)
         except Exception as exc:
             log.warning("retention_failed", error=str(exc))
@@ -505,6 +506,9 @@ def _hot_register_new_items(container: Any, new_ids: list[str]) -> None:
     log.info("new_items_hot_tracked", count=len(added), items=added[:20])
 
 
+MAX_DLQ_ATTEMPTS = 10
+
+
 async def dlq_replay_worker(container: Any, stop: asyncio.Event) -> None:
     while not stop.is_set():
         try:
@@ -513,6 +517,16 @@ async def dlq_replay_worker(container: Any, stop: asyncio.Event) -> None:
                     repo = DLQRepository(session)
                     due = await repo.due(limit=10)
                 for row in due:
+                    if row.attempts >= MAX_DLQ_ATTEMPTS:
+                        log.error(
+                            "dlq_poison_abandoned",
+                            id=row.id,
+                            channel=row.channel,
+                            attempts=row.attempts,
+                        )
+                        async with container.db.session() as session:
+                            await DLQRepository(session).mark_done(row.id)
+                        continue
                     payload = row.payload
                     notifier = next(
                         (n for n in container.notifiers if n.channel == row.channel), None
