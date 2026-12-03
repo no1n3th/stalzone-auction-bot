@@ -207,8 +207,17 @@ async def meta_monitor_worker(container: Any, stop: asyncio.Event) -> None:
             if stop.is_set():
                 break
             seasonal = container.seasons.is_seasonal(art.item_id)
-            for upgrade in art.upgrades:
-                for quality in range(art.effective_min_quality, 6):
+            observed_pairs: set[tuple[int, int]] = set()
+            for lot in (container.scanner.market_lots.get(art.item_id) or []):
+                if lot.quality >= art.effective_min_quality:
+                    observed_pairs.add((lot.quality, lot.upgrade))
+            for upg in art.upgrades:
+                for qlt in range(art.effective_min_quality, 6):
+                    observed_pairs.add((qlt, upg))
+            for quality, upgrade in sorted(observed_pairs):
+                if await provider.window_count(art.item_id, quality, upgrade, hours=thresholds.dump_window_hours) <= 0:
+                    continue
+                if True:
                     try:
                         if seasonal:
                             # dump on seasonal item -> separate 'seasonal drop' type
