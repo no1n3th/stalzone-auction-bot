@@ -15,6 +15,7 @@ days, otherwise ``%d.%m``) and caps tick count so labels never duplicate.
 from __future__ import annotations
 
 import io
+import itertools
 import math
 from datetime import UTC, datetime
 
@@ -32,8 +33,6 @@ def _new_canvas(figsize=(8, 4), dpi=110):
     FigureCanvasAgg(fig)
     return fig, fig.subplots()
 
-
-import itertools
 
 import matplotlib.ticker as mticker  # noqa: E402
 

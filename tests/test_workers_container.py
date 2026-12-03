@@ -171,7 +171,7 @@ class TestChart:
         from utils.chart import render_price_chart
 
         same_day = [
-            ("2026-11-30 %02d:%02d:00" % (h, m), 30_000_000.0 + h, 1)
+            (f"2026-11-30 {h:02d}:{m:02d}:00", 30_000_000.0 + h, 1)
             for h, m in [(8, 0), (8, 5), (8, 10), (8, 15), (8, 20)]
         ]
         assert render_price_chart("t", same_day, 29_999_000.0) is None
@@ -866,7 +866,9 @@ class TestItemsDbSyncT7T15:
 
         class FakeResp:
             status = 200
-            headers: dict[str, str] = {"ETag": "etag-trunc"}
+
+            def __init__(self) -> None:
+                self.headers = {"ETag": "etag-trunc"}
 
             def raise_for_status(self):
                 pass

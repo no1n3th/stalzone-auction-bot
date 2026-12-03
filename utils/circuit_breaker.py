@@ -148,10 +148,13 @@ class CircuitBreaker:
             self._half_open_successes = 0
             self._half_open_since = now
             self._notify()
-        if self._state == CircuitState.HALF_OPEN and self._half_open_since > 0.0:
-            if (now - self._half_open_since) > self.recovery_timeout:
-                self._half_open_in_flight = 0
-                self._half_open_since = now
+        if (
+            self._state == CircuitState.HALF_OPEN
+            and self._half_open_since > 0.0
+            and (now - self._half_open_since) > self.recovery_timeout
+        ):
+            self._half_open_in_flight = 0
+            self._half_open_since = now
         if self._half_open_in_flight >= max(1, self.half_open_max_calls):
             return False
         self._half_open_in_flight += 1
