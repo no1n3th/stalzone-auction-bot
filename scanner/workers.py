@@ -168,14 +168,14 @@ class _ConfigSeasonStateStore:
 
 async def _publish_events(container: Any, events: list[NotificationEvent]) -> None:
     """Persist to the bus, then fan out to every active notifier channel."""
-    from database.repositories.misc import NotificationRepository
+    from database.repositories.misc import NotificationLogRepository
     from utils.fanout import publish_and_fanout
 
     db = getattr(container, "db", None)
     for event in events:
         if db is not None and event.item_id:
             async with db.session() as session:
-                if await NotificationRepository(session).count_since(
+                if await NotificationLogRepository(session).count_since(
                     event.event_type.value, event.item_id, minutes=180
                 ) > 0:
                     continue

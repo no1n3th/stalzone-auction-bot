@@ -521,11 +521,11 @@ class AuctionScanner:
                 self.preseason_provider, item_id, quality, upgrade, price
             )
             if event is not None:
-                from database.repositories.misc import NotificationRepository
+                from database.repositories.misc import NotificationLogRepository
                 from utils.fanout import publish_and_fanout
 
                 async with self.db.session() as session:
-                    if await NotificationRepository(session).count_since(
+                    if await NotificationLogRepository(session).count_since(
                         event.event_type.value, item_id, minutes=180
                     ) > 0:
                         continue
