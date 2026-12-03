@@ -1135,8 +1135,8 @@ async def test_publish_events_suppresses_meta_duplicates_within_cooldown(session
     db = FakeDB()
     bus = NotificationBus(db)
     container = SimpleNamespace(db=db, bus=bus, notifiers=[], item_names={"y5vw": "????????"})
-    ev = NotificationEvent(event_type=EventType.META_DUMP, item_id="y5vw", title="Dump")
+    ev = NotificationEvent(event_type=EventType.DUMP, item_id="y5vw", title="Dump")
     await _publish_events(container, [ev])
     await _publish_events(container, [ev])
     async with session_factory() as ses:
-        assert await NotificationsRepository(ses).count_since(EventType.META_DUMP.value, "y5vw", minutes=180) == 1
+        assert await NotificationsRepository(ses).count_since(EventType.DUMP.value, "y5vw", minutes=180) == 1

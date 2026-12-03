@@ -232,8 +232,8 @@ async def test_client_raises_on_unexpected_payload_shape() -> None:
         headers = {}
         def raise_for_status(self) -> None:
             pass
-        async def text(self):
-            return '{"error": "maintenance"}'
+        async def json(self):
+            return {"error": "maintenance"}
         async def __aenter__(self):
             return self
         async def __aexit__(self, *a):
