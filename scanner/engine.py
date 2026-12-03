@@ -60,6 +60,8 @@ DEFAULT_ICON_CATEGORY = "other_arts"
 #: is missing both from the registry config and from the synced items-db
 #: cache still gets its exact icon folder instead of a guaranteed-404 guess.
 import functools as _functools
+import json
+from pathlib import Path
 
 
 @_functools.lru_cache(maxsize=1)

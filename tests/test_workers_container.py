@@ -969,13 +969,13 @@ class TestSchedulerAndTgPruneT12T13:
 
 
 class TestP3HardeningT16ToT20:
-    def test_run_migrations_does_not_mutate_os_environ(self, tmp_path, monkeypatch) -> None:
+    async def test_run_migrations_does_not_mutate_os_environ(self, tmp_path, monkeypatch) -> None:
         import os
         from database.engine import Database
 
         monkeypatch.delenv("DATABASE_URL", raising=False)
         db_file = tmp_path / "t16.db"
-        Database._run_migrations(f"sqlite:///{db_file.as_posix()}")
+        await asyncio.to_thread(Database._run_migrations, f"sqlite+aiosqlite:///{db_file.as_posix()}")
         assert "DATABASE_URL" not in os.environ
 
     def test_icon_category_map_loads_from_json(self) -> None:
