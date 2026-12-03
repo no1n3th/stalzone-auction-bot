@@ -19,6 +19,9 @@ target_metadata = Base.metadata
 
 
 def _url() -> str:
+    cfg_url = config.get_main_option("sqlalchemy.url")
+    if cfg_url and not cfg_url.startswith("driver://"):
+        return cfg_url
     url = os.environ.get("DATABASE_URL")
     if url:
         return url

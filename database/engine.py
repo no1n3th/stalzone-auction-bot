@@ -81,9 +81,9 @@ class Database:
 
     @staticmethod
     def _run_migrations(dsn: str) -> None:
-        os.environ["DATABASE_URL"] = dsn
         cfg = AlembicConfig(str(Path(__file__).resolve().parent.parent / "alembic.ini"))
         cfg.attributes["configure_logger"] = False
+        cfg.set_main_option("sqlalchemy.url", dsn.replace("%", "%%"))
         command.upgrade(cfg, "head")
 
     @asynccontextmanager
