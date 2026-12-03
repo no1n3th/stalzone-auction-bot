@@ -912,3 +912,57 @@ class TestHeartbeatReadinessT11:
 
         await scheduler_loop(sched2, budget_ok, ok_scan, batch_size=1, stop_event=stop2)
         assert hb.exists()
+
+
+class TestSchedulerAndTgPruneT12T13:
+    def test_hot_cold_scheduler_effective_interval(self, tmp_path) -> None:
+        from config.artifacts import ArtifactConfig, ArtifactRegistry
+        from scanner.scheduler import WeightedScheduler
+
+        (tmp_path / "artifacts.yaml").write_text("artifacts: []\n", encoding="utf-8")
+        reg = ArtifactRegistry(tmp_path / "artifacts.yaml")
+        art_hot = ArtifactConfig(item_id="hot1", name="Hot", category="liquid", profit_threshold_pct=15.0)
+        art_cold = ArtifactConfig(item_id="cold1", name="Cold", category="liquid", profit_threshold_pct=15.0)
+        reg.add(art_hot)
+        reg.add(art_cold)
+        active = {"hot1"}
+        sched = WeightedScheduler(
+            reg,
+            base_interval=15.0,
+            hot_poll_interval_sec=5.0,
+            cold_poll_interval_sec=60.0,
+            activity_provider=lambda iid: iid in active,
+        )
+        assert sched.effective_interval(art_hot) == 5.0
+        assert sched.effective_interval(art_cold) >= 15.0
+
+    async def test_prune_blocked_chat_removes_subscriber_from_db(self, session_factory) -> None:
+        from config.settings import Settings
+        from database.repositories.telegram import TelegramSubscriberRepository
+        from notify.telegram_bot import TelegramNotifier
+
+        async with session_factory() as ses:
+            await TelegramSubscriberRepository(ses).add(999111)
+            await ses.commit()
+
+        class FakeDB:
+            def session(self):
+                factory = session_factory
+                class _CM:
+                    async def __aenter__(self):
+                        self.s = factory()
+                        return self.s
+                    async def __aexit__(self, *a):
+                        await self.s.commit()
+                        await self.s.close()
+                        return False
+                return _CM()
+
+        async def provider() -> list[int]:
+            async with session_factory() as ses:
+                return await TelegramSubscriberRepository(ses).list_chat_ids()
+
+        s = Settings(_env_file=None, database_url="sqlite+aiosqlite:///:memory:")
+        notifier = TelegramNotifier(s, subscribers_provider=provider, db=FakeDB())
+        await notifier._prune_blocked_chat(999111)
+        assert 999111 not in await notifier.targets()

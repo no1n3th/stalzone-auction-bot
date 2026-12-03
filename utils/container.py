@@ -111,6 +111,7 @@ class AppContainer:
                 dlq_factory=dlq_factory,
                 subscribers_provider=self._telegram_subscribers,
                 bot_provider=lambda: self.telegram_bot.bot if self.telegram_bot is not None else None,
+                db=self.db,
             )
             self.notifiers.append(notifier)
         else:
@@ -143,6 +144,9 @@ class AppContainer:
             base_interval=s.liquid_interval_sec,
             illiquid_mult=s.illiquid_interval_multiplier,
             illiquid_default_weight=s.illiquid_default_weight,
+            hot_poll_interval_sec=s.hot_poll_interval_sec,
+            cold_poll_interval_sec=s.cold_poll_interval_sec,
+            activity_provider=lambda iid: bool(self.scanner.market_lots.get(iid)),
         )
 
         if s.telegram_bot_token.get_secret_value():

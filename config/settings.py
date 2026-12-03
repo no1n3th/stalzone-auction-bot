@@ -113,7 +113,9 @@ class Settings(BaseSettings):
     notify_send_interval_sec: float = 2.0
     notify_queue_size: int = 1000
     chart_enabled: bool = True
-    hot_poll_interval_sec: float = 2.0  # adaptive polling: items with active lots
+    # Trade-off: 2.0s across ~62 liquid items (~1860 req/min) exhausts the 400 req/min
+    # API budget and flattens tier weights; 5.0s keeps adaptive polling within budget.
+    hot_poll_interval_sec: float = 5.0  # adaptive polling: items with active lots
     cold_poll_interval_sec: float = 30.0  # adaptive polling: zero-lot items
     items_sync_interval_sec: int = 300  # stalzone-database new-item check period
     auto_track_new_items: bool = True  # hot-reload new items into the scanner
