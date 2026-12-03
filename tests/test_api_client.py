@@ -7,7 +7,7 @@ import asyncio
 import pytest
 
 from api.client import (
-    StalcraftClient,
+    StalzoneClient,
     TokenInvalidError,
     load_items_db_cache,
 )
@@ -54,7 +54,7 @@ class FakeSession:
         return self.gets.pop(0)
 
 
-def make_client(session, **over) -> StalcraftClient:
+def make_client(session, **over) -> StalzoneClient:
     settings = Settings(
         _env_file=None,
         database_url="sqlite+aiosqlite:///:memory:",
@@ -63,7 +63,7 @@ def make_client(session, **over) -> StalcraftClient:
         api_max_retries=2,
         **over,
     )
-    return StalcraftClient(settings, session)
+    return StalzoneClient(settings, session)
 
 
 class TestSecretAuth:
@@ -162,7 +162,7 @@ class TestGetJson:
             _env_file=None,
             database_url="sqlite+aiosqlite:///:memory:", client_id="i", client_secret="s"
         )
-        client = StalcraftClient(settings, s, breaker=breaker)
+        client = StalzoneClient(settings, s, breaker=breaker)
         with pytest.raises(RuntimeError, match="circuit"):
             await client.get_lots("y5vw")
 
@@ -178,7 +178,7 @@ class TestGetJson:
             _env_file=None,
             database_url="sqlite+aiosqlite:///:memory:", client_id="i", client_secret="s"
         )
-        client = StalcraftClient(settings, s, rate_limiter=limiter)
+        client = StalzoneClient(settings, s, rate_limiter=limiter)
         await client.get_lots("y5vw")
         await limiter.update_from_headers({"x-ratelimit-remaining": "10"})
         assert limiter.available <= 10.1

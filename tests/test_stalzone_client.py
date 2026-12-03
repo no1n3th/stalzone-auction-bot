@@ -10,7 +10,7 @@ import pytest
 from api.client import (
     GITHUB_TREE_API,
     ITEMS_DB_RAW_BASE,
-    StalcraftClient,
+    StalzoneClient,
     TokenInvalidError,
     _extract_item_name,
 )
@@ -82,7 +82,7 @@ class TestSecretAuth:
     async def test_secret_headers_no_token_request(self) -> None:
         s = make_settings(auth_method="secret")
         session = FakeSession([FakeResp(200, {"lots": []})])
-        client = StalcraftClient(s, session)  # type: ignore[arg-type]
+        client = StalzoneClient(s, session)  # type: ignore[arg-type]
         await client.get_lots("KVUn")
         assert session.post_calls == []  # no OAuth token fetch
         sent = session.get_calls[0]["headers"]
@@ -94,7 +94,7 @@ class TestSecretAuth:
         s = make_settings(auth_method="token")
         token_resp = FakeResp(200, {"access_token": "tok123", "expires_in": 3600})
         session = FakeSession([FakeResp(200, {"lots": []})], post_resp=token_resp)
-        client = StalcraftClient(s, session)  # type: ignore[arg-type]
+        client = StalzoneClient(s, session)  # type: ignore[arg-type]
         await client.get_lots("KVUn")
         assert session.post_calls[0]["data"]["scope"] == ""
         assert session.post_calls[0]["data"]["grant_type"] == "client_credentials"
@@ -103,7 +103,7 @@ class TestSecretAuth:
     async def test_fatal_401_raises_token_invalid(self) -> None:
         s = make_settings()
         session = FakeSession([FakeResp(401), FakeResp(200, {"lots": []})])
-        client = StalcraftClient(s, session)  # type: ignore[arg-type]
+        client = StalzoneClient(s, session)  # type: ignore[arg-type]
         with pytest.raises(TokenInvalidError):
             await client.get_lots("KVUn")
         # exactly one request: no refetch/retry on 401
@@ -114,7 +114,7 @@ class TestSecretAuth:
         session = FakeSession(
             [FakeResp(429, headers={"Retry-After": "0"}), FakeResp(200, {"lots": [{"id": 1}]})]
         )
-        client = StalcraftClient(s, session)  # type: ignore[arg-type]
+        client = StalzoneClient(s, session)  # type: ignore[arg-type]
         lots = await client.get_lots("KVUn")
         assert lots == [{"id": 1}]
         assert len(session.get_calls) == 2
@@ -124,7 +124,7 @@ class TestEndpointsAndParsing:
     async def test_region_prefixed_case_sensitive_paths(self) -> None:
         s = make_settings(region="RU")
         session = FakeSession([FakeResp(200, []), FakeResp(200, [])])
-        client = StalcraftClient(s, session)  # type: ignore[arg-type]
+        client = StalzoneClient(s, session)  # type: ignore[arg-type]
         await client.get_lots("KVUn")
         await client.get_history("M14Compensator")
         assert session.get_calls[0]["url"].endswith("/RU/auction/KVUn/lots")
@@ -138,7 +138,7 @@ class TestEndpointsAndParsing:
                 FakeResp(200, {"prices": [{"price": 10}]}),
             ]
         )
-        client = StalcraftClient(s, session)  # type: ignore[arg-type]
+        client = StalzoneClient(s, session)  # type: ignore[arg-type]
         assert await client.get_lots("x") == [{"lot_id": 1}]
         assert await client.get_history("x") == [{"price": 10}]
 
@@ -163,7 +163,7 @@ class TestItemsDbSync:
                 FakeResp(200, item_b),
             ]
         )
-        client = StalcraftClient(s, session)  # type: ignore[arg-type]
+        client = StalzoneClient(s, session)  # type: ignore[arg-type]
         dest = tmp_path / "items_db.json"
         sha_file = tmp_path / "sha.json"
         result = await client.sync_items_db(dest, sha_cache_path=sha_file)
@@ -193,12 +193,12 @@ class TestItemsDbSync:
         dest = tmp_path / "items_db.json"
         sha_file = tmp_path / "sha.json"
         session1 = FakeSession([FakeResp(200, tree), FakeResp(200, item)])
-        client = StalcraftClient(s, session1)  # type: ignore[arg-type]
+        client = StalzoneClient(s, session1)  # type: ignore[arg-type]
         count1, new1 = await client.sync_items_db(dest, sha_cache_path=sha_file)
         assert count1 == 1 and new1 == ["KVUn"]
         # second run: only the tree request, blob download skipped
         session2 = FakeSession([FakeResp(200, tree)])
-        client2 = StalcraftClient(s, session2)  # type: ignore[arg-type]
+        client2 = StalzoneClient(s, session2)  # type: ignore[arg-type]
         count2, new2 = await client2.sync_items_db(dest, sha_cache_path=sha_file)
         assert count2 == 1
         assert new2 == []  # no new items on an unchanged tree
@@ -209,7 +209,7 @@ class TestItemsDbSync:
         dest = tmp_path / "items_db.json"
         dest.write_text(json.dumps({"OldItem": {"name": "old"}}), encoding="utf-8")
         session = FakeSession([FakeResp(403)])
-        client = StalcraftClient(s, session)  # type: ignore[arg-type]
+        client = StalzoneClient(s, session)  # type: ignore[arg-type]
         count, new_ids = await client.sync_items_db(dest, sha_cache_path=tmp_path / "sha.json")
         assert count == 1
         assert new_ids == []
@@ -239,7 +239,7 @@ class TestItemIconResolution:
         }
         item = {"name": {"lines": {"ru": "Солнце"}}}
         session = FakeSession([FakeResp(200, tree), FakeResp(200, item)])
-        client = StalcraftClient(s, session)  # type: ignore[arg-type]
+        client = StalzoneClient(s, session)  # type: ignore[arg-type]
         dest = tmp_path / "items_db.json"
         count, new_ids = await client.sync_items_db(dest, sha_cache_path=tmp_path / "sha.json")
         assert count == 1 and new_ids == ["Y5VW"]
@@ -261,7 +261,7 @@ class TestItemIconResolution:
                 {"path": "global/icons/amulet/legacy.png", "type": "blob"},
             ]
         }
-        mapping = StalcraftClient.build_artefact_icon_map(tree["tree"])
+        mapping = StalzoneClient.build_artefact_icon_map(tree["tree"])
         keys = {k.lower(): v for k, v in mapping.items()}
         assert keys["moroz"] == "global/icons/artefact/thermal/mOrOz.png"
         assert keys["rn1z"] == "global/icons/artefact/gravity/RN1Z.png"

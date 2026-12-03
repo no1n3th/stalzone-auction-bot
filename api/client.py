@@ -89,7 +89,7 @@ def _atomic_write_json(dest: Path, data: Any) -> None:
     _atomic_write_text(dest, json.dumps(data, ensure_ascii=False, separators=(",", ":")))
 
 
-class StalcraftClient:
+class StalzoneClient:
     """Stalzone auction API client (kept under the historical class name)."""
 
     def __init__(
@@ -363,7 +363,7 @@ class StalcraftClient:
             for name in zf.namelist():
                 # entries are prefixed with "<repo>-<ref>/"
                 _, _, rel = name.partition("/")
-                parsed = StalcraftClient._parse_tree_entry(rel)
+                parsed = StalzoneClient._parse_tree_entry(rel)
                 if parsed is None:
                     continue
                 item_id, category_path = parsed
@@ -373,7 +373,7 @@ class StalcraftClient:
                     continue
                 if not isinstance(item, dict):
                     continue
-                icon_category = StalcraftClient._item_icon_category(
+                icon_category = StalzoneClient._item_icon_category(
                     item_id, category_path, icons
                 )
                 icon_path = _resolve_icon_path(icons, item_id)
