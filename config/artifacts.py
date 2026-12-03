@@ -1,4 +1,3 @@
-import re
 """Artifacts machine config: pydantic-validated, hot-reloadable (mtime polling).
 
 Liquidity tier system (5 tiers: S, A, B, C, D + fallback):
@@ -17,6 +16,8 @@ Liquidity tier system (5 tiers: S, A, B, C, D + fallback):
 """
 
 from __future__ import annotations
+
+import re
 
 import os
 from pathlib import Path
