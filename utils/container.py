@@ -58,6 +58,7 @@ class AppContainer:
         self.telegram_bot: TelegramBot | None = None
         self.worker_tasks: list[asyncio.Task[None]] = []
         self._dlq_factory: Any = None
+        self._started_ok: bool = False
 
     async def start(self, with_workers: bool = True) -> None:
         s = self.settings
@@ -200,6 +201,7 @@ class AppContainer:
                     await notifier.enqueue(sig, renderable, online_event.detected_at)
                 except Exception as exc:
                     log.warning("online_notify_failed", channel=getattr(notifier, "channel", "?"), error=str(exc))
+        self._started_ok = True
 
     async def _telegram_subscribers(self) -> list[int]:
         """Fetch subscribed chat ids from the DB (used by TelegramNotifier)."""
@@ -286,7 +288,10 @@ class AppContainer:
                 await task
 
     async def stop(self) -> None:
-        log.info("bot_stopped", reason="graceful_shutdown")
+        if self._started_ok:
+            log.info("bot_stopped", reason="graceful_shutdown")
+        else:
+            log.warning("bot_start_failed", reason="startup_aborted")
         self.stop_event.set()
         scanners = [t for t in self.worker_tasks if t.get_name() == "scheduler"]
         senders = [t for t in self.worker_tasks if t.get_name().endswith("_sender")]
