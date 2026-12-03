@@ -1109,7 +1109,7 @@ async def test_publish_events_suppresses_meta_duplicates_within_cooldown(session
     from types import SimpleNamespace
     from database.repositories.misc import NotificationsRepository
     from models.events import EventType, NotificationEvent
-    from notify.bus import NotificationBus
+    from models.events import NotificationBus
     from scanner.workers import _publish_events
 
     class FakeDB:
