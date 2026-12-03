@@ -755,3 +755,79 @@ def test_hot_register_new_items_filters_only_artefacts(tmp_path) -> None:
     )
     _hot_register_new_items(container, ["Water", "KVUn", "bad/id"])
     assert reg.ids() == ["KVUn"]
+
+
+class TestItemsDbSyncT7T15:
+    async def test_failed_blob_download_does_not_persist_sha(self, tmp_path) -> None:
+        import json
+        from api.client import StalcraftClient
+        from config.settings import Settings
+
+        dest = tmp_path / "items_db.json"
+        sha_file = dest.with_suffix(".sha.json")
+        s = Settings(_env_file=None, database_url="sqlite+aiosqlite:///:memory:", items_db_path=str(dest))
+
+        class FakeResp:
+            def __init__(self, status: int, payload=None, headers=None):
+                self.status = status
+                self._payload = payload
+                self.headers = headers or {}
+            def raise_for_status(self):
+                if self.status >= 400:
+                    raise RuntimeError(f"HTTP {self.status}")
+            async def json(self, **_kw):
+                return self._payload
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *a):
+                return False
+
+        class FakeSession:
+            def get(self, url, **_kw):
+                if "git/trees" in url:
+                    return FakeResp(
+                        200,
+                        {"truncated": False, "tree": [{"type": "blob", "path": "ru/items/artefact/bio/KVUn.json", "sha": "abc123"}]},
+                        headers={"ETag": "etag-1"},
+                    )
+                if "archive/refs/heads/main.zip" in url:
+                    return FakeResp(500)
+                return FakeResp(500)
+
+        client = StalcraftClient(s, FakeSession())  # type: ignore[arg-type]
+        count, new_ids = await client.sync_items_db(dest)
+        assert count == 0
+        assert new_ids == []
+        saved_sha = json.loads(sha_file.read_text(encoding="utf-8")) if sha_file.exists() else {}
+        assert "KVUn\x00artefact/bio" not in saved_sha
+
+    async def test_truncated_tree_aborts_without_touching_cache(self, tmp_path) -> None:
+        import json
+        from api.client import StalcraftClient
+        from config.settings import Settings
+
+        dest = tmp_path / "items_db.json"
+        dest.write_text(json.dumps({"KVUn": {"name": "Old", "category": "artefact/bio"}}), encoding="utf-8")
+        s = Settings(_env_file=None, database_url="sqlite+aiosqlite:///:memory:", items_db_path=str(dest))
+
+        class FakeResp:
+            status = 200
+            headers = {"ETag": "etag-trunc"}
+            def raise_for_status(self):
+                pass
+            async def json(self, **_kw):
+                return {"truncated": True, "tree": []}
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *a):
+                return False
+
+        class FakeSession:
+            def get(self, url, **_kw):
+                return FakeResp()
+
+        client = StalcraftClient(s, FakeSession())  # type: ignore[arg-type]
+        count, new_ids = await client.sync_items_db(dest)
+        assert count == 1
+        assert new_ids == []
+        assert not dest.with_suffix(".sha.json").exists()

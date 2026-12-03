@@ -23,6 +23,7 @@ import asyncio
 import base64
 import contextlib
 import json
+import tempfile
 import os
 import random
 import time
@@ -68,10 +69,24 @@ def _parse_retry_after(header_val: str | None) -> float:
         return 1.0
 
 
+def _atomic_write_text(dest: Path, text: str) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=str(dest.parent), prefix=f".{dest.name}.", suffix=".tmp")
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, dest)
+    finally:
+        if tmp_path.exists():
+            with contextlib.suppress(OSError):
+                tmp_path.unlink()
+
+
 def _atomic_write_json(dest: Path, data: Any) -> None:
-    tmp = dest.with_suffix(dest.suffix + ".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
-    os.replace(tmp, dest)
+    _atomic_write_text(dest, json.dumps(data, ensure_ascii=False, separators=(",", ":")))
 
 
 class StalcraftClient:
@@ -472,6 +487,9 @@ class StalcraftClient:
                     resp.raise_for_status()
                     new_etag = resp.headers.get("ETag", "")
                     tree_doc = await resp.json(content_type=None)
+                    if tree_doc.get("truncated"):
+                        log.warning("items_db_tree_truncated_fallback_local")
+                        return len(cached_db), []
                     entries = [
                         e for e in tree_doc.get("tree", []) if e.get("type") == "blob"
                     ]
@@ -547,11 +565,15 @@ class StalcraftClient:
             entry["icon_path"] = icon_path
             entry["icon_url"] = f"{ITEMS_DB_RAW_BASE}/{icon_path}"
         await asyncio.to_thread(_atomic_write_json, dest, cached_db)
+        persisted_sha = {
+            k: v for k, v in new_sha.items() if k.split("\x00", 1)[0] in cached_db
+        }
         try:
-            sha_file.parent.mkdir(parents=True, exist_ok=True)
-            sha_file.write_text(json.dumps(new_sha, ensure_ascii=False), encoding="utf-8")
-            if new_etag:
-                etag_file.write_text(new_etag, encoding="utf-8")
+            await asyncio.to_thread(
+                _atomic_write_text, sha_file, json.dumps(persisted_sha, ensure_ascii=False)
+            )
+            if new_etag and updated >= len(downloads):
+                await asyncio.to_thread(_atomic_write_text, etag_file, new_etag)
         except OSError:
             log.warning("items_db_sha_cache_write_failed", path=str(sha_file))
         new_ids = sorted(set(cached_db) - prev_ids)
