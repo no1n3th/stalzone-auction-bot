@@ -51,7 +51,7 @@ class _SlidingWindowThrottle:
             await asyncio.sleep(max(wait, 0.01))
 
 
-def render_event_html(renderable: Any) -> str:
+def render_event_html(renderable: Any, limit: int = TG_MESSAGE_LIMIT) -> str:
     """Render a queued payload (card dict / event embed dict / text) to HTML.
 
     Lot cards (``"card": true`` — the compact Discord-embed structure built by
@@ -73,17 +73,17 @@ def render_event_html(renderable: Any) -> str:
             if isinstance(parsed, dict):
                 renderable = parsed
             else:
-                return text[:TG_MESSAGE_LIMIT]
+                return text[:limit]
         else:
-            return text[:TG_MESSAGE_LIMIT]
+            return text[:limit]
     if not isinstance(renderable, dict):
-        return str(renderable)[:TG_MESSAGE_LIMIT]
+        return str(renderable)[:limit]
     def _join_bounded(html_lines: list[str]) -> str:
         out: list[str] = []
         used = 0
         for line in html_lines:
             extra = len(line) + (1 if out else 0)
-            if used + extra > TG_MESSAGE_LIMIT:
+            if used + extra > limit:
                 break
             out.append(line)
             used += extra
@@ -316,7 +316,7 @@ class TelegramNotifier(BaseNotifier):
                 await self.throttle.acquire()
                 try:
                     if photo is not None:
-                        caption = text[:TG_CAPTION_LIMIT]
+                        caption = render_event_html(renderable, limit=TG_CAPTION_LIMIT)
                         try:
                             await self.bot.send_photo(chat_id, photo=photo, caption=caption)
                         except network_errors:
@@ -325,7 +325,7 @@ class TelegramNotifier(BaseNotifier):
                             log.warning("telegram_chart_photo_failed", chat_id=chat_id, error=str(exc))
                             await self.bot.send_message(chat_id, text, link_preview_options=None)
                     elif photo_url is not None:
-                        caption = text[:TG_CAPTION_LIMIT]
+                        caption = render_event_html(renderable, limit=TG_CAPTION_LIMIT)
                         try:
                             await self.bot.send_photo(
                                 chat_id, photo=photo_url, caption=caption
