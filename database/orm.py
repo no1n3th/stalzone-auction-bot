@@ -100,6 +100,7 @@ class SentLotRow(Base, TimestampMixin):
 
 class DLQRow(Base, TimestampMixin):
     __tablename__ = "dlq"
+    __table_args__ = (Index("ix_dlq_due", "next_retry_at"),)
 
     id: Mapped[int] = mapped_column(BigId, primary_key=True, autoincrement=True)
     channel: Mapped[str] = mapped_column(String(32), default="discord")
