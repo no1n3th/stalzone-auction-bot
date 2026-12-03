@@ -642,7 +642,7 @@ class TestContainer:
         from utils.container import AppContainer
 
         settings = Settings(
-            _env_file=None,
+            _env_file=None, client_id="cid", client_secret="csec",
             database_url=f"sqlite+aiosqlite:///{tmp_path}/data/test.db",
             metrics_enabled=False,
             discord_webhook_url="",
@@ -662,7 +662,7 @@ class TestSupervisorT2:
         from utils.container import AppContainer
 
         s = Settings(
-            _env_file=None,
+            _env_file=None, client_id="cid", client_secret="csec",
             database_url=f"sqlite+aiosqlite:///{tmp_path / 't2.db'}",
             artifacts_config_path="config/artifacts.yaml",
             seasons_config_path="config/seasons.yaml",
@@ -694,7 +694,7 @@ class TestSupervisorT2:
         from utils.container import AppContainer
 
         s = Settings(
-            _env_file=None,
+            _env_file=None, client_id="cid", client_secret="csec",
             database_url=f"sqlite+aiosqlite:///{tmp_path / 't2_ret.db'}",
             artifacts_config_path="config/artifacts.yaml",
             seasons_config_path="config/seasons.yaml",
