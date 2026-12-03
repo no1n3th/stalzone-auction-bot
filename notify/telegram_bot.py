@@ -421,11 +421,15 @@ class TelegramNotifier(BaseNotifier):
     async def _prune_blocked_chat(self, chat_id: int) -> None:
         if self.subscribers_provider is None:
             return
-        with contextlib.suppress(Exception):
+        try:
             if self.db is not None:
                 from database.repositories.telegram import TelegramSubscriberRepository
-                async with db.session() as session:
+
+                async with self.db.session() as session:
                     await TelegramSubscriberRepository(session).remove(chat_id)
+        except Exception:
+            log.warning("telegram_prune_blocked_failed", chat_id=chat_id)
+        finally:
             self.invalidate_subscribers()
 
     async def run_sender(self, stop: asyncio.Event) -> None:
