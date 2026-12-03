@@ -308,8 +308,15 @@ class TelegramNotifier(BaseNotifier):
             if icon_url.startswith("http"):
                 photo_url = icon_url
         ok = True
+        failed_chats: list[int] = []
         network_errors = self._network_errors()
-        for chat_id in await self.targets():
+        raw_targets = payload.get("chat_ids")
+        target_chats = (
+            [int(cid) for cid in raw_targets]
+            if isinstance(raw_targets, list) and raw_targets
+            else await self.targets()
+        )
+        for chat_id in target_chats:
             attempts_left = 3  # initial + retries on transient flood errors
             net_attempts = max(1, len(self.rotator.proxies)) if self.rotator.enabled else 1
             while True:
@@ -357,7 +364,8 @@ class TelegramNotifier(BaseNotifier):
                                 )
                                 log.error("telegram_send_failed", chat_id=chat_id)
                                 ok = False
-                            if ok:
+                                failed_chats.append(chat_id)
+                            if chat_id not in failed_chats:
                                 self._sent += 1
                             break
                     else:
@@ -377,6 +385,7 @@ class TelegramNotifier(BaseNotifier):
                         continue
                     log.error("telegram_send_network_error", chat_id=chat_id, error=message)
                     ok = False
+                    failed_chats.append(chat_id)
                     break
                 except Exception as exc:  # aiogram raises many error types
                     try:
@@ -394,6 +403,7 @@ class TelegramNotifier(BaseNotifier):
                         await self._prune_blocked_chat(chat_id)
                         log.error("telegram_send_forbidden", chat_id=chat_id)
                         ok = False
+                        failed_chats.append(chat_id)
                         break
                     attempts_left -= 1
                     message = str(exc)
@@ -415,7 +425,10 @@ class TelegramNotifier(BaseNotifier):
                         await self._prune_blocked_chat(chat_id)
                     log.error("telegram_send_failed", chat_id=chat_id, error=message)
                     ok = False
+                    failed_chats.append(chat_id)
                     break
+        if failed_chats:
+            payload["chat_ids"] = failed_chats
         return ok
 
     async def _prune_blocked_chat(self, chat_id: int) -> None:
