@@ -4,6 +4,7 @@ services:
     container_name: byedpi
     profiles: ["byedpi"]
     restart: unless-stopped
+    mem_limit: 128m
     dns:
       - 1.1.1.1
       - 8.8.8.8
@@ -41,6 +42,25 @@ services:
         max-size: "10m"
         max-file: "3"
 
+  backup:
+    image: alpine:3.20
+    container_name: stalzone-backup
+    profiles: ["backup"]
+    restart: unless-stopped
+    volumes:
+      - stalzone-data:/data:ro
+      - stalzone-backups:/backups
+    command: >
+      sh -c "apk add --no-cache sqlite >/dev/null &&
+      while true; do
+        if [ -f /data/stalzone.db ]; then
+          sqlite3 /data/stalzone.db ".backup '/backups/stalzone_$(date +%Y%m%d_%H%M%S).db'";
+          ls -1t /backups/stalzone_*.db 2>/dev/null | tail -n +15 | xargs -r rm -f;
+        fi;
+        sleep 21600;
+      done"
+
 volumes:
   stalzone-data:
   stalzone-logs:
+  stalzone-backups:
