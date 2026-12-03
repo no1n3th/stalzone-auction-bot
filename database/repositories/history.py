@@ -217,7 +217,8 @@ class HistoryRepository:
             doomed.extend(anomalous[:excess])
         remaining = excess - len(doomed)
         if remaining > 0:
-            rest = [r for r in rows if int(r[0]) not in set(doomed)]
+            doomed_set = set(doomed)
+            rest = [r for r in rows if int(r[0]) not in doomed_set]
             if self.cheapest_only:
                 rest.sort(key=lambda r: (-float(r[1]), r[0]))
             else:

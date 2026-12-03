@@ -62,8 +62,6 @@ DEFAULT_ICON_CATEGORY = "other_arts"
 import functools as _functools
 import json
 from pathlib import Path
-import json
-from pathlib import Path
 
 
 @_functools.lru_cache(maxsize=1)

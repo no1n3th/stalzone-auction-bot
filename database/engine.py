@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -43,7 +42,7 @@ class Database:
         self.session_factory: async_sessionmaker[AsyncSession] | None = None
 
     async def connect(self, retries: int = 5, delay: float = 2.0) -> None:
-        if self.dsn.startswith("sqlite"):
+        if self.dsn.startswith("sqlite") and ":memory:" not in self.dsn:
             # ensure parent dir for file-based sqlite
             path = self.dsn.split("///")[-1]
             if path and path != ":memory:":

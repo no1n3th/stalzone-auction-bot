@@ -542,6 +542,8 @@ def build_dispatcher(
 
     @dp.message(Command("start", "help"))
     async def cmd_start(message: Message) -> None:
+        if not await _is_member(message.chat.id):
+            return
         await message.answer(_START_HELP)
 
     @dp.message(Command("status"))
@@ -625,7 +627,6 @@ def build_dispatcher(
         if getattr(message.chat, "type", "private") != "private":
             await message.answer("\u041f\u043e\u0434\u043f\u0438\u0441\u043a\u0430 \u2014 \u0442\u043e\u043b\u044c\u043a\u043e \u0432 \u043b\u0438\u0447\u043d\u043e\u043c \u0447\u0430\u0442\u0435 \u0441 \u0431\u043e\u0442\u043e\u043c.")
             return
-            return
         uid = getattr(getattr(message, "from_user", None), "id", None) or message.chat.id
         if _sub_locked(int(uid)):
             await message.answer("\u0421\u043b\u0438\u0448\u043a\u043e\u043c \u043c\u043d\u043e\u0433\u043e \u043f\u043e\u043f\u044b\u0442\u043e\u043a. \u041f\u043e\u043f\u0440\u043e\u0431\u0443\u0439\u0442\u0435 \u043f\u043e\u0437\u0436\u0435.")
@@ -657,6 +658,8 @@ def build_dispatcher(
 
     @dp.message(Command("unsubscribe"))
     async def cmd_unsubscribe(message: Message) -> None:
+        if not await _is_member(message.chat.id):
+            return
         db = getattr(container_ref, "db", None)
         if db is None:
             await message.answer("\u0411\u0414 \u043d\u0435\u0434\u043e\u0441\u0442\u0443\u043f\u043d\u0430.")

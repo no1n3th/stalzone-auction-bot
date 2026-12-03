@@ -444,6 +444,6 @@ def footer_text(
     else:
         zone = tz
     local = dt.astimezone(zone)
-    date_part = f"{local.day}.{local.month:02d}.{local.year} {local.hour}:{local.minute:02d}"
+    date_part = f"{local.day:02d}.{local.month:02d}.{local.year} {local.hour:02d}:{local.minute:02d}"
     count = int(db_records_count or 0)
     return f"Мониторинг аукциона • База: {count} шт. • {date_part}"

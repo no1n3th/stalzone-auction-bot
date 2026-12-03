@@ -184,7 +184,12 @@ def read_last_shutdown_info(log_path: Path | str = Path("logs/bot.log")) -> dict
         }
     last_entry: dict[str, Any] | None = None
     try:
-        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        with path.open("rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            size = fh.tell()
+            fh.seek(max(0, size - 65536))
+            chunk = fh.read().decode("utf-8", errors="replace")
+        lines = chunk.splitlines()
         for line in reversed(lines[-200:]):
             line = line.strip()
             if not line.startswith("{"):

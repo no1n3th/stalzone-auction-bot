@@ -121,14 +121,16 @@ async def history_sync_worker(container: Any, stop: asyncio.Event) -> None:
                                 )
                             ).all()
                         )
-                        fresh_rows = [
-                            r for r in rows
-                            if r.get("created_at") is None
-                            or (r["quality"], r["upgrade"], r["price"], r["created_at"]) not in existing
-                        ]
+                        fresh_rows = []
+                        for r in rows:
+                            if r.get("created_at") is None:
+                                container.metrics.inc("history_rows_no_time_dropped")
+                                continue
+                            if (r["quality"], r["upgrade"], r["price"], r["created_at"]) not in existing:
+                                fresh_rows.append(r)
                         if fresh_rows:
                             await repo.bulk_insert(fresh_rows)
-                    container.metrics.inc("history_rows", len(rows))
+                            container.metrics.inc("history_rows", len(fresh_rows))
             except Exception as exc:
                 log.warning("history_sync_failed", item_id=item_id, error=str(exc))
             await interruptible_sleep(0.3, stop)
