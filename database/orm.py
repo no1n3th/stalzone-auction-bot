@@ -66,7 +66,6 @@ class AuctionHistoryRow(Base, TimestampMixin):
     price: Mapped[float] = mapped_column(Float)
     amount: Mapped[int] = mapped_column(Integer, default=1)
     source: Mapped[str] = mapped_column(String(16), default="history")  # history|sale
-    seq: Mapped[int] = mapped_column(Integer, default=0)
 
 
 class DailyRollupRow(Base):
