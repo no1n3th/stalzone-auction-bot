@@ -33,7 +33,7 @@ import aiohttp
 import structlog
 
 from config.settings import Settings
-from utils.circuit_breaker import CircuitBreaker
+from utils.circuit_breaker import CircuitBreaker, CircuitOpenError
 from utils.notify_card import ARTEFACT_ICON_DIR, ARTEFACT_ICON_PREFIX
 from utils.notify_card import icon_url_for as _notify_icon_url_for
 from utils.rate_limiter import TokenBucket
@@ -156,57 +156,59 @@ class StalcraftClient:
     async def _get_json(self, path: str, params: dict[str, Any] | None = None) -> Any:
         url = f"{self.settings.base_api_url.rstrip('/')}/{path.lstrip('/')}"
         retries = self.settings.api_max_retries
-        for attempt in range(retries + 1):
-            if self.breaker is not None and not self.breaker.allow():
-                raise RuntimeError("circuit breaker open")
-            if self.rate_limiter is not None:
-                await self.rate_limiter.acquire()
-            headers = await self._auth_headers()
-            try:
-                async with self.session.get(
-                    url,
-                    params=params,
-                    headers=headers,
-                    timeout=aiohttp.ClientTimeout(total=self.settings.api_timeout_sec),
-                ) as resp:
+        cm = self.breaker.probe() if self.breaker is not None else contextlib.nullcontext()
+        try:
+            with cm as probe:
+                for attempt in range(retries + 1):
                     if self.rate_limiter is not None:
-                        await self.rate_limiter.update_from_headers(resp.headers)
-                    if resp.status == 401:
-                        # Secrets are revoked manually and never recover on
-                        # their own: fail fast, do NOT refetch/retry.
-                        self._inc_auth_error()
-                        log.error("api_401_fatal_auth", path=path)
-                        raise TokenInvalidError(f"authentication rejected (HTTP 401): {path}")
-                    if resp.status == 429:
-                        retry_after = _parse_retry_after(resp.headers.get("Retry-After"))
-                        log.warning("api_429_backoff", retry_after=retry_after)
-                        await asyncio.sleep(retry_after)
-                        continue
-                    if resp.status in (400, 404, 410, 422):
-                        raise PermanentApiError(f"HTTP {resp.status}: {path}")
-                    if resp.status >= 500:
-                        if self.breaker is not None:
-                            self.breaker.on_failure()
+                        await self.rate_limiter.acquire()
+                    headers = await self._auth_headers()
+                    try:
+                        async with self.session.get(
+                            url,
+                            params=params,
+                            headers=headers,
+                            timeout=aiohttp.ClientTimeout(total=self.settings.api_timeout_sec),
+                        ) as resp:
+                            if self.rate_limiter is not None:
+                                await self.rate_limiter.update_from_headers(resp.headers)
+                            if resp.status == 401:
+                                self._inc_auth_error()
+                                log.error("api_401_fatal_auth", path=path)
+                                raise TokenInvalidError(f"authentication rejected (HTTP 401): {path}")
+                            if resp.status == 429:
+                                retry_after = _parse_retry_after(resp.headers.get("Retry-After"))
+                                log.warning("api_429_backoff", retry_after=retry_after)
+                                await asyncio.sleep(retry_after)
+                                continue
+                            if resp.status in (400, 404, 410, 422):
+                                raise PermanentApiError(f"HTTP {resp.status}: {path}")
+                            if resp.status >= 500:
+                                if probe is not None:
+                                    probe.verdict = "failure"
+                                if attempt < retries:
+                                    delay = min(2.0**attempt, 10.0)
+                                    await asyncio.sleep(delay + random.uniform(0.0, 0.3 * delay))
+                                    continue
+                                raise RuntimeError(f"api server error HTTP {resp.status}: {path}")
+                            resp.raise_for_status()
+                            data = await resp.json()
+                            if probe is not None:
+                                probe.verdict = "success"
+                            return data
+                    except (PermanentApiError, TokenInvalidError):
+                        raise
+                    except (TimeoutError, aiohttp.ClientError) as exc:
+                        if probe is not None:
+                            probe.verdict = "failure"
                         if attempt < retries:
                             delay = min(2.0**attempt, 10.0)
                             await asyncio.sleep(delay + random.uniform(0.0, 0.3 * delay))
                             continue
-                        raise RuntimeError(f"api server error HTTP {resp.status}: {path}")
-                    resp.raise_for_status()
-                    if self.breaker is not None:
-                        self.breaker.on_success()
-                    return await resp.json()
-            except (PermanentApiError, TokenInvalidError):
-                raise
-            except (TimeoutError, aiohttp.ClientError) as exc:
-                if self.breaker is not None:
-                    self.breaker.on_failure()
-                if attempt < retries:
-                    delay = min(2.0**attempt, 10.0)
-                    await asyncio.sleep(delay + random.uniform(0.0, 0.3 * delay))
-                    continue
-                raise RuntimeError(f"api request failed: {exc}") from exc
-        raise RuntimeError("api retries exhausted")
+                        raise RuntimeError(f"api request failed: {exc}") from exc
+                raise RuntimeError("api retries exhausted")
+        except CircuitOpenError as exc:
+            raise RuntimeError("circuit breaker open") from exc
 
     # ---------- auction ----------
     async def get_lots(self, item_id: str, limit: int = 200) -> list[dict[str, Any]]:

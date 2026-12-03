@@ -6,7 +6,8 @@ import asyncio
 import contextlib
 import time
 from collections import deque
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from enum import IntEnum
 from typing import TypeVar
 
@@ -25,6 +26,11 @@ class CircuitState(IntEnum):
 
 class CircuitOpenError(RuntimeError):
     """Raised when the circuit is open and calls are rejected."""
+
+
+class _Probe:
+    def __init__(self) -> None:
+        self.verdict: str | None = None
 
 
 class CircuitBreaker:
@@ -54,6 +60,7 @@ class CircuitBreaker:
         self._opened_at: float = 0.0
         self._half_open_in_flight = 0
         self._half_open_successes = 0
+        self._half_open_since: float = 0.0
         self._lock = asyncio.Lock()
 
     @property
@@ -130,19 +137,45 @@ class CircuitBreaker:
 
     # --- lightweight sync probes (single event loop; used by the API client) ---
     def allow(self) -> bool:
+        now = time.monotonic()
         if self._state == CircuitState.CLOSED:
             return True
         if self._state == CircuitState.OPEN:
-            if (time.monotonic() - self._opened_at) < self.recovery_timeout:
+            if (now - self._opened_at) < self.recovery_timeout:
                 return False
             self._state = CircuitState.HALF_OPEN
             self._half_open_in_flight = 0
             self._half_open_successes = 0
+            self._half_open_since = now
             self._notify()
+        if self._state == CircuitState.HALF_OPEN and self._half_open_since > 0.0:
+            if (now - self._half_open_since) > self.recovery_timeout:
+                self._half_open_in_flight = 0
+                self._half_open_since = now
         if self._half_open_in_flight >= max(1, self.half_open_max_calls):
             return False
         self._half_open_in_flight += 1
         return True
+
+    @contextmanager
+    def probe(self) -> Iterator[_Probe]:
+        """Acquire one half-open permit and guarantee release on any exit."""
+        if not self.allow():
+            raise CircuitOpenError(f"Circuit '{self.name}' is OPEN")
+        pr = _Probe()
+        try:
+            yield pr
+        except BaseException:
+            if self._state == CircuitState.HALF_OPEN:
+                self._half_open_in_flight = max(0, self._half_open_in_flight - 1)
+            raise
+        else:
+            if pr.verdict == "success":
+                self.on_success()
+            elif pr.verdict == "failure":
+                self.on_failure()
+            elif self._state == CircuitState.HALF_OPEN:
+                self._half_open_in_flight = max(0, self._half_open_in_flight - 1)
 
     def on_success(self) -> None:
         if self._state == CircuitState.HALF_OPEN:

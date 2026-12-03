@@ -231,3 +231,35 @@ class TestCircuitBreaker:
         assert not cb.allow()
         cb.on_success()
         assert cb.state == CircuitState.CLOSED
+
+
+def test_probe_neutral_outcomes_do_not_leak_half_open_permits() -> None:
+    from utils.circuit_breaker import CircuitBreaker, CircuitState
+
+    cb = CircuitBreaker("t1-neutral", failure_threshold=1, recovery_timeout=0.0, half_open_max_calls=2)
+    cb.on_failure()
+    assert cb.state == CircuitState.OPEN
+    for _ in range(5):
+        try:
+            with cb.probe():
+                raise ValueError("404 permanent error")
+        except ValueError:
+            pass
+    assert cb.state == CircuitState.HALF_OPEN
+    assert cb.allow() is True
+
+
+def test_probe_429_storm_in_half_open_does_not_lock_breaker() -> None:
+    from utils.circuit_breaker import CircuitBreaker, CircuitState
+
+    cb = CircuitBreaker("t1-429", failure_threshold=1, recovery_timeout=0.0, half_open_max_calls=2)
+    cb.on_failure()
+    for _ in range(5):
+        with cb.probe() as pr:
+            pr.verdict = None
+    assert cb.state == CircuitState.HALF_OPEN
+    with cb.probe() as pr:
+        pr.verdict = "success"
+    with cb.probe() as pr:
+        pr.verdict = "success"
+    assert cb.state == CircuitState.CLOSED
