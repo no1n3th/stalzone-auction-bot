@@ -244,8 +244,16 @@ class AppContainer:
             ),
             ("config_reload", lambda: workers.config_reload_worker(self, self.stop_event)),
             ("history_sync", lambda: workers.history_sync_worker(self, self.stop_event)),
-            ("meta_monitor", lambda: workers.meta_monitor_worker(self, self.stop_event)),
-            ("season_monitor", lambda: workers.season_monitor_worker(self, self.stop_event)),
+            *(
+                [("meta_monitor", lambda: workers.meta_monitor_worker(self, self.stop_event))]
+                if getattr(s, "meta_monitor_enabled", False)
+                else []
+            ),
+            *(
+                [("season_monitor", lambda: workers.season_monitor_worker(self, self.stop_event))]
+                if getattr(s, "season_notifications_enabled", False)
+                else []
+            ),
             ("retention", lambda: workers.retention_worker(self, self.stop_event)),
             ("oom_monitor", lambda: workers.oom_monitor_worker(self, self.stop_event)),
             ("items_db", lambda: workers.items_db_worker(self, self.stop_event)),
