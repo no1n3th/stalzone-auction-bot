@@ -219,9 +219,9 @@ class AppContainer:
             while not self.stop_event.is_set():
                 try:
                     await factory()
-                    if not self.stop_event.is_set():
-                        log.info("worker_disabled_or_finished", worker=name)
-                    return
+                    if self.stop_event.is_set():
+                        return
+                    raise RuntimeError(f"worker '{name}' exited unexpectedly")
                 except asyncio.CancelledError:
                     raise
                 except Exception:
