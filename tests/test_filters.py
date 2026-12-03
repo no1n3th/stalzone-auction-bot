@@ -357,13 +357,18 @@ class TestHardIsolationAndLossBan:
         assert ProfitFilter().check(lot(upgrade=0, price=9_998_888.0), ctx) is False
 
     def test_own_avg_matching_stock_is_not_own_stats(self):
-        # a pricing cache that shares one average across neighbouring levels
-        # must not fake "own statistics" for a sharpened lot
+        ctx = make_ctx(
+            avg_cache={(2, 0): 1000.0, (2, 7): 1000.0},
+            samples={(2, 0): 10, (2, 7): 0},
+        )
+        assert ProfitFilter._own_avg(ctx, 2, 7) is None
+
+    def test_own_avg_matching_stock_with_own_samples_is_valid(self):
         ctx = make_ctx(
             avg_cache={(2, 0): 1000.0, (2, 7): 1000.0},
             samples={(2, 0): 10, (2, 7): 10},
         )
-        assert ProfitFilter._own_avg(ctx, 2, 7) is None
+        assert ProfitFilter._own_avg(ctx, 2, 7) == 1000.0
 
     def test_negative_db_profit_rejected_despite_expensive_competitor(self):
         # live bug: "Глаз бури (+0)" за 1.5 млн при средней БД 1.42 млн

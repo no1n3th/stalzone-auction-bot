@@ -226,17 +226,13 @@ class ProfitFilter(Filter):
     def _own_avg(ctx: ScanContext, quality: int, upgrade: int) -> float | None:
         """Avg sale price of this exact (quality, upgrade) tier only.
 
-        The pricing cache may share one average across neighbouring upgrade
-        levels; a value identical to the stock (+0) average is NOT own
-        statistics for a +1..+14 lot, so it must not leak into the check.
+        Own statistics are determined strictly by the presence of recorded
+        sales for ``(quality, upgrade)`` (``samples > 0``), never by comparing
+        values against the stock (+0) average.
         """
-        own = ctx.avg_cache.get((quality, upgrade))
-        if own is None:
+        if ctx.samples.get((quality, upgrade), 0) <= 0:
             return None
-        stock = ctx.avg_cache.get((quality, 0))
-        if stock is not None and abs(own - stock) < 1e-9:
-            return None
-        return own
+        return ctx.avg_cache.get((quality, upgrade))
 
     @staticmethod
     def _own_level_prices(ctx: ScanContext, lot: Lot) -> list[float]:
