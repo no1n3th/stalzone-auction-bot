@@ -193,7 +193,7 @@ class AuctionScanner:
                 url = url[: -len(tail)] + f"{stem}.png"
         return url
 
-    async def scan_item(self, item_id: str) -> None:
+    async def scan_item(self, item_id: str) -> bool:
         art = self.registry.get(item_id)
         if art is None:
             return
@@ -202,7 +202,7 @@ class AuctionScanner:
         except Exception as exc:
             self.metrics.inc("lots_fetch_failed")
             log.warning("lots_fetch_failed", item_id=item_id, error=str(exc))
-            return
+            return False
         self.metrics.inc("lots_fetched", len(raw_lots))
 
         lots: list[Lot] = []
@@ -343,6 +343,7 @@ class AuctionScanner:
                 log.exception("on_profitable_failed", item_id=item_id, signature=lot.signature)
 
         await self._check_dip_buy(item_id, lots)
+        return True
 
     async def _on_profitable(self, lot: Lot, ctx: ScanContext, is_mid: bool) -> None:
         avg = ctx.avg(lot.quality, lot.upgrade)

@@ -160,6 +160,8 @@ class AppContainer:
                 downtime=info["downtime"],
                 previous_exit=info["reason"],
             )
+            from scanner.scheduler import _touch_heartbeat
+            _touch_heartbeat()
             self._start_workers()
             title_online = "🟢 Бот запущен и онлайн"
             card = {

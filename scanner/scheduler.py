@@ -227,7 +227,6 @@ async def scheduler_loop(
     """Main scan loop: never violates the API budget - defers items when short."""
     stop = stop_event or asyncio.Event()
     while not stop.is_set():
-        _touch_heartbeat()
         ids = scheduler.due_ids(limit=batch_size)
         if not ids:
             await _wait_stop(min(scheduler.next_due_in(), 5.0), stop)
@@ -246,9 +245,12 @@ async def scheduler_loop(
         if ready:
             async def _safe_scan(iid: str) -> None:
                 try:
-                    await asyncio.wait_for(scan_item(iid), timeout=45.0)
+                    res = await asyncio.wait_for(scan_item(iid), timeout=45.0)
                 except Exception as exc:
                     log.error("scan_item_failed", item_id=iid, error=str(exc))
+                else:
+                    if res is not False:
+                        _touch_heartbeat()
                 finally:
                     scheduler.complete(iid)
 

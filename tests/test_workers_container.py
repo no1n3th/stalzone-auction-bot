@@ -875,3 +875,40 @@ class TestDLQPoisonT8:
         assert replay_called == 0
         async with session_factory() as ses:
             assert await DLQRepository(ses).count_pending() == 0
+
+
+class TestHeartbeatReadinessT11:
+    async def test_heartbeat_not_updated_when_scans_fail_and_updated_on_success(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        from config.artifacts import ArtifactConfig, ArtifactRegistry
+        from scanner.scheduler import WeightedScheduler, scheduler_loop
+
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "data").mkdir()
+        hb = tmp_path / "data" / ".heartbeat"
+
+        (tmp_path / "artifacts.yaml").write_text("artifacts: []\n", encoding="utf-8")
+        reg = ArtifactRegistry(tmp_path / "artifacts.yaml")
+        reg.add(ArtifactConfig(item_id="y5vw", name="HB", category="liquid", profit_threshold_pct=15.0))
+        sched = WeightedScheduler(reg, base_interval=0.05)
+
+        stop = asyncio.Event()
+        async def budget_ok() -> bool:
+            return True
+
+        async def failing_scan(iid: str) -> bool:
+            stop.set()
+            raise RuntimeError("api down")
+
+        await scheduler_loop(sched, budget_ok, failing_scan, batch_size=1, stop_event=stop)
+        assert not hb.exists()
+
+        stop2 = asyncio.Event()
+        sched2 = WeightedScheduler(reg, base_interval=0.05)
+        async def ok_scan(iid: str) -> bool:
+            stop2.set()
+            return True
+
+        await scheduler_loop(sched2, budget_ok, ok_scan, batch_size=1, stop_event=stop2)
+        assert hb.exists()
