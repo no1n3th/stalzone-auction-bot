@@ -14,6 +14,7 @@ from sqlalchemy import (
     String,
     Text,
     TypeDecorator,
+    CheckConstraint,
     UniqueConstraint,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -57,6 +58,10 @@ class AuctionHistoryRow(Base, TimestampMixin):
         Index("ix_history_item_q_u", "item_id", "quality", "upgrade", "created_at"),
         UniqueConstraint("item_id", "quality", "upgrade", "created_at", "price", name="uq_history_sale"),
         Index("ix_history_created_at", "created_at"),
+        CheckConstraint("price > 0 AND price <= 10000000000", name="ck_history_price_range"),
+        CheckConstraint("amount >= 1", name="ck_history_amount_pos"),
+        CheckConstraint("quality >= 0 AND quality <= 5", name="ck_history_quality_range"),
+        CheckConstraint("upgrade >= 0 AND upgrade <= 15", name="ck_history_upgrade_range"),
     )
 
     id: Mapped[int] = mapped_column(BigId, primary_key=True, autoincrement=True)

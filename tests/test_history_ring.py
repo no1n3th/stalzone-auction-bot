@@ -287,3 +287,14 @@ class TestHistoryNaturalDedupT4:
         await repo.add_sale("y5vw", 4, 0, 600_000.0, created_at=ts)
         await repo.add_sale("y5vw", 4, 0, 600_000.0, created_at=ts)
         assert await repo.sample_size("y5vw", 4, 0) == 1
+
+
+async def test_auction_history_check_constraints_reject_invalid_values(session_factory) -> None:
+    import pytest
+    from sqlalchemy.exc import IntegrityError
+    from database.orm import AuctionHistoryRow
+
+    async with session_factory() as ses:
+        ses.add(AuctionHistoryRow(item_id="y5vw", quality=0, upgrade=0, price=-10.0, amount=1))
+        with pytest.raises(IntegrityError):
+            await ses.commit()
