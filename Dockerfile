@@ -27,7 +27,6 @@ COPY --chown=root:root metrics ./metrics
 COPY --chown=root:root utils ./utils
 COPY --chown=root:root templates ./templates
 COPY --chown=root:root alembic.ini main.py ./
-COPY --chown=app:app data/items_db.json ./data/items_db.json
 
 RUN mkdir -p /app/data /app/logs && chown -R app:app /app/data /app/logs
 
