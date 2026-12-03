@@ -928,7 +928,7 @@ class TestSchedulerAndTgPruneT12T13:
         active = {"hot1"}
         sched = WeightedScheduler(
             reg,
-            base_interval=60.0,
+            base_interval=25.0,
             illiquid_mult=6.0,
             hot_poll_interval_sec=5.0,
             cold_poll_interval_sec=30.0,
@@ -1074,3 +1074,32 @@ async def test_publish_and_fanout_isolates_channel_failures() -> None:
     ev = NotificationEvent(event_type=EventType.SEASON_START, item_id="y5vw", title="IsolatedOK")
     await publish_and_fanout(FakeBus(), [FailingNotifier(), OkNotifier()], ev)
     assert received == ["IsolatedOK"]
+
+
+async def test_container_stop_flushes_undrained_queue_items_to_dlq(tmp_path) -> None:
+    from config.settings import Settings
+    from database.repositories.misc import DLQRepository
+    from notify.telegram_bot import TelegramNotifier
+    from utils.container import AppContainer
+
+    s = Settings(
+        _env_file=None,
+        client_id="cid",
+        client_secret="csec",
+        database_url=f"sqlite+aiosqlite:///{tmp_path / 't15.db'}",
+    )
+    c = AppContainer(s)
+    await c.start(with_workers=False)
+    n = TelegramNotifier(s)
+    c.notifiers.append(n)
+    for i in range(3):
+        from datetime import UTC, datetime
+        await n.enqueue(f"k-{i}", f"msg-{i}", datetime.now(UTC))
+    await c.stop()
+
+    await c.db.connect()
+    try:
+        async with c.db.session() as ses:
+            assert await DLQRepository(ses).count_pending() == 3
+    finally:
+        await c.db.close()

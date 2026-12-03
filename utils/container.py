@@ -57,6 +57,7 @@ class AppContainer:
         self.item_icons: dict[str, str] = {}
         self.telegram_bot: TelegramBot | None = None
         self.worker_tasks: list[asyncio.Task[None]] = []
+        self._dlq_factory: Any = None
 
     async def start(self, with_workers: bool = True) -> None:
         s = self.settings
@@ -103,6 +104,7 @@ class AppContainer:
             async with self.db.session() as session:
                 await DLQRepository(session).add(channel, entry)
 
+        self._dlq_factory = dlq_factory
         assert self.session is not None
         if s.discord_webhooks:
             self.notifiers.append(
@@ -292,6 +294,14 @@ class AppContainer:
         await self._drain_or_cancel(scanners, timeout=10.0)
         await self._drain_or_cancel(others, timeout=5.0)
         await self._drain_or_cancel(senders, timeout=15.0)
+        if self._dlq_factory is not None:
+            for n in self.notifiers:
+                while not n.queue.empty():
+                    payload = n.queue.get_nowait()
+                    entry = {k: v for k, v in payload.items() if k not in ("channel", "chart_png")}
+                    entry["channel"] = n.channel
+                    with contextlib.suppress(Exception):
+                        await self._dlq_factory(entry)
         if self.telegram_bot is not None:
             await self.telegram_bot.stop()
             self.telegram_bot = None

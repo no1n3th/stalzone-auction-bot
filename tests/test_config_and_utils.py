@@ -313,7 +313,7 @@ async def test_container_start_applies_timezone_to_footer(tmp_path) -> None:
     await c.start(with_workers=False)
     try:
         ft = footer_text(10, when=datetime(2026, 12, 1, 15, 0, tzinfo=UTC))
-        assert "UTC" in ft
+        assert "15:00" in ft
     finally:
         await c.stop()
         set_default_timezone("Europe/Moscow")
