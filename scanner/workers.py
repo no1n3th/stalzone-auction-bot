@@ -465,14 +465,28 @@ async def items_db_worker(container: Any, stop: asyncio.Event) -> None:
 
 
 def _hot_register_new_items(container: Any, new_ids: list[str]) -> None:
-    """Dynamically add newly discovered items to the running scanner."""
+    """Dynamically add newly discovered artefact items to the running scanner."""
     registry = getattr(container, "artifacts", None)
     if registry is None:
         return
+    import re
+    from api.client import load_items_db_full
     from config.artifacts import ArtifactConfig
+
+    settings = getattr(container, "settings", None)
+    full: dict[str, dict[str, Any]] = {}
+    if settings is not None:
+        with contextlib.suppress(Exception):
+            full = load_items_db_full(settings.resolve_path(settings.items_db_path))
 
     added: list[str] = []
     for item_id in new_ids:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", item_id):
+            continue
+        meta = full.get(item_id) or {}
+        category = str(meta.get("category") or "")
+        if "artefact" not in category.split("/"):
+            continue
         name = container.item_names.get(item_id, item_id) if container.item_names else item_id
         art = ArtifactConfig(item_id=item_id, name=str(name), category="illiquid")
         if registry.add(art):

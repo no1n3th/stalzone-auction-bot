@@ -722,3 +722,36 @@ class TestSupervisorT2:
             wmod.oom_monitor_worker = orig  # type: ignore[assignment]
         assert runs >= 2
         assert c.metrics.get("worker_crash_oom_monitor") >= 1.0
+
+
+def test_hot_register_new_items_filters_only_artefacts(tmp_path) -> None:
+    import json
+    from types import SimpleNamespace
+    from config.artifacts import ArtifactRegistry
+    from config.settings import Settings
+    from scanner.workers import _hot_register_new_items
+
+    db_file = tmp_path / "items_db.json"
+    db_file.write_text(
+        json.dumps(
+            {
+                "Water": {"name": "????", "category": "consumable/food"},
+                "KVUn": {"name": "????????", "category": "artefact/biochemical"},
+                "bad/id": {"name": "Bad", "category": "artefact/biochemical"},
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    s = Settings(_env_file=None, database_url="sqlite+aiosqlite:///:memory:", items_db_path=str(db_file))
+    (tmp_path / "artifacts.yaml").write_text("artifacts: []\n")
+    reg = ArtifactRegistry(tmp_path / "artifacts.yaml")
+    container = SimpleNamespace(
+        settings=s,
+        artifacts=reg,
+        item_names={"Water": "????", "KVUn": "????????"},
+        scheduler=None,
+        scanner=None,
+    )
+    _hot_register_new_items(container, ["Water", "KVUn", "bad/id"])
+    assert reg.ids() == ["KVUn"]
