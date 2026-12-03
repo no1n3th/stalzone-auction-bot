@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pydantic import SecretStr
+
 import json
 from functools import lru_cache
 from pathlib import Path
@@ -43,7 +45,7 @@ class Settings(BaseSettings):
     demo_base_api_url: str = DEMO_BASE_API_URL
     region: str = "RU"  # RU | EU | NA | SEA
     client_id: str = ""
-    client_secret: str = ""
+    client_secret: SecretStr = SecretStr("")
     # "secret": Secret Based Auth (Client-Id / Client-Secret headers, no token).
     # "token": legacy OAuth2 client_credentials grant against exbo_url (scope="").
     auth_method: Literal["secret", "token"] = "secret"
@@ -101,7 +103,7 @@ class Settings(BaseSettings):
     season_check_interval_sec: float = 3600
 
     # --- Notifications ---
-    discord_webhook_url: str = ""
+    discord_webhook_url: SecretStr = SecretStr("")
     discord_extra_webhooks_json: str = "[]"
     #: card display timezone (footer times): MSK by default so live cards
     #: show 16:06 instead of the raw UTC 13:06
@@ -117,9 +119,9 @@ class Settings(BaseSettings):
     auto_track_new_items: bool = True  # hot-reload new items into the scanner
 
     # --- Telegram bot (second notification channel) ---
-    telegram_bot_token: str = ""
+    telegram_bot_token: SecretStr = SecretStr("")
     telegram_chat_ids: str = ""  # comma-separated chat ids (subscribers)
-    telegram_subscribe_secret: str = ""  # /subscribe <secret> phrase
+    telegram_subscribe_secret: SecretStr = SecretStr("")  # /subscribe <secret> phrase
     telegram_rate_per_sec: float = 30.0  # global Telegram throttle (~30 msg/sec)
 
     # --- Notification routing (split routing: notify via proxy, API direct) ---
@@ -171,8 +173,9 @@ class Settings(BaseSettings):
     @property
     def discord_webhooks(self) -> list[str]:
         hooks: list[str] = []
-        if self.discord_webhook_url:
-            hooks.append(self.discord_webhook_url)
+        primary = self.discord_webhook_url.get_secret_value()
+        if primary:
+            hooks.append(primary)
         try:
             extra = json.loads(self.discord_extra_webhooks_json)
             hooks.extend(str(h) for h in extra if h)
@@ -251,7 +254,7 @@ class Settings(BaseSettings):
         """
         if self.is_demo_mode:
             return
-        if not self.client_id or not self.client_secret:
+        if not self.client_id or not self.client_secret.get_secret_value():
             raise ConfigurationError(
                 "CLIENT_ID / CLIENT_SECRET are not set: register an application "
                 "with the Stalzone API Management Telegram bot (/newapp, EXBO account), "

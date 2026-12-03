@@ -578,7 +578,7 @@ def build_dispatcher(
             await message.answer("\u0421\u043b\u0438\u0448\u043a\u043e\u043c \u043c\u043d\u043e\u0433\u043e \u043f\u043e\u043f\u044b\u0442\u043e\u043a. \u041f\u043e\u043f\u0440\u043e\u0431\u0443\u0439\u0442\u0435 \u043f\u043e\u0437\u0436\u0435.")
             return
         secret = (command.args or "").strip() if command else ""
-        expected = settings.telegram_subscribe_secret or ""
+        expected = settings.telegram_subscribe_secret.get_secret_value() if settings.telegram_subscribe_secret else ""
         if not expected or not hmac.compare_digest(secret.encode("utf-8"), expected.encode("utf-8")):
             _SUB_FAILS[int(uid)].append(time.monotonic())
             await message.answer("\u041d\u0435\u0432\u0435\u0440\u043d\u0430\u044f \u0441\u0435\u043a\u0440\u0435\u0442\u043d\u0430\u044f \u0444\u0440\u0430\u0437\u0430. \u0414\u043e\u0441\u0442\u0443\u043f\u043d\u044b \u0442\u043e\u043b\u044c\u043a\u043e \u0430\u0434\u043c\u0438\u043d\u0438\u0441\u0442\u0440\u0430\u0442\u043e\u0440\u044b.")
@@ -659,7 +659,7 @@ class TelegramBot:
         return self._bot
 
     def start(self) -> None:
-        if not self.settings.telegram_bot_token:
+        if not self.settings.telegram_bot_token.get_secret_value():
             log.info("telegram_bot_disabled_no_token")
             return
         if self.rotator.enabled:
@@ -682,7 +682,7 @@ class TelegramBot:
 
         session = build_telegram_session(self.settings, self.rotator)
         return Bot(
-            token=self.settings.telegram_bot_token,
+            token=self.settings.telegram_bot_token.get_secret_value(),
             session=session,
             default=DefaultBotProperties(
                 parse_mode="HTML",
@@ -697,7 +697,7 @@ class TelegramBot:
 
     async def run_forever(self) -> None:
         """Supervised entrypoint for AppContainer."""
-        if not self.settings.telegram_bot_token:
+        if not self.settings.telegram_bot_token.get_secret_value():
             log.info("telegram_bot_disabled_no_token")
             return
         if self.rotator.enabled:

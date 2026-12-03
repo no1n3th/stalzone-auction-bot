@@ -263,3 +263,26 @@ def test_probe_429_storm_in_half_open_does_not_lock_breaker() -> None:
     with cb.probe() as pr:
         pr.verdict = "success"
     assert cb.state == CircuitState.CLOSED
+
+
+def test_secret_str_hides_secrets_and_masks_dsn_password() -> None:
+    from config.settings import Settings
+    from utils.logging_config import _collect_secrets, mask_text
+
+    s = Settings(
+        _env_file=None,
+        client_id="public_client_123",
+        client_secret="super_secret_value_99",
+        telegram_bot_token="123456:ABCdefSecretToken",
+        telegram_subscribe_secret="sub_secret_phrase",
+        discord_webhook_url="https://discord.com",
+        database_url="postgresql+asyncpg://stalzone:DbPassWord123@db:5432/stalzone",
+    )
+    assert "super_secret_value_99" not in repr(s)
+    assert "123456:ABCdefSecretToken" not in str(s.model_dump())
+    secrets = _collect_secrets(s)
+    assert "public_client_123" not in secrets
+    assert "DbPassWord123" in secrets
+    masked = mask_text("connect failed with DbPassWord123 and super_secret_value_99", secrets)
+    assert "DbPassWord123" not in masked
+    assert "super_secret_value_99" not in masked

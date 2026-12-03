@@ -104,7 +104,7 @@ class AppContainer:
             self.notifiers.append(
                 DiscordNotifier(s, self.session, dlq_factory=dlq_factory)
             )
-        if s.telegram_bot_token:
+        if s.telegram_bot_token.get_secret_value():
             notifier = TelegramNotifier(
                 s,
                 bot=None,
@@ -145,7 +145,7 @@ class AppContainer:
             illiquid_default_weight=s.illiquid_default_weight,
         )
 
-        if s.telegram_bot_token:
+        if s.telegram_bot_token.get_secret_value():
             self.telegram_bot = TelegramBot(s, self)
 
         if with_workers:

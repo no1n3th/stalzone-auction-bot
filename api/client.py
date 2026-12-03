@@ -130,7 +130,7 @@ class StalcraftClient:
         Per the EXBO docs the ``scope`` parameter is REQUIRED and must be empty.
         """
         auth = base64.b64encode(
-            f"{self.settings.client_id}:{self.settings.client_secret}".encode()
+            f"{self.settings.client_id}:{self.settings.client_secret.get_secret_value()}".encode()
         ).decode()
         async with self.session.post(
             self.settings.exbo_url,
@@ -163,7 +163,7 @@ class StalcraftClient:
         if self.settings.auth_method == "secret":
             return {
                 "Client-Id": self.settings.client_id,
-                "Client-Secret": self.settings.client_secret,
+                "Client-Secret": self.settings.client_secret.get_secret_value(),
             }
         return {"Authorization": f"Bearer {await self.token()}"}
 

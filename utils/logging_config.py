@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
+import os
+
 import json
 import logging
 from datetime import UTC, datetime
@@ -60,18 +63,29 @@ def mask_text(text: str, secrets: list[str]) -> str:
 
 
 def _collect_secrets(settings: Any) -> list[str]:
-    candidates = []
+    from pydantic import SecretStr
+    from sqlalchemy.engine import make_url
+
+    def _val(x: Any) -> Any:
+        return x.get_secret_value() if isinstance(x, SecretStr) else x
+
+    candidates: list[Any] = []
     for attr in (
         "client_secret",
-        "client_id",
         "discord_webhook_url",
         "telegram_bot_token",
         "telegram_subscribe_secret",
         "database_url",
     ):
-        candidates.append(getattr(settings, attr, None))
+        candidates.append(_val(getattr(settings, attr, None)))
     for w in getattr(settings, "discord_webhooks", []) or []:
-        candidates.append(w)
+        candidates.append(_val(w))
+    for dsn in (_val(getattr(settings, "database_url", "")), os.environ.get("DATABASE_URL", "")):
+        if isinstance(dsn, str) and dsn:
+            with contextlib.suppress(Exception):
+                pwd = make_url(dsn).password
+                if pwd:
+                    candidates.append(pwd)
     return [c for c in candidates if isinstance(c, str) and len(c) >= 6]
 
 
