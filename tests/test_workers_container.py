@@ -982,7 +982,7 @@ class TestP3HardeningT16ToT20:
         from scanner.engine import icon_category_for_id
 
         assert icon_category_for_id("y5vw") == "biochemical"
-        assert icon_category_for_id("y5m3") == "electrophysical"
+        assert icon_category_for_id("y5m3") == "gravity"
 
     def test_set_default_timezone_updates_display_tz(self) -> None:
         from utils.notify_card import display_tz, set_default_timezone
@@ -1030,3 +1030,17 @@ async def test_container_start_fails_fast_on_missing_prod_credentials(tmp_path) 
     c = AppContainer(s)
     with pytest.raises(ConfigurationError):
         await c.start(with_workers=False)
+
+
+def test_icon_categories_json_consistent_with_artifacts_yaml() -> None:
+    from pathlib import Path
+    import yaml
+    from scanner.engine import _icon_category_map, icon_category_for_id
+
+    _icon_category_map.cache_clear()
+    doc = yaml.safe_load(Path("config/artifacts.yaml").read_text(encoding="utf-8")) or {}
+    for entry in doc.get("artifacts", []):
+        iid = entry["item_id"]
+        expected = entry.get("icon_category")
+        if expected:
+            assert icon_category_for_id(iid) == expected
