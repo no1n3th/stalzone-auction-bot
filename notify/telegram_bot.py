@@ -379,6 +379,22 @@ class TelegramNotifier(BaseNotifier):
                     ok = False
                     break
                 except Exception as exc:  # aiogram raises many error types
+                    try:
+                        from aiogram.exceptions import TelegramForbiddenError, TelegramRetryAfter
+                    except ImportError:  # pragma: no cover
+                        TelegramForbiddenError = TelegramRetryAfter = ()  # type: ignore[misc,assignment]
+                    if isinstance(exc, TelegramRetryAfter):
+                        attempts_left -= 1
+                        if attempts_left > 0:
+                            delay = min(max(float(exc.retry_after), 0.1), 30.0)
+                            log.warning("telegram_flood_wait", chat_id=chat_id, delay=delay)
+                            await asyncio.sleep(delay)
+                            continue
+                    if isinstance(exc, TelegramForbiddenError):
+                        await self._prune_blocked_chat(chat_id)
+                        log.error("telegram_send_forbidden", chat_id=chat_id)
+                        ok = False
+                        break
                     attempts_left -= 1
                     message = str(exc)
                     retry_after_attr = getattr(exc, "retry_after", None)
@@ -462,10 +478,23 @@ _START_HELP = (
 _SUB_FAILS: dict[int, list[float]] = defaultdict(list)
 
 
+_SUB_CALLS = 0
+
+
 def _sub_locked(uid: int, limit: int = 5, window: float = 900.0) -> bool:
+    global _SUB_CALLS
     now = time.monotonic()
-    _SUB_FAILS[uid] = [t for t in _SUB_FAILS[uid] if now - t < window]
-    return len(_SUB_FAILS[uid]) >= limit
+    _SUB_CALLS += 1
+    if _SUB_CALLS % 64 == 0:
+        stale = [k for k, v in _SUB_FAILS.items() if not v or now - v[-1] >= window]
+        for k in stale:
+            _SUB_FAILS.pop(k, None)
+    arr = [t for t in _SUB_FAILS.get(uid, ()) if now - t < window]
+    if arr:
+        _SUB_FAILS[uid] = arr
+    else:
+        _SUB_FAILS.pop(uid, None)
+    return len(arr) >= limit
 
 
 def build_dispatcher(
@@ -574,6 +603,9 @@ def build_dispatcher(
 
     @dp.message(Command("subscribe"))
     async def cmd_subscribe(message: Message, command: CommandObject) -> None:
+        if getattr(message.chat, "type", "private") != "private":
+            await message.answer("???????? ? ?????? ? ?????? ???? ? ?????.")
+            return
         uid = getattr(getattr(message, "from_user", None), "id", None) or message.chat.id
         if _sub_locked(int(uid)):
             await message.answer("\u0421\u043b\u0438\u0448\u043a\u043e\u043c \u043c\u043d\u043e\u0433\u043e \u043f\u043e\u043f\u044b\u0442\u043e\u043a. \u041f\u043e\u043f\u0440\u043e\u0431\u0443\u0439\u0442\u0435 \u043f\u043e\u0437\u0436\u0435.")

@@ -359,3 +359,62 @@ class TestSubscribeCommand:
         answer, calls = await self._run_handler("s3cret")
         assert "✅" in answer
         assert calls == [-1001]
+
+
+class TestSubscribePrivateAndExceptionsT14:
+    async def test_subscribe_rejected_in_group_chat(self, session_factory) -> None:
+        from types import SimpleNamespace
+        from aiogram.filters import CommandObject
+        from aiogram.types import Chat, User
+        from config.settings import Settings
+        from database.repositories.telegram import TelegramSubscriberRepository
+        from notify.telegram_bot import build_dispatcher
+
+        s = Settings(_env_file=None, database_url="sqlite+aiosqlite:///:memory:", telegram_subscribe_secret="secret123")
+        class FakeDB:
+            def session(self):
+                factory = session_factory
+                class _CM:
+                    async def __aenter__(self):
+                        self.s = factory()
+                        return self.s
+                    async def __aexit__(self, *a):
+                        await self.s.commit()
+                        await self.s.close()
+                        return False
+                return _CM()
+
+        dp = build_dispatcher(s, SimpleNamespace(db=FakeDB(), notifiers=[]))
+        answers: list[str] = []
+        msg = SimpleNamespace(
+            chat=Chat(id=-100500, type="group"),
+            from_user=User(id=42, is_bot=False, first_name="U"),
+            answer=lambda text, **_kw: answers.append(text) or asyncio.sleep(0),
+            delete=lambda: asyncio.sleep(0),
+        )
+        handler = next(h.callback for h in dp.message.handlers if h.callback.__name__ == "cmd_subscribe")
+        await handler(msg, CommandObject(command="subscribe", args="secret123"))
+        assert answers and "?????? ????" in answers[0]
+        async with session_factory() as ses:
+            assert await TelegramSubscriberRepository(ses).list_chat_ids() == []
+
+    async def test_telegram_retry_after_sleeps_and_retries(self) -> None:
+        from aiogram.exceptions import TelegramRetryAfter
+        from aiogram.methods import SendMessage
+        from config.settings import Settings
+        from notify.telegram_bot import TelegramNotifier
+
+        calls = 0
+        class FakeBot:
+            async def send_message(self, chat_id: int, text: str, **_kw):
+                nonlocal calls
+                calls += 1
+                if calls == 1:
+                    raise TelegramRetryAfter(method=SendMessage(chat_id=chat_id, text=text), message="Flood", retry_after=0.1)
+                return True
+
+        s = Settings(_env_file=None, database_url="sqlite+aiosqlite:///:memory:", telegram_chat_ids="12345")
+        notifier = TelegramNotifier(s, bot=FakeBot())
+        ok = await notifier._send_one({"text": "hello", "chart_png": None})
+        assert ok is True
+        assert calls == 2
