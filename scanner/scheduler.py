@@ -210,7 +210,12 @@ async def _wait_stop(delay: float, stop: asyncio.Event) -> None:
         await asyncio.wait_for(stop.wait(), timeout=delay)
 
 
+LAST_SUCCESSFUL_SCAN_TS: float = 0.0
+
+
 def _touch_heartbeat() -> None:
+    global LAST_SUCCESSFUL_SCAN_TS
+    LAST_SUCCESSFUL_SCAN_TS = time.time()
     with contextlib.suppress(OSError):
         hb = Path("data/.heartbeat")
         if hb.parent.exists():
