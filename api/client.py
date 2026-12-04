@@ -602,6 +602,8 @@ class StalzoneClient:
                 await asyncio.to_thread(_atomic_write_text, etag_file, new_etag)
         except OSError:
             log.warning("items_db_sha_cache_write_failed", path=str(sha_file))
+        if downloads and updated == 0 and not cached_db:
+            log.warning("items_db_sync_zero_updated_fallback_local", downloads=len(downloads))
         new_ids = sorted(set(cached_db) - prev_ids)
         log.info("items_db_synced", count=len(cached_db), updated=updated, new_items=len(new_ids))
         return len(cached_db), new_ids

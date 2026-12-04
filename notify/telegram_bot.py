@@ -146,6 +146,7 @@ class TelegramNotifier(BaseNotifier):
         rotator: ProxyRotator | None = None,
         bot_provider: Callable[[], Any] | None = None,
         db: Any = None,
+        metrics: Any = None,
     ) -> None:
         self.settings = settings
         self.bot = bot
@@ -155,7 +156,9 @@ class TelegramNotifier(BaseNotifier):
         self.db = db
         #: proxy-strategy rotator shared with TelegramBot (split routing);
         #: network errors switch to the next byedpi strategy + reconnect.
-        self.rotator = rotator or ProxyRotator(settings.get_telegram_proxies(), channel="telegram")
+        self.rotator = rotator or ProxyRotator(
+            settings.get_telegram_proxies(), channel="telegram", metrics=metrics
+        )
         #: in-memory TTL cache for DB subscriber chat ids (avoids a SELECT
         #: per notification batch); invalidated via invalidate_subscribers().
         self._subs_cache: list[int] | None = None
@@ -782,7 +785,11 @@ class TelegramBot:
         self.container_ref = container_ref
         self._task: asyncio.Task[None] | None = None
         self._bot: Any = None
-        self.rotator = ProxyRotator(settings.get_telegram_proxies(), channel="telegram")
+        self.rotator = ProxyRotator(
+            settings.get_telegram_proxies(),
+            channel="telegram",
+            metrics=getattr(container_ref, "metrics", None),
+        )
 
     @property
     def bot(self) -> Any:

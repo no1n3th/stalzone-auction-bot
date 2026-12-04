@@ -9,7 +9,9 @@ sticky active strategy and switches to the next one only on network errors.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from collections.abc import Iterable
+from typing import Any
 
 import structlog
 
@@ -32,9 +34,10 @@ class ProxyRotator:
     ``None`` and :meth:`rotate` is a no-op returning ``None``.
     """
 
-    def __init__(self, proxies: list[str] | str, channel: str = "") -> None:
+    def __init__(self, proxies: list[str] | str, channel: str = "", metrics: Any = None) -> None:
         self.proxies: list[str] = parse_proxy_list(proxies)
         self.channel: str = channel
+        self.metrics: Any = metrics
         self.current_index: int = 0
         self._lock = asyncio.Lock()
 
@@ -63,6 +66,11 @@ class ProxyRotator:
             self.current_index = (self.current_index + 1) % len(self.proxies)
             old_masked = mask_url_credentials(self.proxies[old_idx])
             new_masked = mask_url_credentials(self.proxies[self.current_index])
+        if self.metrics is not None and hasattr(self.metrics, "inc"):
+            with contextlib.suppress(Exception):
+                self.metrics.inc("dpi_bypass_switches")
+                if self.channel:
+                    self.metrics.inc(f"dpi_bypass_switches_{self.channel}")
         log.warning(
             "dpi_bypass_switched",
             channel=self.channel,

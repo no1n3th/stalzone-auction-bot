@@ -128,7 +128,9 @@ class AppContainer:
         self._dlq_factory = dlq_factory
         assert self.session is not None
         if s.discord_webhooks:
-            self.notifiers.append(DiscordNotifier(s, self.session, dlq_factory=dlq_factory))
+            self.notifiers.append(
+                DiscordNotifier(s, self.session, dlq_factory=dlq_factory, metrics=self.metrics)
+            )
         if s.telegram_bot_token.get_secret_value():
             notifier = TelegramNotifier(
                 s,
@@ -139,6 +141,7 @@ class AppContainer:
                     self.telegram_bot.bot if self.telegram_bot is not None else None
                 ),
                 db=self.db,
+                metrics=self.metrics,
             )
             self.notifiers.append(notifier)
         else:

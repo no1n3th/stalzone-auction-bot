@@ -136,3 +136,16 @@ async def test_telegram_bot_lifecycle_and_polling_restart(monkeypatch: pytest.Mo
     await bot_wrapper.run_forever()
     assert calls == 2
     assert fake_aiogram_bot.session.close.await_count >= 1
+
+
+async def test_f39_proxy_rotation_metric() -> None:
+    from metrics.metrics import MetricsCollector
+    from notify.proxy_pool import ProxyRotator
+
+    m = MetricsCollector(enabled=True)
+    rot = ProxyRotator(
+        "socks5://127.0.0.1:1081,socks5://127.0.0.1:1082", channel="discord", metrics=m
+    )
+    await rot.rotate("timeout")
+    assert m.get("dpi_bypass_switches") == 1.0
+    assert b"stalzone_dpi_bypass_switches" in m.render()

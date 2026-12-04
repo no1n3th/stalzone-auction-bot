@@ -1245,3 +1245,27 @@ async def test_publish_events_suppresses_meta_duplicates_within_cooldown(session
             )
             == 1
         )
+
+
+async def test_f37_oom_watchdog_exit_code() -> None:
+    from unittest.mock import patch
+
+    from config.settings import Settings
+    from scanner.workers import oom_monitor_worker
+
+    s = Settings(
+        _env_file=None,
+        database_url="sqlite+aiosqlite:///:memory:",
+        oom_watchdog_mb=100,
+        oom_check_interval_sec=0.001,
+    )
+    stop = asyncio.Event()
+    c = SimpleNamespace(settings=s, metrics=SimpleNamespace(set_gauge=lambda *a: None))
+    with (
+        patch("scanner.workers.cgroup_memory_limit_bytes", return_value=100 * 1024 * 1024),
+        patch("scanner.workers.cgroup_memory_usage_bytes", return_value=50 * 1024 * 1024),
+        pytest.raises(SystemExit) as exc_info,
+    ):
+        await asyncio.wait_for(oom_monitor_worker(c, stop), timeout=2.0)
+    assert exc_info.value.code == 75
+    assert stop.is_set()

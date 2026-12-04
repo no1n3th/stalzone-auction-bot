@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import json
 import math
+import sys
 from collections.abc import Set as ABSet
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -415,9 +416,9 @@ async def oom_monitor_worker(container: Any, stop: asyncio.Event) -> None:
                         streak=low_streak,
                     )
                     if low_streak >= 3:
-                        log.critical("oom_watchdog_triggering_restart", streak=low_streak)
+                        log.critical("oom_watchdog_exit", exit_code=75, streak=low_streak)
                         stop.set()
-                        return
+                        sys.exit(75)
                 else:
                     low_streak = 0
         except Exception as exc:
