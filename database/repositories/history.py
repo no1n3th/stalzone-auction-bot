@@ -328,8 +328,12 @@ class HistoryRepository:
         return len(doomed)
 
     async def bulk_insert(self, rows: Sequence[dict[str, Any]]) -> int:
+        ins, _ = await self.bulk_insert_net(rows)
+        return ins
+
+    async def bulk_insert_net(self, rows: Sequence[dict[str, Any]]) -> tuple[int, int]:
         if not rows:
-            return 0
+            return 0, 0
         values: list[dict[str, Any]] = []
         tiers: set[tuple[str, int, int]] = set()
         now_utc = datetime.now(UTC)
@@ -363,7 +367,7 @@ class HistoryRepository:
                 }
             )
         if not values:
-            return 0
+            return 0, 0
         ins_fn = _dialect_insert(self.session)
         inserted = 0
         for i in range(0, len(values), 500):
@@ -379,9 +383,10 @@ class HistoryRepository:
             rc = int(getattr(res, "rowcount", 0) or 0)
             if rc > 0:
                 inserted += rc
+        evicted = 0
         for item_id, quality, upgrade in tiers:
-            await self._enforce_cap(item_id, quality, upgrade)
-        return inserted
+            evicted += await self._enforce_cap(item_id, quality, upgrade)
+        return inserted, evicted
 
     async def sample_size(self, item_id: str, quality: int, upgrade: int) -> int:
         return (await self.sample_sizes(item_id)).get((quality, upgrade), 0)

@@ -125,9 +125,10 @@ async def history_sync_worker(container: Any, stop: asyncio.Event) -> None:
                             rows, retention_days=settings.history_retention_days
                         )
                         if fresh_rows:
-                            inserted = await repo.bulk_insert(fresh_rows)
-                            if inserted > 0:
-                                container.metrics.inc("history_rows", inserted)
+                            inserted, evicted = await repo.bulk_insert_net(fresh_rows)
+                            net = max(0, inserted - evicted)
+                            if net > 0:
+                                container.metrics.inc("history_rows", net)
             except Exception as exc:
                 log.warning("history_sync_failed", item_id=item_id, error=str(exc))
             await interruptible_sleep(0.3, stop)

@@ -193,3 +193,105 @@ def test_n8_atomic_reload_preserves_dynamic_on_duplicate_yaml(tmp_path) -> None:
     os.utime(cfg, (time.time() + 4, time.time() + 4))
     assert reg.maybe_reload() is True
     assert reg.get("dyn_keep") is not None
+
+
+async def test_n9_db07_net_history_metric_and_zero_sql_on_repeat_sync(tmp_path) -> None:
+    import asyncio
+    from datetime import UTC, datetime, timedelta
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from sqlalchemy import event
+
+    from config.settings import Settings
+    from database.engine import Database
+    from database.repositories.history import HistoryRepository
+    from metrics.metrics import MetricsCollector
+    from scanner.workers import history_sync_worker
+
+    db = Database(f"sqlite+aiosqlite:///{(tmp_path / 'n9.db').as_posix()}", run_migrations=True)
+    await db.connect()
+    try:
+        base = datetime(2026, 12, 1, 10, 0, tzinfo=UTC)
+        async with db.session(write=True) as ses:
+            repo = HistoryRepository(ses, rows_per_item=3)
+            # Fill 3 rows, then insert 2 newer -> 2 inserted, 2 evicted -> net == 0
+            await repo.bulk_insert(
+                [
+                    {
+                        "item_id": "y5vw",
+                        "quality": 4,
+                        "upgrade": 0,
+                        "price": 100.0 + i,
+                        "created_at": base + timedelta(minutes=i),
+                    }
+                    for i in range(3)
+                ]
+            )
+            inserted, evicted = await repo.bulk_insert_net(
+                [
+                    {
+                        "item_id": "y5vw",
+                        "quality": 4,
+                        "upgrade": 0,
+                        "price": 200.0 + i,
+                        "created_at": base + timedelta(minutes=10 + i),
+                    }
+                    for i in range(2)
+                ]
+            )
+            assert (inserted, evicted) == (2, 2)
+
+        # Repeat sync of same 200 items via history_sync_worker -> 0 INSERT and 0 DELETE
+        raw_200 = [
+            {
+                "price": 5000.0 + i,
+                "amount": 1,
+                "time": (base + timedelta(hours=1, seconds=i)).isoformat(),
+                "additional": {"qlt": 4, "ptn": 0},
+            }
+            for i in range(200)
+        ]
+        s = Settings(
+            _env_file=None,
+            database_url=db.dsn,
+            history_rows_per_item=200,
+            history_sync_interval_sec=3600.0,
+        )
+        metrics = MetricsCollector(enabled=False)
+        c = SimpleNamespace(
+            db=db,
+            settings=s,
+            artifacts=SimpleNamespace(ids=lambda: ["y5vw"]),
+            client=SimpleNamespace(get_history=AsyncMock(return_value=raw_200)),
+            metrics=metrics,
+        )
+        stop = asyncio.Event()
+        t = asyncio.create_task(history_sync_worker(c, stop))
+        await asyncio.sleep(0.5)
+        stop.set()
+        await t
+        assert metrics.get("history_rows") == 197.0
+
+        sql_log: list[str] = []
+        assert db.engine is not None
+
+        def _on_sql(_conn, _cursor, statement, *_args):
+            upper = statement.lstrip().upper()
+            if upper.startswith(("INSERT", "DELETE")):
+                sql_log.append(upper)
+
+        event.listen(db.engine.sync_engine, "before_cursor_execute", _on_sql)
+        try:
+            stop2 = asyncio.Event()
+            t2 = asyncio.create_task(history_sync_worker(c, stop2))
+            await asyncio.sleep(0.5)
+            stop2.set()
+            await t2
+        finally:
+            event.remove(db.engine.sync_engine, "before_cursor_execute", _on_sql)
+
+        assert sql_log == []
+        assert metrics.get("history_rows") == 197.0
+    finally:
+        await db.close()
