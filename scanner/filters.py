@@ -6,6 +6,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Protocol
 
+import structlog
+
 from config.artifacts import ArtifactConfig
 from models.lot import Lot
 from scanner.pricing import (
@@ -68,6 +70,9 @@ class ScanContext:
 
     def sample(self, quality: int, upgrade: int) -> int:
         return self.samples.get((quality, upgrade), 0)
+
+
+log = structlog.get_logger(__name__)
 
 
 class Filter:
@@ -198,6 +203,13 @@ class ProfitFilter(Filter):
             if nxt0 is not None:
                 net_next0 = profit_pct(nxt0, lot.price, ctx.fee)
                 if net_next0 < competitor_gate(threshold):
+                    log.debug(
+                        "lot_rejected_by_competitor",
+                        item_id=lot.item_id,
+                        price=lot.price,
+                        next_price=nxt0,
+                        net_next_pct=round(net_next0, 2),
+                    )
                     return False
             target = avg_own if avg_own is not None else avg0
             if target is not None and profit_pct(target, lot.price, ctx.fee) >= threshold:
@@ -216,6 +228,13 @@ class ProfitFilter(Filter):
         if nxt is not None:
             net_next = profit_pct(nxt, lot.price, ctx.fee)
             if net_next < competitor_gate(threshold):
+                log.debug(
+                    "lot_rejected_by_competitor",
+                    item_id=lot.item_id,
+                    price=lot.price,
+                    next_price=nxt,
+                    net_next_pct=round(net_next, 2),
+                )
                 return False
         return (
             own_avg_usable
@@ -260,14 +279,20 @@ class ProfitFilter(Filter):
     def _next_competitor(lot: Lot, ctx: ScanContext) -> float | None:
         """Next (second cheapest) live buyout of the very same group.
 
-        ``None`` when no competitor above this lot exists on the auction.
+        Treats same-price listings as competitors (``rem[1]`` when ``len(rem) >= 2``)
+        so market-price twins never pass as profitable deals. Returns ``None`` only
+        when this lot is the sole active listing in its ``(quality, upgrade)`` group.
         """
         key = (lot.quality, lot.upgrade)
         group_map = getattr(ctx, "market_group", None) or {}
         if key not in group_map:
             return None
         rem = sorted(ProfitFilter._own_level_prices(ctx, lot))
-        others = [p for p in rem if p > lot.price + 1e-9]
+        if len(rem) < 2:
+            return None
+        if rem[0] >= lot.price - 1e-9:
+            return rem[1]
+        others = [p for p in rem if p >= lot.price - 1e-9]
         return others[0] if others else None
 
     @staticmethod

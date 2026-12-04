@@ -490,3 +490,33 @@ def test_f31_profit_filter_uses_market_group_only() -> None:
         market_group={(2, 0): [700.0, 1200.0]},
     )
     assert ProfitFilter._own_level_prices(ctx, lot(price=700.0)) == [700.0, 1200.0]
+
+
+def test_market_price_twin_rejected_as_competitor(capsys: pytest.CaptureFixture[str]) -> None:
+    ctx_same = make_ctx(
+        avg_cache={(2, 0): 98_648.0},
+        samples={(2, 0): 50},
+        market_min={(2, 0): 70_000.0},
+        market_group={(2, 0): [70_000.0, 70_000.0]},
+    )
+    assert ProfitFilter._next_competitor(lot(price=70_000.0), ctx_same) == 70_000.0
+    assert ProfitFilter().check(lot(price=70_000.0), ctx_same) is False
+    assert "lot_rejected_by_competitor" in capsys.readouterr().out
+    # Cheaper than market (60 000 vs next 70 000 -> +10.8% net, DB avg 98 648 -> +56.2% net) -> PASSES
+    ctx_cheap = make_ctx(
+        threshold_provider=lambda *_a: 10.0,
+        artifact=ArtifactConfig(
+            item_id="5r5g",
+            name="Ice Hedgehog",
+            tier="A",
+            min_quality=1,
+            upgrades=(0, 15),
+            profit_threshold_pct=10.0,
+        ),
+        avg_cache={(2, 0): 98_648.0},
+        samples={(2, 0): 50},
+        market_min={(2, 0): 60_000.0},
+        market_group={(2, 0): [60_000.0, 70_000.0]},
+    )
+    assert ProfitFilter._next_competitor(lot(price=60_000.0), ctx_cheap) == 70_000.0
+    assert ProfitFilter().check(lot(price=60_000.0), ctx_cheap) is True

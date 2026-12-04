@@ -336,7 +336,10 @@ class TestScannerEngine:
         assert lot_a.content_signature == lot_b.content_signature
         with pytest.raises(ValueError):
             _Lot.from_api("y5vw", lots[-1])
+        from scanner.filters import ProfitFilter as _PF
+
         scanner, bus, metrics = make_scanner(settings, session_factory, lots, tmp_path)
+        scanner.filters = [f for f in scanner.filters if not isinstance(f, _PF)]
         received: list = []
         bus.subscribe(lambda e: received.append(e) or _noop())
         await scanner.scan_item("y5vw")
