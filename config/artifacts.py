@@ -116,7 +116,7 @@ class ArtifactConfig(BaseModel, frozen=True):
     #: card builder assemble the raw icon URL directly, without waiting for
     #: the GitHub items-db sync to complete.
     icon_category: IconCategory | None = None
-    min_quality: int | None = None  # None -> любая редкость (напр. Регалий)
+    min_quality: int | None = None  # None -> любая редкость (кроме Обычного q0)
     upgrades: tuple[int, ...] = (0, 15)
     profit_threshold_pct: float | None = None
 
@@ -220,6 +220,8 @@ class ArtifactRegistry:
         self.path = path
         self._mtime: float = -1.0
         self._by_id: dict[str, ArtifactConfig] = {}
+        self._dynamic: dict[str, ArtifactConfig] = {}
+        self._icon_overrides: dict[str, IconCategory] = {}
         self._tiers: dict[str, TierSpec] = dict(TIER_SPEC_DEFAULTS)
         if not path.exists():
             raise OSError(f"artifacts config not found: {path}")
@@ -239,9 +241,14 @@ class ArtifactRegistry:
             if art.item_id in by_id:
                 raise ValueError(f"duplicate artifact in config: {art.item_id}")
             by_id[art.item_id] = art
+            self._dynamic.pop(art.item_id, None)
+        merged: dict[str, ArtifactConfig] = {**self._dynamic, **by_id}
+        for iid, sub in self._icon_overrides.items():
+            if iid in merged:
+                merged[iid] = merged[iid].model_copy(update={"icon_category": sub})
         tiers = dict(TIER_SPEC_DEFAULTS)
         tiers.update(parsed.tiers)
-        self._by_id = by_id
+        self._by_id = merged
         self._tiers = tiers
         self._mtime = mtime
         return True
@@ -294,14 +301,33 @@ class ArtifactRegistry:
         return list(self._by_id)
 
     def add(self, artifact: ArtifactConfig) -> bool:
-        """Dynamically register an artifact (hot-reload of new items).
+        """Dynamically register an artifact (preserved across YAML reloads).
 
         Item ids are case-sensitive; duplicates are ignored. Returns True
         when the artifact was added, False when it is already tracked.
         """
         if artifact.item_id in self._by_id:
             return False
+        self._dynamic[artifact.item_id] = artifact
+        sub = self._icon_overrides.get(artifact.item_id)
+        if sub is not None:
+            artifact = artifact.model_copy(update={"icon_category": sub})
         self._by_id[artifact.item_id] = artifact
+        return True
+
+    def set_icon_category(self, item_id: str, sub: IconCategory) -> bool:
+        """Persist hydrated icon_category override across YAML reloads (N1)."""
+        self._icon_overrides[item_id] = sub
+        if item_id in self._dynamic:
+            self._dynamic[item_id] = self._dynamic[item_id].model_copy(
+                update={"icon_category": sub}
+            )
+        cur = self._by_id.get(item_id)
+        if cur is None:
+            return False
+        if cur.icon_category == sub:
+            return False
+        self._by_id[item_id] = cur.model_copy(update={"icon_category": sub})
         return True
 
     @property

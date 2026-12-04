@@ -165,6 +165,7 @@ class DiscordNotifier(BaseNotifier):
         has_chart: bool = False,
         detected_at: datetime | None = None,
         min_sample_size: int | None = None,
+        has_own_avg: bool | None = None,
     ) -> dict[str, Any]:
         """Build the reference Russian Discord embed card for a profitable lot.
 
@@ -182,9 +183,11 @@ class DiscordNotifier(BaseNotifier):
         quality = clamp_quality(lot.quality)
         style = RARITY_STYLE[quality]
         clean_name = item_name or lot.item_id
-        # +15-tier averages are shared across all upgrades by the pricing
-        # cache; only an exact-tier / +0 average counts as "own" statistics.
-        has_own_avg = avg_price is not None and lot.upgrade == 0
+        eff_min = self.settings.min_sample_size if min_sample_size is None else min_sample_size
+        if has_own_avg is None:
+            has_own_avg = avg_price is not None and (
+                lot.upgrade == 0 or (db_records_count or 0) >= eff_min
+            )
         fields = build_lot_card_fields(
             item_name=clean_name,
             upgrade=lot.upgrade,

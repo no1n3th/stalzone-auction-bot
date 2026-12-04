@@ -537,8 +537,10 @@ def build_dispatcher(
         allowed = set(getattr(settings, "telegram_chat_id_list", []) or [])
         sub_fn = getattr(container_ref, "_telegram_subscribers", None)
         if callable(sub_fn):
-            with contextlib.suppress(Exception):
+            try:
                 allowed.update(await sub_fn())
+            except Exception as exc:
+                log.warning("telegram_member_check_db_failed", chat_id=chat_id, error=str(exc))
         return chat_id in allowed
 
     @dp.message(Command("start", "help"))
@@ -556,6 +558,16 @@ def build_dispatcher(
         def mget(name: str) -> float:
             return metrics.get(name) if metrics is not None else 0.0
 
+        def _last_scan_line() -> str:
+            from scanner import scheduler as sched_mod
+
+            ts = getattr(sched_mod, "LAST_SUCCESSFUL_SCAN_TS", 0.0) or getattr(
+                container_ref, "last_scan_ts", 0.0
+            )
+            if ts > 0:
+                return f"\u041f\u043e\u0441\u043b\u0435\u0434\u043d\u0438\u0439 \u0443\u0441\u043f\u0435\u0448\u043d\u044b\u0439 \u0441\u043a\u0430\u043d: {int(time.time() - ts)} \u0441 \u043d\u0430\u0437\u0430\u0434"
+            return "\u041f\u043e\u0441\u043b\u0435\u0434\u043d\u0438\u0439 \u0443\u0441\u043f\u0435\u0448\u043d\u044b\u0439 \u0441\u043a\u0430\u043d: \u0435\u0449\u0451 \u043d\u0435 \u0431\u044b\u043b\u043e"
+
         queues = [
             f"{n.channel}: {n.queue_size}" for n in (getattr(container_ref, "notifiers", []) or [])
         ]
@@ -568,12 +580,9 @@ def build_dispatcher(
             f"\u0421\u0435\u0437\u043e\u043d\u043d\u044b\u0445 \u0441\u043e\u0431\u044b\u0442\u0438\u0439: {int(mget('seasonal_events'))}",
             f"\u041e\u0448\u0438\u0431\u043a\u0438 \u0430\u0432\u0442\u043e\u0440\u0438\u0437\u0430\u0446\u0438\u0438 API: {int(mget('auth_errors'))}",
             f"\u0421\u0431\u043e\u0438 \u0432\u043e\u0440\u043a\u0435\u0440\u043e\u0432: {int(sum(v for k, v in getattr(metrics, '_local', {}).items() if k.startswith('worker_crash_')))}",
-            (
-                f"\u041f\u043e\u0441\u043b\u0435\u0434\u043d\u0438\u0439 \u0443\u0441\u043f\u0435\u0448\u043d\u044b\u0439 \u0441\u043a\u0430\u043d: {int(time.time() - getattr(container_ref, 'last_scan_ts', 0.0))} \u0441 \u043d\u0430\u0437\u0430\u0434"
-                if getattr(container_ref, "last_scan_ts", 0.0) > 0
-                else "\u041f\u043e\u0441\u043b\u0435\u0434\u043d\u0438\u0439 \u0443\u0441\u043f\u0435\u0448\u043d\u044b\u0439 \u0441\u043a\u0430\u043d: \u0435\u0449\u0451 \u043d\u0435 \u0431\u044b\u043b\u043e"
-            ),
+            _last_scan_line(),
             f"\u041e\u0447\u0435\u0440\u0435\u0434\u0438 \u043d\u043e\u0442\u0438\u0444\u0438\u043a\u0430\u0442\u043e\u0440\u043e\u0432: {', '.join(queues) or '\u043d\u0435\u0442 \u0430\u043a\u0442\u0438\u0432\u043d\u044b\u0445 \u043a\u0430\u043d\u0430\u043b\u043e\u0432'}",
+            f"DLQ (pending/dead): {int(mget('dlq_pending'))}/{int(mget('dlq_dead'))}",
         ]
         await message.answer("\n".join(lines))
 
@@ -689,8 +698,6 @@ def build_dispatcher(
 
     @dp.message(Command("unsubscribe"))
     async def cmd_unsubscribe(message: Message) -> None:
-        if not await _is_member(message.chat.id):
-            return
         db = getattr(container_ref, "db", None)
         if db is None:
             await message.answer(
@@ -700,14 +707,23 @@ def build_dispatcher(
         from database.repositories.telegram import TelegramSubscriberRepository
 
         async with db.session() as session:
-            await TelegramSubscriberRepository(session).remove(message.chat.id)
+            removed = await TelegramSubscriberRepository(session).remove(message.chat.id)
         for notifier in getattr(container_ref, "notifiers", []):
             invalidate = getattr(notifier, "invalidate_subscribers", None)
             if callable(invalidate):
                 invalidate()
-        await message.answer(
-            "\u0412\u044b \u043e\u0442\u043f\u0438\u0441\u0430\u043d\u044b \u043e\u0442 \u0440\u0430\u0441\u0441\u044b\u043b\u043a\u0438."
-        )
+        if removed:
+            await message.answer(
+                "\u0412\u044b \u043e\u0442\u043f\u0438\u0441\u0430\u043d\u044b \u043e\u0442 \u0440\u0430\u0441\u0441\u044b\u043b\u043a\u0438."
+            )
+        elif message.chat.id in (getattr(settings, "telegram_chat_id_list", []) or []):
+            await message.answer(
+                "\u042d\u0442\u043e\u0442 \u0447\u0430\u0442 \u0437\u0430\u0434\u0430\u043d \u0441\u0442\u0430\u0442\u0438\u0447\u0435\u0441\u043a\u0438 \u0432 TELEGRAM_CHAT_IDS \u2014 \u0443\u0434\u0430\u043b\u0438\u0442\u0435 \u0435\u0433\u043e \u0432 .env."
+            )
+        else:
+            await message.answer(
+                "\u042d\u0442\u043e\u0442 \u0447\u0430\u0442 \u043d\u0435 \u0431\u044b\u043b \u043f\u043e\u0434\u043f\u0438\u0441\u0430\u043d \u043d\u0430 \u0440\u0430\u0441\u0441\u044b\u043b\u043a\u0443."
+            )
 
     return dp
 

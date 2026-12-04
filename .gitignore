@@ -23,3 +23,7 @@ uv.lock
 code_dump.txt
 make_code_dump.ps1
 *.bak.*
+
+secrets/
+data/*.bak*
+.coverage

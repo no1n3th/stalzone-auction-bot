@@ -33,6 +33,7 @@ ignore_missing_imports = true
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
+markers = ["slow: slow tests"]
 addopts = "-p no:libtmux --cov=. --cov-report=term-missing --cov-fail-under=85"
 
 [tool.coverage.run]

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -11,7 +13,11 @@ from typing import Any
 import structlog
 from alembic import command
 from alembic.config import Config as AlembicConfig
-from sqlalchemy import event
+from alembic.runtime.migration import MigrationContext
+from alembic.script import ScriptDirectory
+from filelock import FileLock
+from sqlalchemy import event, text
+from sqlalchemy.engine import URL, make_url
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -19,7 +25,11 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
+from utils.logging_config import mask_url_credentials
+
 log = structlog.get_logger(__name__)
+
+_PG_MIGRATION_LOCK_ID = 742819401
 
 
 def normalize_dsn(dsn: str) -> str:
@@ -33,31 +43,78 @@ def normalize_dsn(dsn: str) -> str:
     return dsn
 
 
+def _sqlite_file_path(url: URL) -> Path | None:
+    if url.get_backend_name() != "sqlite":
+        return None
+    db_name = url.database or ""
+    if not db_name or db_name == ":memory:":
+        return None
+    if db_name.startswith("file:"):
+        raw = db_name[len("file:") :].split("?", 1)[0]
+        if not raw or raw == ":memory:":
+            return None
+        return Path(raw)
+    return Path(db_name)
+
+
 class Database:
-    def __init__(self, dsn: str, echo: bool = False, run_migrations: bool = True) -> None:
+    def __init__(
+        self,
+        dsn: str,
+        echo: bool = False,
+        run_migrations: bool = True,
+        settings: Any = None,
+        metrics: Any = None,
+    ) -> None:
         self.dsn = normalize_dsn(dsn)
         self.echo = echo
         self.run_migrations = run_migrations
+        self.settings = settings
+        self.metrics = metrics
         self.engine: AsyncEngine | None = None
         self.session_factory: async_sessionmaker[AsyncSession] | None = None
+        self._write_lock: asyncio.Lock | None = (
+            asyncio.Lock() if self.dsn.startswith("sqlite") else None
+        )
+
+    def _cfg(self, attr: str, default: Any) -> Any:
+        return getattr(self.settings, attr, default) if self.settings is not None else default
 
     async def connect(self, retries: int = 5, delay: float = 2.0) -> None:
-        if self.dsn.startswith("sqlite") and ":memory:" not in self.dsn:
-            # ensure parent dir for file-based sqlite
-            path = self.dsn.split("///")[-1]
-            if path and path != ":memory:":
-                Path(path).parent.mkdir(parents=True, exist_ok=True)
-        self.engine = create_async_engine(self.dsn, echo=self.echo, pool_pre_ping=True)
-        if self.dsn.startswith("sqlite"):
-            # WAL + busy_timeout: concurrent writers (scanner, discord,
-            # telegram senders, DLQ replay) must not hit "database is locked".
+        url = make_url(self.dsn)
+        masked_dsn = url.render_as_string(hide_password=True)
+        is_sqlite = url.get_backend_name() == "sqlite"
+        sqlite_path = _sqlite_file_path(url)
+        if sqlite_path is not None:
+            sqlite_path.parent.mkdir(parents=True, exist_ok=True)
+
+        engine_kwargs: dict[str, Any] = {"echo": self.echo, "pool_pre_ping": True}
+        if not is_sqlite:
+            stmt_timeout_ms = int(self._cfg("db_statement_timeout_ms", 30000))
+            engine_kwargs.update(
+                pool_size=int(self._cfg("db_pool_size", 10)),
+                max_overflow=int(self._cfg("db_max_overflow", 5)),
+                pool_timeout=float(self._cfg("db_pool_timeout_sec", 30)),
+                pool_recycle=int(self._cfg("db_pool_recycle_sec", 1800)),
+                connect_args={"command_timeout": stmt_timeout_ms / 1000.0},
+            )
+
+        self.engine = create_async_engine(self.dsn, **engine_kwargs)
+        if is_sqlite:
+            busy_ms = int(self._cfg("db_busy_timeout_ms", 30000))
+            wal_pages = int(self._cfg("db_wal_autocheckpoint_pages", 1000))
+
+            # WAL + synchronous=NORMAL trades minimal power-loss durability window
+            # for high concurrent throughput; foreign_keys=ON enforces FK integrity.
             @event.listens_for(self.engine.sync_engine, "connect")
             def _sqlite_pragmas(dbapi_conn: Any, _record: Any) -> None:
                 cursor = dbapi_conn.cursor()
                 try:
                     cursor.execute("PRAGMA journal_mode=WAL")
                     cursor.execute("PRAGMA synchronous=NORMAL")
-                    cursor.execute("PRAGMA busy_timeout=5000")
+                    cursor.execute(f"PRAGMA busy_timeout={busy_ms}")
+                    cursor.execute("PRAGMA foreign_keys=ON")
+                    cursor.execute(f"PRAGMA wal_autocheckpoint={wal_pages}")
                 finally:
                     cursor.close()
 
@@ -70,35 +127,133 @@ class Database:
                 break
             except Exception as exc:
                 last_exc = exc
-                log.warning("db_connect_retry", attempt=attempt, error=str(exc))
-                await asyncio.sleep(delay)
+                log.warning(
+                    "db_connect_retry",
+                    attempt=attempt,
+                    dsn=masked_dsn,
+                    error=mask_url_credentials(str(exc)),
+                )
+                if attempt + 1 < retries:
+                    await asyncio.sleep(delay)
         else:
-            raise RuntimeError(f"cannot connect to database: {last_exc}")
+            if self.engine is not None:
+                with contextlib.suppress(Exception):
+                    await self.engine.dispose()
+                self.engine = None
+            self.session_factory = None
+            raise RuntimeError(
+                f"cannot connect to database ({masked_dsn}): "
+                f"{mask_url_credentials(str(last_exc))}"
+            )
+
         if self.run_migrations:
-            await asyncio.to_thread(self._run_migrations, self.dsn)
-        log.info("db_connected", dsn=self.dsn.split("@")[-1])
+            try:
+                await self._run_migrations_locked(sqlite_path)
+            except Exception as exc:
+                rev_info = await self._revision_info()
+                log.error(
+                    "db_migration_failed",
+                    dsn=masked_dsn,
+                    current_revision=rev_info.get("current"),
+                    head_revision=rev_info.get("head"),
+                    error=mask_url_credentials(str(exc)),
+                )
+                raise
+        log.info("db_connected", dsn=masked_dsn)
+
+    async def _revision_info(self) -> dict[str, str | None]:
+        info: dict[str, str | None] = {"current": None, "head": None}
+        with contextlib.suppress(Exception):
+            cfg = self._alembic_config(self.dsn)
+            info["head"] = ScriptDirectory.from_config(cfg).get_current_head()
+        if self.engine is not None:
+            with contextlib.suppress(Exception):
+                async with self.engine.connect() as conn:
+                    info["current"] = await conn.run_sync(
+                        lambda sync_conn: MigrationContext.configure(
+                            sync_conn
+                        ).get_current_revision()
+                    )
+        return info
+
+    async def _run_migrations_locked(self, sqlite_path: Path | None) -> None:
+        if sqlite_path is not None:
+            lock_path = Path(f"{sqlite_path}.migrate.lock")
+
+            def _locked_sqlite() -> None:
+                with FileLock(str(lock_path), timeout=60):
+                    self._run_migrations(self.dsn)
+
+            await asyncio.to_thread(_locked_sqlite)
+            return
+
+        if not self.dsn.startswith("sqlite") and self.engine is not None:
+            async with self.engine.connect() as lock_conn:
+                await lock_conn.execute(
+                    text("SELECT pg_advisory_lock(:lid)"), {"lid": _PG_MIGRATION_LOCK_ID}
+                )
+                try:
+                    await asyncio.to_thread(self._run_migrations, self.dsn)
+                finally:
+                    with contextlib.suppress(Exception):
+                        await lock_conn.execute(
+                            text("SELECT pg_advisory_unlock(:lid)"),
+                            {"lid": _PG_MIGRATION_LOCK_ID},
+                        )
+            return
+
+        await asyncio.to_thread(self._run_migrations, self.dsn)
 
     @staticmethod
-    def _run_migrations(dsn: str) -> None:
+    def _alembic_config(dsn: str) -> AlembicConfig:
         cfg = AlembicConfig(str(Path(__file__).resolve().parent.parent / "alembic.ini"))
         cfg.attributes["configure_logger"] = False
         cfg.set_main_option("sqlalchemy.url", dsn.replace("%", "%%"))
+        return cfg
+
+    @staticmethod
+    def _run_migrations(dsn: str) -> None:
+        cfg = Database._alembic_config(dsn)
         command.upgrade(cfg, "head")
 
     @asynccontextmanager
-    async def session(self) -> AsyncIterator[AsyncSession]:
+    async def session(self, *, write: bool = False) -> AsyncIterator[AsyncSession]:
+        if self.session_factory is None:
+            raise RuntimeError("database is not connected")
+        lock_cm: Any = (
+            self._write_lock
+            if (write and self._write_lock is not None)
+            else contextlib.nullcontext()
+        )
+        async with lock_cm:
+            t0 = time.monotonic()
+            async with self.session_factory() as session:
+                try:
+                    yield session
+                    await session.commit()
+                except Exception:
+                    await session.rollback()
+                    raise
+                finally:
+                    if write:
+                        elapsed_ms = (time.monotonic() - t0) * 1000.0
+                        if self.metrics is not None and hasattr(self.metrics, "set_gauge"):
+                            with contextlib.suppress(Exception):
+                                self.metrics.set_gauge("db_write_tx_duration_ms", elapsed_ms)
+                        if elapsed_ms > 2000.0:
+                            log.warning("slow_write_tx", duration_ms=round(elapsed_ms, 1))
+
+    @asynccontextmanager
+    async def session_ro(self) -> AsyncIterator[AsyncSession]:
+        """Read-only session without implicit commit."""
         if self.session_factory is None:
             raise RuntimeError("database is not connected")
         async with self.session_factory() as session:
-            try:
-                yield session
-                await session.commit()
-            except Exception:
-                await session.rollback()
-                raise
+            yield session
 
     async def close(self) -> None:
         if self.engine is not None:
             await self.engine.dispose()
+
             self.engine = None
             self.session_factory = None

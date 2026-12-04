@@ -1,16 +1,47 @@
-"""End-to-end Alembic migration verification (upgrade head, check, downgrade/upgrade)."""
+"""End-to-end Alembic migration verification (SQLite + PostgreSQL 16, strict compare)."""
 
 from __future__ import annotations
 
 import asyncio
+import os
 from pathlib import Path
 
+import pytest
 from alembic import command
+from alembic.autogenerate import compare_metadata
 from alembic.config import Config
-from sqlalchemy import create_engine, inspect
+from alembic.runtime.migration import MigrationContext
+from sqlalchemy import create_engine, inspect, text
+
+from database.orm import Base
 
 
-async def test_alembic_migrations_upgrade_check_and_downgrade(tmp_path: Path) -> None:
+def _strict_schema_diffs(sync_url: str) -> list:
+    eng = create_engine(sync_url)
+    try:
+        with eng.connect() as conn:
+            mc = MigrationContext.configure(
+                conn,
+                opts={
+                    "target_metadata": Base.metadata,
+                    "compare_type": True,
+                    "compare_server_default": True,
+                },
+            )
+            return compare_metadata(mc, Base.metadata)
+    finally:
+        eng.dispose()
+
+
+def test_migrations_do_not_import_database_orm() -> None:
+    versions_dir = Path("migrations/versions")
+    for py_file in versions_dir.glob("*.py"):
+        content = py_file.read_text(encoding="utf-8")
+        assert "database.orm" not in content, f"{py_file} must not import database.orm"
+
+
+async def test_alembic_migrations_fresh_and_from_004_sqlite(tmp_path: Path) -> None:
+    # (a) Fresh DB -> head == ORM
     db_path = tmp_path / "mig_e2e.db"
     async_url = f"sqlite+aiosqlite:///{db_path}"
     sync_url = f"sqlite:///{db_path}"
@@ -19,6 +50,7 @@ async def test_alembic_migrations_upgrade_check_and_downgrade(tmp_path: Path) ->
 
     await asyncio.to_thread(command.upgrade, cfg, "head")
     await asyncio.to_thread(command.check, cfg)
+    assert _strict_schema_diffs(sync_url) == []
 
     eng = create_engine(sync_url)
     try:
@@ -30,10 +62,74 @@ async def test_alembic_migrations_upgrade_check_and_downgrade(tmp_path: Path) ->
             "dlq",
             "telegram_subscribers",
             "meta_state",
+            "sent_lots",
+            "market_snapshots",
         } <= tables
+        # Unused empty tables dropped by 011_drop_unused
+        assert {"config_kv", "feature_flags", "audit_log", "daily_rollup"}.isdisjoint(tables)
+
+        # Partial index predicate on dlq
+        dlq_idxs = {i["name"]: i for i in insp.get_indexes("dlq")}
+        assert "ix_dlq_due" in dlq_idxs
+        where_sql = str(dlq_idxs["ix_dlq_due"].get("dialect_options", {}).get("sqlite_where", ""))
+        assert "done = 0" in where_sql
+
+        # Unique constraint on market_snapshots
+        ms_uqs = {u["name"] for u in insp.get_unique_constraints("market_snapshots")}
+        assert "uq_market_snapshots_item_q_u" in ms_uqs
     finally:
         eng.dispose()
 
-    await asyncio.to_thread(command.downgrade, cfg, "005_sync_notifications_index")
+    # (d) Downgrade one step and upgrade back
+    await asyncio.to_thread(command.downgrade, cfg, "010_sent_lots_queued")
     await asyncio.to_thread(command.upgrade, cfg, "head")
-    await asyncio.to_thread(command.check, cfg)
+    assert _strict_schema_diffs(sync_url) == []
+
+    # (b) Upgrade from revision 004 with existing data preserves rows
+    db_004 = tmp_path / "from_004.db"
+    cfg_004 = Config("alembic.ini")
+    cfg_004.set_main_option("sqlalchemy.url", f"sqlite+aiosqlite:///{db_004}")
+    await asyncio.to_thread(command.upgrade, cfg_004, "004_history_natural_key")
+
+    eng4 = create_engine(f"sqlite:///{db_004}")
+    try:
+        with eng4.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO auction_history (item_id, quality, upgrade, price, amount, source, created_at) "
+                    "VALUES ('y5vw', 4, 0, 100000.0, 1, 'history', '2026-12-01 10:00:00')"
+                )
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO market_snapshots (item_id, quality, upgrade, min_price, lots_count, created_at) "
+                    "VALUES ('y5vw', 4, 0, 95000.0, 2, '2026-12-01 10:00:00')"
+                )
+            )
+    finally:
+        eng4.dispose()
+
+    await asyncio.to_thread(command.upgrade, cfg_004, "head")
+    assert _strict_schema_diffs(f"sqlite:///{db_004}") == []
+
+    eng4_after = create_engine(f"sqlite:///{db_004}")
+    try:
+        with eng4_after.connect() as conn:
+            hist_cnt = conn.execute(text("SELECT COUNT(*) FROM auction_history")).scalar()
+            snap_cnt = conn.execute(text("SELECT COUNT(*) FROM market_snapshots")).scalar()
+            assert hist_cnt == 1
+            assert snap_cnt == 1
+    finally:
+        eng4_after.dispose()
+
+
+@pytest.mark.slow
+async def test_alembic_migrations_postgresql16() -> None:
+    pg_url = os.environ.get("TEST_POSTGRES_URL", "")
+    if not pg_url:
+        pytest.skip("PostgreSQL 16 unavailable (set TEST_POSTGRES_URL to run PG16 migration E2E)")
+    cfg = Config("alembic.ini")
+    cfg.set_main_option("sqlalchemy.url", pg_url)
+    await asyncio.to_thread(command.upgrade, cfg, "head")
+    sync_pg = pg_url.replace("postgresql+asyncpg://", "postgresql://")
+    assert _strict_schema_diffs(sync_pg) == []

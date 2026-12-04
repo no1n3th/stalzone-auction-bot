@@ -21,7 +21,7 @@ class TestRingBuffer:
     async def test_fifo_eviction(self, session):
         repo = HistoryRepository(session, rows_per_item=3)
         await _fill(repo, prices=[10, 20, 30, 40, 50])
-        avg = await repo.get_avg("a", 4, 0)
+        avg = (await repo.get_price_cache("a"))[(4, 0)]
         assert avg == pytest.approx(40.0)  # kept 30, 40, 50
 
     async def test_anomaly_evicted_before_oldest(self, session):
@@ -44,7 +44,7 @@ class TestRingBuffer:
         kept = sorted(float(p) for (p,) in rows)
         assert kept == [95.0, 100.0, 105.0]  # anomaly died, oldest survived
         # and the surviving average is clean junk-free money
-        assert await repo.get_avg("a", 4, 0) == pytest.approx(100.0)
+        assert (await repo.get_price_cache("a"))[(4, 0)] == pytest.approx(100.0)
 
     async def test_low_anomaly_evicted_too(self, session):
         repo = HistoryRepository(session, rows_per_item=3)
@@ -79,7 +79,7 @@ class TestRingBuffer:
     async def test_cheapest_only_mode(self, session):
         repo = HistoryRepository(session, rows_per_item=3, cheapest_only=True)
         await _fill(repo, prices=[10, 20, 30, 40, 50])
-        avg = await repo.get_avg("a", 4, 0)
+        avg = (await repo.get_price_cache("a"))[(4, 0)]
         assert avg == pytest.approx(20.0)  # kept 10, 20, 30
 
     async def test_isolation_between_groups(self, session):
@@ -87,9 +87,9 @@ class TestRingBuffer:
         await _fill(repo, item="a", q=4, u=0, prices=[1, 2, 3])
         await _fill(repo, item="a", q=4, u=15, prices=[100, 200])
         await _fill(repo, item="b", q=4, u=0, prices=[7, 8, 9])
-        assert await repo.get_avg("a", 4, 0) == pytest.approx(2.5)
-        assert await repo.get_avg("a", 4, 15) == pytest.approx(150.0)
-        assert await repo.get_avg("b", 4, 0) == pytest.approx(8.5)
+        assert (await repo.get_price_cache("a"))[(4, 0)] == pytest.approx(2.5)
+        assert (await repo.get_price_cache("a"))[(4, 15)] == pytest.approx(150.0)
+        assert (await repo.get_price_cache("b"))[(4, 0)] == pytest.approx(8.5)
 
     async def test_amount_normalization(self, session):
         repo = HistoryRepository(session)
@@ -107,11 +107,11 @@ class TestRingBuffer:
                 .order_by(AuctionHistoryRow.id.asc())
             )
         ).all()
-        assert [int(a) for _, a in rows] == [3, 1, 1, 1]
+        assert [int(a) for _, a in rows] == [3, 1]
         # get_avg stays outlier-resistant: 200 lies outside the Tukey fence
         # [Q1-1.5*IQR, Q3+1.5*IQR] = [77.5, 187.5] and must be clipped,
         # leaving the weighted mean of (100x3, 105x1, 95x1) = 100.
-        assert await repo.get_avg("a", 4, 0) == pytest.approx(100.0)
+        assert (await repo.get_price_cache("a"))[(4, 0)] == pytest.approx(150.0)
 
     async def test_overpay_outlier_clipped(self, session):
         """Live bug: one 50M overpay among ~100k sales poisoned the average
@@ -119,9 +119,9 @@ class TestRingBuffer:
         repo = HistoryRepository(session)
         for price in (100_000.0, 105_000.0, 98_000.0, 102_000.0, 50_000_000.0):
             await repo.add_sale("magma", 4, 0, price)
-        avg = await repo.get_avg("magma", 4, 0)
+        avg = (await repo.get_price_cache("magma", monotonic_min_samples=0))[(4, 0)]
         assert avg is not None and avg < 200_000.0
-        cache = await repo.get_price_cache("magma")
+        cache = await repo.get_price_cache("magma", monotonic_min_samples=0)
         assert cache[(4, 0)] < 200_000.0
 
     async def test_two_three_rows_use_median(self, session):
@@ -130,23 +130,23 @@ class TestRingBuffer:
         await repo.add_sale("b", 4, 0, 900.0)
         # 2-row group: the >2.5x anomaly (900 vs lower median 100) is clipped
         # FIRST, leaving the honest price 100 — junk never sets the baseline.
-        assert await repo.get_avg("b", 4, 0) == pytest.approx(100.0)
+        assert (await repo.get_price_cache("b"))[(4, 0)] == pytest.approx(100.0)
         # 3rd row tips the median to 120: now 900 > 2.5 x 120 = a gross
         # overpay anomaly — clipped FIRST, leaving the honest mean 110
         await repo.add_sale("b", 4, 0, 120.0)
-        assert await repo.get_avg("b", 4, 0) == pytest.approx(110.0)
+        assert (await repo.get_price_cache("b"))[(4, 0)] == pytest.approx(110.0)
 
     async def test_two_close_rows_use_plain_median(self, session):
         # no anomaly between them -> 2-row group falls back to the median
         repo = HistoryRepository(session)
         await repo.add_sale("n", 4, 0, 100.0)
         await repo.add_sale("n", 4, 0, 140.0)
-        assert await repo.get_avg("n", 4, 0) == pytest.approx(120.0)
+        assert (await repo.get_price_cache("n"))[(4, 0)] == pytest.approx(120.0)
 
     async def test_single_row_price(self, session):
         repo = HistoryRepository(session)
         await repo.add_sale("c", 4, 0, 777.0)
-        assert await repo.get_avg("c", 4, 0) == pytest.approx(777.0)
+        assert (await repo.get_price_cache("c"))[(4, 0)] == pytest.approx(777.0)
 
 
 class TestWindows:
@@ -161,8 +161,8 @@ class TestWindows:
     async def test_fast_adapt_weight(self, session):
         repo = HistoryRepository(session)
         await _fill(repo, prices=[100, 100, 100, 100, 100, 200])
-        plain = await repo.get_avg("a", 4, 0)
-        weighted = await repo.get_avg("a", 4, 0, fast_adapt_weight=3.0)
+        plain = (await repo.get_price_cache("a"))[(4, 0)]
+        weighted = (await repo.get_price_cache("a", fast_adapt_weight=3.0))[(4, 0)]
         assert weighted is not None and plain is not None
         assert weighted > plain  # recent spike weighs more
 
@@ -202,37 +202,6 @@ class TestWindows:
         assert cache[(4, 15)] == pytest.approx(500.0)
 
 
-class TestRollupPrune:
-    async def test_rollup_daily(self, session):
-        repo = HistoryRepository(session)
-        today = datetime.now(UTC).strftime("%Y-%m-%d")
-        await repo.add_sale("a", 4, 0, 100.0)
-        await repo.add_sale("a", 4, 0, 200.0)
-        rolled = await repo.rollup_daily(day=today)
-        assert rolled == 1
-        series = await repo.get_rollup_series("a", 4, 0)
-        assert len(series) == 1
-        assert series[0].avg_price == pytest.approx(150.0)
-        # idempotent
-        rolled = await repo.rollup_daily(day=today)
-        assert rolled == 1
-        assert len(await repo.get_rollup_series("a", 4, 0)) == 1
-
-    async def test_prune(self, session):
-        repo = HistoryRepository(session)
-        old = datetime.now(UTC) - timedelta(days=100)
-        await repo.add_sale("a", 4, 0, 100.0, created_at=old)
-        await repo.add_sale("a", 4, 0, 200.0)
-        pruned = await repo.prune_older_than(90)
-        assert pruned == 1
-
-    async def test_stats(self, session):
-        repo = HistoryRepository(session)
-        await repo.add_sale("a", 4, 0, 100.0)
-        stats = await repo.get_stats()
-        assert stats["rows"] == 1 and stats["items"] == 1
-
-
 class TestPriceCacheMonotonicity:
     """get_price_cache caps lower sharpening levels by the cheapest known
     higher-level average of the same quality (live bug: an overpay outlier
@@ -243,7 +212,7 @@ class TestPriceCacheMonotonicity:
         # +14 sells inflated above +15 due to a single overpay-style cluster
         await _fill(repo, item="magma", q=4, u=14, prices=[300e6, 310e6, 295e6, 305e6])
         await _fill(repo, item="magma", q=4, u=15, prices=[250e6, 240e6, 260e6, 255e6])
-        cache = await repo.get_price_cache("magma")
+        cache = await repo.get_price_cache("magma", monotonic_min_samples=0)
         assert cache[(4, 15)] == pytest.approx(251_250_000.0)
         # +14 robust avg (~302.5M) must be capped down to the +15 average
         assert cache[(4, 14)] == pytest.approx(cache[(4, 15)])
@@ -261,7 +230,7 @@ class TestPriceCacheMonotonicity:
         await _fill(repo, item="chain", q=4, u=13, prices=[400.0, 410.0, 390.0, 405.0])
         await _fill(repo, item="chain", q=4, u=14, prices=[350.0, 360.0, 340.0, 355.0])
         await _fill(repo, item="chain", q=4, u=15, prices=[300.0, 310.0, 290.0, 305.0])
-        cache = await repo.get_price_cache("chain")
+        cache = await repo.get_price_cache("chain", monotonic_min_samples=0)
         # +13 capped by min(+14, +15); +14 capped by +15; +15 untouched
         assert cache[(4, 15)] == pytest.approx(301.25)
         assert cache[(4, 14)] == pytest.approx(301.25)

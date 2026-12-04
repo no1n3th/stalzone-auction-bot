@@ -36,8 +36,13 @@ log = structlog.get_logger(__name__)
 class AppContainer:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
-        self.db = Database(settings.database_url)
         self.metrics = MetricsCollector(enabled=settings.metrics_enabled)
+        self.db = Database(
+            settings.database_url,
+            run_migrations=settings.run_migrations_on_start,
+            settings=settings,
+            metrics=self.metrics,
+        )
         self.stop_event = asyncio.Event()
         self.started_at: float = time.time()
         self.session: aiohttp.ClientSession | None = None
@@ -67,6 +72,12 @@ class AppContainer:
 
         set_default_timezone(s.timezone)
         await self.db.connect()
+        from database.repositories.misc import SentLotsRepository
+
+        async with self.db.session(write=True) as session:
+            await SentLotsRepository(
+                session, cooldown_min=s.notify_cooldown_min
+            ).release_unconfirmed(older_than_sec=60)
         self.started_at = time.time()
 
         self.artifacts = ArtifactRegistry(s.resolve_path(s.artifacts_config_path))
@@ -81,13 +92,13 @@ class AppContainer:
         self.item_names = load_items_db_cache(s.resolve_path(s.items_db_path))
         # icons come from the full items db (name/category/icon_url per id)
         self.item_icons = {
-            iid: str(meta.get("icon_url") or "")
+            iid: (str(meta.get("icon_path") or "") or str(meta.get("icon_url") or ""))
             for iid, meta in load_items_db_full(s.resolve_path(s.items_db_path)).items()
-            if meta.get("icon_url")
+            if meta.get("icon_path") or meta.get("icon_url")
         }
 
         timeout = aiohttp.ClientTimeout(total=s.api_timeout_sec)
-        self.session = aiohttp.ClientSession(timeout=timeout)
+        self.session = aiohttp.ClientSession(timeout=timeout, trust_env=False)
         self.rate_limiter = TokenBucket(
             capacity=s.rate_limit_capacity,
             refill_rate=s.rate_limit_capacity / s.rate_limit_window_sec,

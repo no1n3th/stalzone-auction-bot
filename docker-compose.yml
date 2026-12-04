@@ -43,22 +43,13 @@ services:
         max-file: "3"
 
   backup:
-    image: alpine:3.20
+    build: ./docker/backup-sqlite
     container_name: stalzone-backup
     profiles: ["backup"]
     restart: unless-stopped
     volumes:
-      - stalzone-data:/data:ro
+      - stalzone-data:/data
       - stalzone-backups:/backups
-    command: >
-      sh -c "apk add --no-cache sqlite >/dev/null &&
-      while true; do
-        if [ -f /data/stalzone.db ]; then
-          sqlite3 /data/stalzone.db ".backup '/backups/stalzone_$(date +%Y%m%d_%H%M%S).db'";
-          ls -1t /backups/stalzone_*.db 2>/dev/null | tail -n +15 | xargs -r rm -f;
-        fi;
-        sleep 21600;
-      done"
 
 volumes:
   stalzone-data:

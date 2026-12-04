@@ -72,7 +72,12 @@ def _atomic_write_text(dest: Path, text: str) -> None:
     fd, tmp_name = tempfile.mkstemp(dir=str(dest.parent), prefix=f".{dest.name}.", suffix=".tmp")
     tmp_path = Path(tmp_name)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        try:
+            fh = os.fdopen(fd, "w", encoding="utf-8")
+        except Exception:
+            os.close(fd)
+            raise
+        with fh:
             fh.write(text)
             fh.flush()
             os.fsync(fh.fileno())
@@ -100,15 +105,7 @@ class StalzoneClient:
     ) -> None:
         self.settings = settings
         self.session = session
-        # Stalzone API traffic must always go DIRECT (minimal ping from the
-        # host region), ignoring system HTTP_PROXY/HTTPS_PROXY variables.
-        # aiohttp.ClientSession exposes trust_env as a read-only property, so
-        # we force the underlying private attribute when possible.
-        try:
-            if getattr(session, "trust_env", False):
-                session._trust_env = False
-        except Exception:  # mocked/frozen sessions in tests
-            pass
+
         self.rate_limiter = rate_limiter
         self.breaker = breaker
         self.metrics = metrics

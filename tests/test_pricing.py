@@ -134,7 +134,7 @@ async def test_price_cache_monotonic_cap_independent_of_insert_order(session_fac
                 ]
             )
         await ses.commit()
-        c_asc = await repo.get_price_cache("t2_item")
+        c_asc = await repo.get_price_cache("t2_item", monotonic_min_samples=0)
 
     async with session_factory() as ses:
         repo = HistoryRepository(ses)
@@ -154,6 +154,6 @@ async def test_price_cache_monotonic_cap_independent_of_insert_order(session_fac
                 ]
             )
         await ses.commit()
-        c_desc = await repo.get_price_cache("t2_item_desc")
+        c_desc = await repo.get_price_cache("t2_item_desc", monotonic_min_samples=0)
 
     assert c_asc == c_desc == {(2, 13): 300.0, (2, 14): 300.0, (2, 15): 300.0}

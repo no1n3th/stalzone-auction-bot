@@ -84,13 +84,23 @@ def _collect_secrets(settings: Any) -> list[str]:
         candidates.append(_val(getattr(settings, attr, None)))
     for w in getattr(settings, "discord_webhooks", []) or []:
         candidates.append(_val(w))
-    for purl in getattr(settings, "notify_proxy_urls", []) or []:
-        raw_p = _val(purl)
-        if isinstance(raw_p, str) and raw_p:
-            with contextlib.suppress(Exception):
-                ppwd = make_url(raw_p).password
-                if ppwd:
-                    candidates.append(ppwd)
+    proxy_urls: list[str] = []
+    for attr in (
+        "notify_proxy_urls",
+        "discord_proxy_urls",
+        "telegram_proxy_urls",
+        "notify_proxy_url",
+        "discord_proxy_url",
+        "telegram_proxy_url",
+    ):
+        raw = _val(getattr(settings, attr, "")) or ""
+        if isinstance(raw, str):
+            proxy_urls.extend(p.strip() for p in raw.split(",") if p.strip())
+    for purl in proxy_urls:
+        with contextlib.suppress(Exception):
+            ppwd = make_url(purl).password
+            if ppwd:
+                candidates.append(ppwd)
     for dsn in (_val(getattr(settings, "database_url", "")), os.environ.get("DATABASE_URL", "")):
         if isinstance(dsn, str) and dsn:
             with contextlib.suppress(Exception):

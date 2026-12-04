@@ -1,35 +1,35 @@
-"""Misc repositories: sent lots, DLQ, config KV, flags, meta state, market, notifications."""
+"""Misc repositories: sent lots, DLQ, meta state, market, notifications."""
 
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from collections.abc import Set as ABSet
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database.orm import (
-    AuditLogRow,
-    ConfigRow,
     DLQRow,
-    FeatureFlagRow,
     MarketSnapshotRow,
     MetaStateRow,
     NotificationRow,
     SentLotRow,
 )
+from utils.logging_config import mask_url_credentials
 
 
 def _utcnow() -> datetime:
     return datetime.now(UTC)
 
 
-def _aware(dt: datetime) -> datetime:
-    return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
+def _dialect_insert(session: AsyncSession) -> Any:
+    bind = session.get_bind()
+    name = bind.dialect.name if bind is not None else "sqlite"
+    return (postgresql if name == "postgresql" else sqlite).insert
 
 
 class SentLotsRepository:
@@ -37,26 +37,7 @@ class SentLotsRepository:
         self.session = session
         self.cooldown_min = cooldown_min
 
-    async def is_sent(self, signature: str) -> bool:
-        row = await self.session.scalar(
-            select(SentLotRow.created_at).where(SentLotRow.signature == signature)
-        )
-        if row is None:
-            return False
-        return _aware(row) > _utcnow() - timedelta(minutes=self.cooldown_min)
-
-    async def mark_sent(self, signature: str, item_id: str, price: float) -> None:
-        existing = await self.session.scalar(
-            select(SentLotRow).where(SentLotRow.signature == signature)
-        )
-        if existing is None:
-            self.session.add(SentLotRow(signature=signature, item_id=item_id, price=price))
-        else:
-            existing.created_at = _utcnow()
-            existing.price = price
-        await self.session.flush()
-
-    async def cleanup(self, older_than_hours: int = 24) -> int:
+    async def cleanup(self, older_than_hours: int = 48) -> int:
         cutoff = (
             _utcnow() + timedelta(seconds=1)
             if older_than_hours <= 0
@@ -71,6 +52,22 @@ class SentLotsRepository:
         sigs = [s for s in signatures if s]
         if sigs:
             await self.session.execute(delete(SentLotRow).where(SentLotRow.signature.in_(sigs)))
+
+    async def mark_queued(self, *signatures: str) -> None:
+        """Confirm that notifications for claimed signatures were enqueued (DB-21)."""
+        sigs = [s for s in signatures if s]
+        if sigs:
+            await self.session.execute(
+                update(SentLotRow).where(SentLotRow.signature.in_(sigs)).values(queued_at=_utcnow())
+            )
+
+    async def release_unconfirmed(self, older_than_sec: int = 60) -> int:
+        """Release stale claims that crashed before enqueue confirmation (DB-21)."""
+        cutoff = _utcnow() - timedelta(seconds=older_than_sec)
+        res = await self.session.execute(
+            delete(SentLotRow).where(SentLotRow.queued_at.is_(None), SentLotRow.created_at < cutoff)
+        )
+        return int(getattr(res, "rowcount", 0) or 0)
 
     async def sent_set(self, signatures: Iterable[str]) -> set[str]:
         uniq = list({s for s in signatures if s})
@@ -92,15 +89,19 @@ class SentLotsRepository:
     async def try_claim(self, signature: str, item_id: str, price: float) -> bool:
         now = _utcnow()
         cutoff = now - timedelta(minutes=self.cooldown_min)
-        bind = self.session.get_bind()
-        name = bind.dialect.name if bind is not None else "sqlite"
-        ins_fn = (postgresql if name == "postgresql" else sqlite).insert
+        ins_fn = _dialect_insert(self.session)
         stmt = (
             ins_fn(SentLotRow)
-            .values(signature=signature, item_id=item_id, price=float(price), created_at=now)
+            .values(
+                signature=signature,
+                item_id=item_id,
+                price=float(price),
+                created_at=now,
+                queued_at=None,
+            )
             .on_conflict_do_update(
                 index_elements=["signature"],
-                set_={"created_at": now, "price": float(price)},
+                set_={"created_at": now, "price": float(price), "queued_at": None},
                 where=SentLotRow.created_at <= cutoff,
             )
             .returning(SentLotRow.id)
@@ -120,86 +121,134 @@ class DLQRepository:
         await self.session.flush()
         return row
 
-    async def due(self, limit: int = 20) -> list[DLQRow]:
-        rows = await self.session.scalars(
-            select(DLQRow)
-            .where(DLQRow.done.is_(False), DLQRow.next_retry_at <= _utcnow())
-            .order_by(DLQRow.id)
-            .limit(limit)
-        )
-        return list(rows)
+    async def due(
+        self,
+        limit: int = 20,
+        channels: Sequence[str] | None = None,
+        lease_sec: int = 300,
+    ) -> list[DLQRow]:
+        if channels is not None and len(channels) == 0:
+            return []
+        now = _utcnow()
+        lease_until = now + timedelta(seconds=lease_sec)
+        conds = [
+            DLQRow.done.is_(False),
+            DLQRow.status == "pending",
+            DLQRow.next_retry_at <= now,
+            or_(DLQRow.locked_until.is_(None), DLQRow.locked_until < now),
+        ]
+        if channels is not None:
+            conds.append(DLQRow.channel.in_(list(channels)))
 
-    async def mark_retry(self, row_id: int, backoff_sec: float) -> None:
-        await self.session.execute(
-            update(DLQRow)
-            .where(DLQRow.id == row_id)
-            .values(
-                attempts=DLQRow.attempts + 1,
-                next_retry_at=_utcnow() + timedelta(seconds=backoff_sec),
+        bind = self.session.get_bind()
+        dialect_name = bind.dialect.name if bind is not None else "sqlite"
+
+        if dialect_name == "postgresql":
+            stmt = (
+                select(DLQRow)
+                .where(*conds)
+                .order_by(DLQRow.id)
+                .limit(limit)
+                .with_for_update(skip_locked=True)
             )
+            rows = list((await self.session.scalars(stmt)).all())
+            for r in rows:
+                r.locked_until = lease_until
+            await self.session.flush()
+            return rows
+
+        subq = select(DLQRow.id).where(*conds).order_by(DLQRow.id).limit(limit)
+        upd = (
+            update(DLQRow)
+            .where(
+                DLQRow.id.in_(subq),
+                or_(DLQRow.locked_until.is_(None), DLQRow.locked_until < now),
+            )
+            .values(locked_until=lease_until)
+            .returning(DLQRow.id)
         )
+        claimed_ids = list((await self.session.scalars(upd)).all())
+        if not claimed_ids:
+            return []
+        rows = list(
+            (
+                await self.session.scalars(
+                    select(DLQRow).where(DLQRow.id.in_(claimed_ids)).order_by(DLQRow.id)
+                )
+            ).all()
+        )
+        return rows
+
+    async def mark_retry(
+        self,
+        row_id: int,
+        backoff_sec: float,
+        payload: dict[str, Any] | None = None,
+        last_error: str | None = None,
+    ) -> None:
+        values: dict[str, Any] = {
+            "attempts": DLQRow.attempts + 1,
+            "next_retry_at": _utcnow() + timedelta(seconds=backoff_sec),
+            "locked_until": None,
+        }
+        if payload is not None:
+            values["payload"] = json.dumps(payload, ensure_ascii=False)
+        if last_error is not None:
+            values["last_error"] = mask_url_credentials(str(last_error))[:500]
+        await self.session.execute(update(DLQRow).where(DLQRow.id == row_id).values(**values))
 
     async def mark_done(self, row_id: int) -> None:
-        await self.session.execute(update(DLQRow).where(DLQRow.id == row_id).values(done=True))
+        await self.session.execute(
+            update(DLQRow).where(DLQRow.id == row_id).values(done=True, locked_until=None)
+        )
+
+    async def mark_dead(self, row_id: int, last_error: str = "") -> None:
+        values: dict[str, Any] = {
+            "status": "dead",
+            "done": True,
+            "locked_until": None,
+        }
+        if last_error:
+            values["last_error"] = mask_url_credentials(str(last_error))[:500]
+        await self.session.execute(update(DLQRow).where(DLQRow.id == row_id).values(**values))
 
     async def cleanup_done(self, older_than_hours: int = 48) -> int:
         cutoff = _utcnow() - timedelta(hours=older_than_hours)
         res = await self.session.execute(
-            delete(DLQRow).where(DLQRow.done.is_(True), DLQRow.created_at < cutoff)
+            delete(DLQRow).where(
+                DLQRow.done.is_(True),
+                DLQRow.status != "dead",
+                DLQRow.created_at < cutoff,
+            )
+        )
+        return int(getattr(res, "rowcount", 0) or 0)
+
+    async def cleanup_dead(self, older_than_days: int = 14) -> int:
+        cutoff = _utcnow() - timedelta(days=older_than_days)
+        res = await self.session.execute(
+            delete(DLQRow).where(DLQRow.status == "dead", DLQRow.created_at < cutoff)
         )
         return int(getattr(res, "rowcount", 0) or 0)
 
     async def count_pending(self) -> int:
         return int(
-            await self.session.scalar(select(func.count(DLQRow.id)).where(DLQRow.done.is_(False)))
+            await self.session.scalar(
+                select(func.count(DLQRow.id)).where(
+                    DLQRow.done.is_(False), DLQRow.status == "pending"
+                )
+            )
+            or 0
+        )
+
+    async def count_dead(self) -> int:
+        return int(
+            await self.session.scalar(select(func.count(DLQRow.id)).where(DLQRow.status == "dead"))
             or 0
         )
 
 
-class ConfigRepository:
-    def __init__(self, session: AsyncSession) -> None:
-        self.session = session
-
-    async def get(self, key: str, default: str | None = None) -> str | None:
-        row = await self.session.get(ConfigRow, key)
-        return row.value if row is not None else default
-
-    async def set(self, key: str, value: str) -> None:
-        row = await self.session.get(ConfigRow, key)
-        if row is None:
-            self.session.add(ConfigRow(key=key, value=value))
-        else:
-            row.value = value
-        await self.session.flush()
-
-    async def all(self) -> dict[str, str]:
-        rows = await self.session.scalars(select(ConfigRow))
-        return {r.key: r.value for r in rows}
-
-
-class FeatureFlagsRepository:
-    def __init__(self, session: AsyncSession) -> None:
-        self.session = session
-
-    async def is_enabled(self, name: str, default: bool = False) -> bool:
-        row = await self.session.get(FeatureFlagRow, name)
-        return row.enabled if row is not None else default
-
-    async def set(self, name: str, enabled: bool) -> None:
-        row = await self.session.get(FeatureFlagRow, name)
-        if row is None:
-            self.session.add(FeatureFlagRow(name=name, enabled=enabled))
-        else:
-            row.enabled = enabled
-        await self.session.flush()
-
-    async def all(self) -> dict[str, bool]:
-        rows = await self.session.scalars(select(FeatureFlagRow))
-        return {r.name: r.enabled for r in rows}
-
-
 class MetaStateRepository:
-    """Persistent key-value state for meta rules (invalidated groups etc.)."""
+    """Persistent key-value state for meta rules (invalidated groups, cooldowns)."""
 
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
@@ -233,21 +282,47 @@ class MarketRepository:
         self.session = session
 
     async def replace_for_item(self, item_id: str, snapshots: list[dict[str, Any]]) -> int:
-        await self.session.execute(
-            delete(MarketSnapshotRow).where(MarketSnapshotRow.item_id == item_id)
-        )
-        for snap in snapshots:
-            self.session.add(
-                MarketSnapshotRow(
-                    item_id=item_id,
-                    quality=int(snap.get("quality", 0)),
-                    upgrade=int(snap.get("upgrade", 0)),
-                    min_price=float(snap["min_price"]),
-                    lots_count=int(snap.get("lots_count", 0)),
-                )
+        if not snapshots:
+            await self.session.execute(
+                delete(MarketSnapshotRow).where(MarketSnapshotRow.item_id == item_id)
             )
-        await self.session.flush()
-        return len(snapshots)
+            return 0
+        now = _utcnow()
+        by_tier: dict[tuple[int, int], dict[str, Any]] = {}
+        for snap in snapshots:
+            q = int(snap.get("quality", 0))
+            u = int(snap.get("upgrade", 0))
+            by_tier[(q, u)] = {
+                "item_id": item_id,
+                "quality": q,
+                "upgrade": u,
+                "min_price": float(snap["min_price"]),
+                "lots_count": int(snap.get("lots_count", 0)),
+                "created_at": now,
+            }
+        values = list(by_tier.values())
+        ins_fn = _dialect_insert(self.session)
+        stmt = ins_fn(MarketSnapshotRow).values(values)
+        stmt = stmt.on_conflict_do_update(
+            index_elements=["item_id", "quality", "upgrade"],
+            set_={
+                "min_price": stmt.excluded.min_price,
+                "lots_count": stmt.excluded.lots_count,
+                "created_at": stmt.excluded.created_at,
+            },
+        )
+        await self.session.execute(stmt)
+        keep_clauses = [
+            and_(MarketSnapshotRow.quality == q, MarketSnapshotRow.upgrade == u)
+            for (q, u) in by_tier
+        ]
+        await self.session.execute(
+            delete(MarketSnapshotRow).where(
+                MarketSnapshotRow.item_id == item_id,
+                ~or_(*keep_clauses),
+            )
+        )
+        return len(values)
 
     async def get_price(self, item_id: str, quality: int, upgrade: int) -> float | None:
         value = await self.session.scalar(
@@ -257,7 +332,6 @@ class MarketRepository:
                 MarketSnapshotRow.quality == quality,
                 MarketSnapshotRow.upgrade == upgrade,
             )
-            .order_by(MarketSnapshotRow.created_at.desc())
             .limit(1)
         )
         return float(value) if value is not None else None
@@ -303,11 +377,10 @@ class NotificationsRepository:
             or 0
         )
 
+    async def cleanup(self, older_than_days: int = 30) -> int:
+        cutoff = _utcnow() - timedelta(days=older_than_days)
+        res = await self.session.execute(
+            delete(NotificationRow).where(NotificationRow.created_at < cutoff)
+        )
 
-class AuditRepository:
-    def __init__(self, session: AsyncSession) -> None:
-        self.session = session
-
-    async def log(self, username: str, action: str, details: str = "") -> None:
-        self.session.add(AuditLogRow(username=username, action=action, details=details))
-        await self.session.flush()
+        return int(getattr(res, "rowcount", 0) or 0)

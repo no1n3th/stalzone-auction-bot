@@ -1,16 +1,22 @@
-"""Auction history repository: ring buffer (FIFO cap), sliding averages, rollups."""
+"""Auction history repository: ring buffer (FIFO cap), sliding averages, windows."""
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import math
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import structlog
 from sqlalchemy import delete, func, select
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from database.orm import AuctionHistoryRow, DailyRollupRow
+from database.orm import AuctionHistoryRow
+
+log = structlog.get_logger(__name__)
 
 
 def _percentile(sorted_vals: list[float], q: float) -> float:
@@ -35,10 +41,6 @@ def _wavg(pairs: Sequence[tuple[float, int]]) -> float:
     return sum(p * a for p, a in pairs) / total
 
 
-#: Outlier bounds relative to the group median: a sale above ``2.5 x`` or
-#: below ``0.25 x`` the median is considered nonsense (live bug: 5 000 000 at
-#: a 100 000 median) and gets evicted from the ring buffer BEFORE the oldest
-#: rows, and clipped out of every robust average.
 OUTLIER_HIGH_MULT: float = 2.5
 OUTLIER_LOW_MULT: float = 0.25
 
@@ -53,19 +55,12 @@ def _is_outlier(price: float, median: float) -> bool:
 def _robust_avg(prices: list[float], amounts: list[int] | None = None) -> float | None:
     """Outlier-resistant average price for one ``(item, quality, upgrade)`` group.
 
-    Live bug: a single overpay sale (e.g. ``50 000 000`` among sales around
-    ``100 000``) dragged the DB average to millions and produced absurd
-    ``+5000 %`` profit notifications. Rules:
-
-    * first pass — clip hard anomalies against the median: anything above
-      ``2.5 x median`` or below ``0.25 x median`` (5 000 000 at a 100 000
-      median) never contributes to the average;
-    * ``>= 4`` records — additionally apply the Tukey fence: drop points
-      outside ``[Q1 - 1.5*IQR, Q3 + 1.5*IQR]`` AND anything above ``3 x
-      median``; weighted-average the survivors (fall back to the median when
-      the filter would remove everything);
-    * ``2-3`` records — plain median (too few points to trust IQR);
-    * ``1`` record — its own price.
+    Uses the original sample size ``n = len(prices)`` to pick the branch:
+    * ``n == 0`` -> ``None``;
+    * ``n == 1`` -> its own price;
+    * ``n <= 3`` -> median after lower-median gross anomaly clipping (``0.25x..2.5x``);
+    * ``n >= 4`` -> weighted average after lower-median clipping + Tukey IQR fence
+      and ``<= 3x median`` cap (falls back to median when all points are clipped).
     """
     n = len(prices)
     if n == 0:
@@ -76,23 +71,12 @@ def _robust_avg(prices: list[float], amounts: list[int] | None = None) -> float 
     if n == 1:
         return pairs[0][0]
     vals = sorted(p for p, _ in pairs)
-    # Anomaly-first clipping: gross median-deviants are cut before any of the
-    # other rules get a chance to weigh them in. The bounds use the LOWER
-    # median (element at index (n-1)//2): with an even count the interpolated
-    # midpoint would let a single gross overpay hide behind itself — e.g.
-    # [100, 900] has interp median 500 (900 <= 2.5*500), but against the
-    # lower median 100 the 900 sale is a clear >2.5x anomaly and must be
-    # clipped immediately, leaving the honest price 100.
     med_lo = vals[(len(vals) - 1) // 2]
     pairs = [pa for pa in pairs if not _is_outlier(pa[0], med_lo)] or pairs
-    if not pairs:
-        return med_lo
     vals = sorted(p for p, _ in pairs)
     med = _percentile(vals, 0.5)
     if n <= 3:
-        return _median([p for p, _ in pairs])
-    vals = sorted(p for p, _ in pairs)
-    med = _percentile(vals, 0.5)
+        return med
     q1 = _percentile(vals, 0.25)
     q3 = _percentile(vals, 0.75)
     iqr = q3 - q1
@@ -105,11 +89,69 @@ def _robust_avg(prices: list[float], amounts: list[int] | None = None) -> float 
     return _wavg(kept)
 
 
+def _blend_recent(pairs: list[tuple[float, int]], fast_adapt_weight: float) -> float | None:
+    """Compute robust average blended with the recent third when ``fast_adapt_weight > 1``."""
+    base_avg = _robust_avg([p for p, _ in pairs], [a for _, a in pairs])
+    if base_avg is None:
+        return None
+    if fast_adapt_weight <= 1.0 or len(pairs) < 3:
+        return base_avg
+    recent_n = max(1, len(pairs) // 3)
+    recent_avg = sum(p for p, _ in pairs[-recent_n:]) / recent_n
+    return (base_avg + recent_avg * (fast_adapt_weight - 1.0)) / fast_adapt_weight
+
+
 def _to_utc(dt: datetime) -> datetime:
     return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
 
 
-def _dialect_insert(session: AsyncSession):
+def _parse_created_at(raw_dt: Any, fallback_now: datetime) -> datetime | None:
+    if raw_dt is None:
+        return fallback_now
+    if isinstance(raw_dt, datetime):
+        return _to_utc(raw_dt)
+    if isinstance(raw_dt, str):
+        text = raw_dt.strip()
+        if not text:
+            return None
+        try:
+            return _to_utc(datetime.fromisoformat(text.replace("Z", "+00:00")))
+        except ValueError:
+            return None
+    return None
+
+
+def validate_history_row(
+    item_id: str,
+    quality: int,
+    upgrade: int,
+    price: float,
+    amount: int,
+    created_at: datetime | None,
+) -> tuple[bool, float]:
+    """Validate numeric/date bounds and round fractional prices to whole roubles (DB-18)."""
+    if not item_id or len(item_id) > 32:
+        return False, 0.0
+    if not (0 <= quality <= 5) or not (0 <= upgrade <= 15):
+        return False, 0.0
+    if not math.isfinite(price) or price <= 0 or price > 10_000_000_000:
+        return False, 0.0
+    if amount < 1 or created_at is None:
+        return False, 0.0
+    rounded_price = float(round(price))
+    if rounded_price <= 0:
+        return False, 0.0
+    if not math.isclose(price, rounded_price, rel_tol=0.0, abs_tol=1e-6):
+        log.debug(
+            "history_row_fractional_price_rounded",
+            item_id=item_id,
+            raw=price,
+            rounded=rounded_price,
+        )
+    return True, rounded_price
+
+
+def _dialect_insert(session: AsyncSession) -> Any:
     bind = session.get_bind()
     name = bind.dialect.name if bind is not None else "sqlite"
     return (postgresql if name == "postgresql" else sqlite).insert
@@ -121,10 +163,17 @@ class HistoryRepository:
         session: AsyncSession,
         rows_per_item: int = 500,
         cheapest_only: bool = False,
+        metrics: Any = None,
     ) -> None:
         self.session = session
         self.rows_per_item = rows_per_item
         self.cheapest_only = cheapest_only
+        self.metrics = metrics
+
+    def _inc_invalid(self) -> None:
+        if self.metrics is not None:
+            with contextlib.suppress(Exception):
+                self.metrics.inc("history_rows_invalid_dropped")
 
     async def add_sale(
         self,
@@ -135,60 +184,119 @@ class HistoryRepository:
         amount: int = 1,
         source: str = "history",
         created_at: datetime | None = None,
-    ) -> AuctionHistoryRow:
-        dt = _to_utc(created_at) if created_at is not None else datetime.now(UTC)
-        ins_fn = _dialect_insert(self.session)
-        stmt = (
-            ins_fn(AuctionHistoryRow)
-            .values(
-                item_id=item_id,
-                quality=quality,
-                upgrade=upgrade,
-                price=price,
-                amount=max(1, amount),
-                source=source,
-                created_at=dt,
-            )
-            .on_conflict_do_nothing(
-                index_elements=["item_id", "quality", "upgrade", "created_at", "price"]
-            )
-        )
-        await self.session.execute(stmt)
-        await self._enforce_cap(item_id, quality, upgrade)
-        res = await self.session.execute(
-            select(AuctionHistoryRow)
-            .where(
-                AuctionHistoryRow.item_id == item_id,
-                AuctionHistoryRow.quality == quality,
-                AuctionHistoryRow.upgrade == upgrade,
-                AuctionHistoryRow.created_at == dt,
-                AuctionHistoryRow.price == price,
-            )
-            .limit(1)
-        )
-        existing = res.scalar_one_or_none()
-        if existing is not None:
-            return existing
-        return AuctionHistoryRow(
-            item_id=item_id,
-            quality=quality,
-            upgrade=upgrade,
-            price=price,
-            amount=max(1, amount),
-            source=source,
-            created_at=dt,
+    ) -> int:
+        """Thin validated wrapper over bulk_insert([row]); returns inserted count (0 or 1)."""
+        return await self.bulk_insert(
+            [
+                {
+                    "item_id": item_id,
+                    "quality": quality,
+                    "upgrade": upgrade,
+                    "price": price,
+                    "amount": amount,
+                    "source": source,
+                    "created_at": created_at,
+                }
+            ]
         )
 
-    async def _enforce_cap(self, item_id: str, quality: int, upgrade: int) -> None:
-        """Ring buffer: keep at most N (50) rows per (item, quality, upgrade).
+    async def filter_new(
+        self, rows: Sequence[dict[str, Any]], retention_days: int = 90
+    ) -> list[dict[str, Any]]:
+        """Drop duplicates and rows older than an already-full ring buffer tier (DB-07)."""
+        if not rows:
+            return []
+        now_utc = datetime.now(UTC)
+        cutoff = now_utc - timedelta(days=retention_days)
+        by_item: dict[str, list[dict[str, Any]]] = {}
+        for r in rows:
+            raw_dt = r.get("created_at")
+            dt = _parse_created_at(raw_dt, now_utc)
+            if dt is None:
+                self._inc_invalid()
+                continue
+            try:
+                item_id = str(r["item_id"])
+                quality = int(r.get("quality", 0))
+                upgrade = int(r.get("upgrade", 0))
+                price = float(r["price"])
+                amount = int(r.get("amount", 1))
+            except (KeyError, TypeError, ValueError):
+                self._inc_invalid()
+                continue
+            ok, clean_price = validate_history_row(item_id, quality, upgrade, price, amount, dt)
+            if not ok:
+                self._inc_invalid()
+                continue
+            by_item.setdefault(item_id, []).append(
+                {
+                    "item_id": item_id,
+                    "quality": quality,
+                    "upgrade": upgrade,
+                    "price": clean_price,
+                    "amount": max(1, amount),
+                    "source": str(r.get("source", "history")),
+                    "created_at": dt,
+                }
+            )
 
-        Eviction priority (live bug: a single 5 000 000 overpay survived while
-        honest old sales rotated out): **anomalous prices first** — any row
-        above ``2.5 x`` or below ``0.25 x`` the group median is nonsense and
-        gets deleted before anything else; only when no anomalies remain are
-        the oldest rows evicted (FIFO by sale time). ``cheapest_only`` mode
-        still prefers the priciest rows after the anomaly pass.
-        """
+        out: list[dict[str, Any]] = []
+        for item_id, item_rows in by_item.items():
+            existing_rows = (
+                await self.session.execute(
+                    select(
+                        AuctionHistoryRow.quality,
+                        AuctionHistoryRow.upgrade,
+                        AuctionHistoryRow.price,
+                        AuctionHistoryRow.created_at,
+                    ).where(
+                        AuctionHistoryRow.item_id == item_id,
+                        AuctionHistoryRow.created_at >= cutoff,
+                    )
+                )
+            ).all()
+            existing_keys: set[tuple[int, int, float, datetime]] = set()
+            tier_dts: dict[tuple[int, int], list[datetime]] = {}
+            tier_prices: dict[tuple[int, int], list[float]] = {}
+            for q, u, p, c_at in existing_rows:
+                if c_at is None:
+                    continue
+                dt_utc = _to_utc(c_at)
+                key = (int(q), int(u), float(p), dt_utc)
+                existing_keys.add(key)
+                tier_dts.setdefault((int(q), int(u)), []).append(dt_utc)
+                tier_prices.setdefault((int(q), int(u)), []).append(float(p))
+
+            per_tier: dict[tuple[int, int], list[dict[str, Any]]] = {}
+            seen_batch: set[tuple[int, int, float, datetime]] = set()
+            for r in item_rows:
+                tkey = (r["quality"], r["upgrade"])
+                nkey = (r["quality"], r["upgrade"], r["price"], r["created_at"])
+                if nkey in existing_keys or nkey in seen_batch:
+                    continue
+                seen_batch.add(nkey)
+                existing_for_tier = tier_dts.get(tkey, [])
+                if len(existing_for_tier) >= self.rows_per_item:
+                    if self.cheapest_only:
+                        max_existing = max(tier_prices[tkey])
+                        if r["price"] >= max_existing:
+                            continue
+                    else:
+                        oldest_existing = min(existing_for_tier)
+                        if r["created_at"] <= oldest_existing:
+                            continue
+                per_tier.setdefault(tkey, []).append(r)
+
+            for _tkey, candidates in per_tier.items():
+                if self.cheapest_only:
+                    candidates.sort(key=lambda x: (x["price"], x["created_at"]))
+                else:
+                    candidates.sort(key=lambda x: x["created_at"], reverse=True)
+                out.extend(candidates[: self.rows_per_item])
+        return out
+
+    async def _enforce_cap(self, item_id: str, quality: int, upgrade: int) -> int:
+        """Ring buffer: keep at most ``rows_per_item`` rows per (item, quality, upgrade)."""
         rows = (
             await self.session.execute(
                 select(
@@ -204,12 +312,11 @@ class HistoryRepository:
         ).all()
         excess = len(rows) - self.rows_per_item
         if excess <= 0:
-            return
+            return 0
         med = _median([float(p) for _, p, _ in rows])
         anomalous = [int(rid) for rid, p, _ in rows if _is_outlier(float(p), med)]
         doomed: list[int] = []
         if anomalous:
-            # price-descending inside the anomaly set: the wildest junk dies first
             price_by_id = {int(rid): float(p) for rid, p, _ in rows}
             anomalous.sort(key=lambda rid: -price_by_id.get(rid, 0.0))
             doomed.extend(anomalous[:excess])
@@ -231,6 +338,7 @@ class HistoryRepository:
             await self.session.execute(
                 delete(AuctionHistoryRow).where(AuctionHistoryRow.id.in_(doomed))
             )
+        return len(doomed)
 
     async def bulk_insert(self, rows: Sequence[dict[str, Any]]) -> int:
         if not rows:
@@ -239,28 +347,31 @@ class HistoryRepository:
         tiers: set[tuple[str, int, int]] = set()
         now_utc = datetime.now(UTC)
         for r in rows:
-            raw_dt = r.get("created_at")
-            dt = (
-                now_utc
-                if raw_dt is None
-                else (
-                    _to_utc(raw_dt)
-                    if isinstance(raw_dt, datetime)
-                    else _to_utc(datetime.fromisoformat(str(raw_dt)))
-                )
-            )
-            item_id = str(r["item_id"])
-            quality = int(r.get("quality", 0))
-            upgrade = int(r.get("upgrade", 0))
-            price = float(r["price"])
+            dt = _parse_created_at(r.get("created_at"), now_utc)
+            if dt is None:
+                self._inc_invalid()
+                continue
+            try:
+                item_id = str(r["item_id"])
+                quality = int(r.get("quality", 0))
+                upgrade = int(r.get("upgrade", 0))
+                price = float(r["price"])
+                amount = int(r.get("amount", 1))
+            except (KeyError, TypeError, ValueError):
+                self._inc_invalid()
+                continue
+            ok, clean_price = validate_history_row(item_id, quality, upgrade, price, amount, dt)
+            if not ok:
+                self._inc_invalid()
+                continue
             tiers.add((item_id, quality, upgrade))
             values.append(
                 {
                     "item_id": item_id,
                     "quality": quality,
                     "upgrade": upgrade,
-                    "price": price,
-                    "amount": max(1, int(r.get("amount", 1))),
+                    "price": clean_price,
+                    "amount": max(1, amount),
                     "source": str(r.get("source", "history")),
                     "created_at": dt,
                 }
@@ -279,58 +390,15 @@ class HistoryRepository:
                 )
             )
             res = await self.session.execute(stmt)
-            if res.rowcount and res.rowcount > 0:
-                inserted += int(res.rowcount)
+            rc = int(getattr(res, "rowcount", 0) or 0)
+            if rc > 0:
+                inserted += rc
         for item_id, quality, upgrade in tiers:
             await self._enforce_cap(item_id, quality, upgrade)
         return inserted
 
-    async def get_avg(
-        self,
-        item_id: str,
-        quality: int,
-        upgrade: int,
-        window_days: int | None = None,
-        fast_adapt_weight: float = 1.0,
-    ) -> float | None:
-        """Sliding average; recent third of the window weighs `fast_adapt_weight` x."""
-        stmt = select(AuctionHistoryRow.price, AuctionHistoryRow.amount).where(
-            AuctionHistoryRow.item_id == item_id,
-            AuctionHistoryRow.quality == quality,
-            AuctionHistoryRow.upgrade == upgrade,
-        )
-        if window_days:
-            since = datetime.now(UTC) - timedelta(days=window_days)
-            stmt = stmt.where(AuctionHistoryRow.created_at >= since)
-        rows = (await self.session.execute(stmt)).all()
-        if not rows:
-            return None
-        prices = [float(p) for p, _ in rows]
-        amounts = [max(1, int(a)) for _, a in rows]
-        # Outlier-resistant average: single overpay sales must never drag the
-        # tier baseline to millions (live bug: Магма +0 avg 5.4M -> +5000 %).
-        base_avg = _robust_avg(prices, amounts)
-        if base_avg is None:
-            return None
-        if fast_adapt_weight <= 1.0 or len(rows) < 3:
-            return base_avg
-        recent_n = max(1, len(rows) // 3)
-        recent = rows[-recent_n:]
-        recent_avg = sum(float(p) for p, _ in recent) / len(recent)
-        weight = fast_adapt_weight
-        return (base_avg + recent_avg * (weight - 1.0)) / weight
-
     async def sample_size(self, item_id: str, quality: int, upgrade: int) -> int:
-        return int(
-            await self.session.scalar(
-                select(func.count(AuctionHistoryRow.id)).where(
-                    AuctionHistoryRow.item_id == item_id,
-                    AuctionHistoryRow.quality == quality,
-                    AuctionHistoryRow.upgrade == upgrade,
-                )
-            )
-            or 0
-        )
+        return (await self.sample_sizes(item_id)).get((quality, upgrade), 0)
 
     async def sample_sizes(self, item_id: str) -> dict[tuple[int, int], int]:
         stmt = (
@@ -346,14 +414,13 @@ class HistoryRepository:
         return {(int(q), int(u)): int(cnt) for q, u, cnt in rows}
 
     async def get_price_cache(
-        self, item_id: str, window_days: int | None = None, fast_adapt_weight: float = 1.0
+        self,
+        item_id: str,
+        window_days: int | None = None,
+        fast_adapt_weight: float = 1.0,
+        monotonic_min_samples: int = 50,
     ) -> dict[tuple[int, int], float]:
-        """Avg prices for all (quality, upgrade) pairs of the item.
-
-        Rows are grouped in Python and averaged via :func:`_robust_avg`
-        instead of a bare SQL ``SUM(price*amount)/SUM(amount)``, so one
-        overpay sale can no longer poison the tier baseline.
-        """
+        """Avg prices for all (quality, upgrade) pairs of the item."""
         stmt = select(
             AuctionHistoryRow.quality,
             AuctionHistoryRow.upgrade,
@@ -372,31 +439,35 @@ class HistoryRepository:
             groups.setdefault(key, []).append((float(price), max(1, int(amount or 1))))
         cache: dict[tuple[int, int], float] = {}
         for key, pairs in groups.items():
-            avg = _robust_avg([p for p, _ in pairs], [a for _, a in pairs])
-            if avg is None:
-                continue
-            if fast_adapt_weight > 1.0 and len(pairs) >= 3:
-                recent_n = max(1, len(pairs) // 3)
-                recent_avg = sum(p for p, _ in pairs[-recent_n:]) / recent_n
-                w = fast_adapt_weight
-                avg = (avg + recent_avg * (w - 1.0)) / w
-            cache[key] = avg
+            avg = _blend_recent(pairs, fast_adapt_weight)
+            if avg is not None:
+                cache[key] = avg
 
-        # Monotonicity guard per quality: the average sale price of a lower
-        # upgrade level can never exceed the minimum known average among the
-        # higher sharpening levels of the same quality (live bug: an overpay
-        # outlier made Магма (+0) average 5.4M while +15 sold for less).
         by_quality: dict[int, dict[int, float]] = {}
         for (quality, upgrade), avg in cache.items():
             by_quality.setdefault(quality, {})[upgrade] = avg
         for quality, levels in by_quality.items():
             running: float | None = None
+            ref_upgrade: int | None = None
             for upgrade in sorted(levels, reverse=True):
                 avg = levels[upgrade]
+                n_samples = len(groups.get((quality, upgrade), ()))
                 if running is not None and avg > running:
+                    orig_avg = avg
                     avg = running
                     cache[(quality, upgrade)] = avg
-                running = avg if running is None else min(running, avg)
+                    log.debug(
+                        "price_cache_monotonic_clipped",
+                        item_id=item_id,
+                        quality=quality,
+                        upgrade=upgrade,
+                        before=orig_avg,
+                        after=avg,
+                        ref_upgrade=ref_upgrade,
+                    )
+                if n_samples >= monotonic_min_samples and (running is None or avg < running):
+                    running = avg
+                    ref_upgrade = upgrade
         return cache
 
     async def window_avg(
@@ -485,11 +556,7 @@ class HistoryRepository:
     async def sale_points(
         self, item_id: str, quality: int, upgrade: int, days: int = 30
     ) -> list[tuple[datetime, float, int]]:
-        """Raw ``(sold_at, price, amount)`` sale points, oldest first.
-
-        Keeps intra-day granularity so charted sales on the same day do not
-        collapse into a single vertical line.
-        """
+        """Raw ``(sold_at, price, amount)`` sale points, oldest first."""
         since = datetime.now(UTC) - timedelta(days=days)
         stmt = (
             select(AuctionHistoryRow.created_at, AuctionHistoryRow.price, AuctionHistoryRow.amount)
@@ -511,88 +578,22 @@ class HistoryRepository:
             out.append((created_at, float(price), max(1, int(amount or 1))))
         return out
 
-    async def rollup_daily(self, day: str | None = None) -> int:
-        """Aggregate raw rows into daily_rollup for the given UTC day (default: yesterday)."""
-        if day is None:
-            day = (datetime.now(UTC) - timedelta(days=1)).strftime("%Y-%m-%d")
-        start_dt = datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=UTC)
-        end_dt = start_dt + timedelta(days=1)
-        stmt = (
-            select(
-                AuctionHistoryRow.item_id,
-                AuctionHistoryRow.quality,
-                AuctionHistoryRow.upgrade,
-                func.avg(AuctionHistoryRow.price),
-                func.min(AuctionHistoryRow.price),
-                func.max(AuctionHistoryRow.price),
-                func.sum(AuctionHistoryRow.amount),
-            )
-            .where(
-                AuctionHistoryRow.created_at >= start_dt,
-                AuctionHistoryRow.created_at < end_dt,
-            )
-            .group_by(
-                AuctionHistoryRow.item_id, AuctionHistoryRow.quality, AuctionHistoryRow.upgrade
-            )
-        )
-        rows = (await self.session.execute(stmt)).all()
-        for item_id, quality, upgrade, avg_p, min_p, max_p, vol in rows:
-            existing = await self.session.scalar(
-                select(DailyRollupRow).where(
-                    DailyRollupRow.day == day,
-                    DailyRollupRow.item_id == item_id,
-                    DailyRollupRow.quality == quality,
-                    DailyRollupRow.upgrade == upgrade,
-                )
-            )
-            if existing is None:
-                self.session.add(
-                    DailyRollupRow(
-                        day=day,
-                        item_id=item_id,
-                        quality=int(quality),
-                        upgrade=int(upgrade),
-                        avg_price=float(avg_p),
-                        min_price=float(min_p),
-                        max_price=float(max_p),
-                        volume=int(vol or 0),
-                    )
-                )
-            else:
-                existing.avg_price = float(avg_p)
-                existing.min_price = float(min_p)
-                existing.max_price = float(max_p)
-                existing.volume = int(vol or 0)
-        await self.session.flush()
-        return len(rows)
-
-    async def get_rollup_series(
-        self, item_id: str, quality: int, upgrade: int, days: int = 90
-    ) -> list[DailyRollupRow]:
-        stmt = (
-            select(DailyRollupRow)
-            .where(
-                DailyRollupRow.item_id == item_id,
-                DailyRollupRow.quality == quality,
-                DailyRollupRow.upgrade == upgrade,
-            )
-            .order_by(DailyRollupRow.day.desc())
-            .limit(days)
-        )
-        rows = (await self.session.scalars(stmt)).all()
-        return list(reversed(rows))
-
-    async def prune_older_than(self, days: int) -> int:
+    async def prune_older_than(self, days: int, batch_size: int = 1000) -> int:
+        """Delete old rows in bounded batches to avoid long SQLite write locks (DB-06)."""
         cutoff = datetime.now(UTC) - timedelta(days=days)
-        result = await self.session.execute(
-            delete(AuctionHistoryRow).where(AuctionHistoryRow.created_at < cutoff)
-        )
-        return int(getattr(result, "rowcount", 0) or 0)
-
-    async def get_stats(self) -> dict[str, int]:
-        total = int(await self.session.scalar(select(func.count(AuctionHistoryRow.id))) or 0)
-        items = int(
-            await self.session.scalar(select(func.count(func.distinct(AuctionHistoryRow.item_id))))
-            or 0
-        )
-        return {"rows": total, "items": items}
+        total = 0
+        while True:
+            subq = (
+                select(AuctionHistoryRow.id)
+                .where(AuctionHistoryRow.created_at < cutoff)
+                .limit(batch_size)
+            )
+            res = await self.session.execute(
+                delete(AuctionHistoryRow).where(AuctionHistoryRow.id.in_(subq))
+            )
+            deleted = int(getattr(res, "rowcount", 0) or 0)
+            total += deleted
+            if deleted < batch_size:
+                break
+            await asyncio.sleep(0)
+        return total

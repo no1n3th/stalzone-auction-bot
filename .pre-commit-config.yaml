@@ -1,18 +1,23 @@
 repos:
-  - repo: https://github.com/astral-sh/ruff-pre-commit
+  - repo: https://github.com
     rev: v0.6.9
     hooks:
       - id: ruff
         args: [--fix]
       - id: ruff-format
-  - repo: https://github.com/psf/black
+  - repo: https://github.com
     rev: 24.10.0
     hooks:
       - id: black
-  - repo: https://github.com/pre-commit/mirrors-mypy
-    rev: v1.13.0
+  - repo: local
     hooks:
       - id: mypy
-        args: [--strict]
-        additional_dependencies: [pydantic>=2.7, pydantic-settings>=2.3, types-PyYAML]
-        files: ^(api|analytics|config|database|metrics|models|notify|scanner|utils)/
+        name: mypy
+        entry: mypy .
+        language: system
+        pass_filenames: false
+      - id: check-no-secrets-or-db
+        name: check-no-secrets-or-db
+        entry: python scripts/check_no_secrets_or_db.py
+        language: system
+        pass_filenames: false

@@ -44,7 +44,6 @@ from utils.notify_card import (
 )
 
 log = structlog.get_logger(__name__)
-_CHART_SEMAPHORE = asyncio.Semaphore(2)
 
 #: minimum sale-history records in the DB to attach a price chart to a card
 CHART_MIN_DB_RECORDS = 30
@@ -115,6 +114,7 @@ class AuctionScanner:
         self.item_names: dict[str, str] = {}
         #: item_id -> icon URL (EXBO stalzone-database), wired by the container
         self.item_icons: dict[str, str] = {}
+        self._chart_sem = asyncio.Semaphore(2)
 
     def item_display_name(self, item_id: str) -> str:
         """Human-readable item name from the synced items DB (falls back to id)."""
@@ -202,12 +202,15 @@ class AuctionScanner:
             # an item into one (quality, 0) competitor group (live bug: Магма
             # (+0) got "Следующий лот" 11 999 999 from a Магма (+15)). Buyout
             # prices must always carry their real upgrade level.
-            if lot.upgrade <= 0:
+            extra = raw.get("additional") or {}
+            ptn_absent = extra.get("ptn") is None and raw.get("upgrade") is None
+            if ptn_absent and lot.upgrade <= 0:
                 with contextlib.suppress(Exception):
                     title = str(raw.get("title") or "")
-                    m = re.search(r"\+\s*(\d{1,2})\b", title)
+                    m = re.search(r"\+(\d{1,2})\s*$", title)
                     if m and 1 <= int(m.group(1)) <= 15:
                         lot.upgrade = int(m.group(1))
+                        self.metrics.inc("lot_upgrade_inferred_from_title")
             lots.append(lot)
         self.market_lots[item_id] = lots
 
@@ -252,7 +255,10 @@ class AuctionScanner:
                 self._market_snap_sig[item_id] = snap_sig
 
             avg_cache = await history.get_price_cache(
-                item_id, window_days=window_days, fast_adapt_weight=adapt_weight
+                item_id,
+                window_days=window_days,
+                fast_adapt_weight=adapt_weight,
+                monotonic_min_samples=getattr(self.settings, "monotonic_min_samples", 50),
             )
             raw_samples = await history.sample_sizes(item_id)
             samples: dict[tuple[int, int], int] = {
@@ -453,6 +459,7 @@ class AuctionScanner:
                         has_chart=chart_png is not None,
                         detected_at=event.detected_at,
                         base_avg_price=base_avg_price,
+                        has_own_avg=has_own_stats,
                     )
                     await discord.enqueue(lot.signature, embed, event.detected_at, chart_png)
                 for notifier in self.notifiers:
@@ -460,6 +467,10 @@ class AuctionScanner:
                         continue
                     renderable = notifier.render_event(event, item_name=item_name)
                     await notifier.enqueue(lot.signature, renderable, event.detected_at, chart_png)
+            async with self.db.session() as q_session:
+                await SentLotsRepository(
+                    q_session, cooldown_min=self.settings.notify_cooldown_min
+                ).mark_queued(lot.signature, lot.content_signature)
         except BaseException:
             with contextlib.suppress(Exception):
                 async with self.db.session() as rel_session:
@@ -504,7 +515,7 @@ class AuctionScanner:
                 lot.quality,
                 lot.upgrade,
             )
-            async with _CHART_SEMAPHORE:
+            async with self._chart_sem:
                 return await asyncio.to_thread(
                     render_price_chart,
                     title,
@@ -532,20 +543,16 @@ class AuctionScanner:
                 self.preseason_provider, item_id, quality, upgrade, price
             )
             if event is not None:
-                from database.repositories.misc import NotificationsRepository
+                from scanner.workers import _meta_cooldown_allow, _meta_cooldown_stamp
                 from utils.fanout import publish_and_fanout
 
-                async with self.db.session() as session:
-                    if (
-                        await NotificationsRepository(session).count_since(
-                            event.event_type.value, item_id, minutes=180
-                        )
-                        > 0
-                    ):
-                        continue
+                cooldown_min = int(getattr(self.settings, "meta_notify_cooldown_min", 180))
+                if not await _meta_cooldown_allow(self.db, event, cooldown_min):
+                    continue
                 self.metrics.inc("seasonal_events")
                 name = self.item_display_name(item_id)
                 enqueue_key = event.lot_signature or f"dip:{item_id}:{quality}:{upgrade}"
                 await publish_and_fanout(
                     self.bus, self.notifiers, event, item_name=name, dedup_key=enqueue_key
                 )
+                await _meta_cooldown_stamp(self.db, event)

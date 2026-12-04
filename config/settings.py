@@ -8,20 +8,18 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import quote
 
-from pydantic import SecretStr, field_validator
+from pydantic import SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-DEFAULT_BASE_API_URL = "https://eapi.stalzone.com"
-DEMO_BASE_API_URL = "https://dapi.stalzone.com"
-EXBO_TOKEN_URL = "https://exbo.net/oauth/token"
+DEFAULT_BASE_API_URL = "https://stalzone.com"
+DEMO_BASE_API_URL = "https://stalzone.com"
+EXBO_TOKEN_URL = "https://exbo.net"
 
 
 class ConfigurationError(RuntimeError):
     """Raised when the runtime configuration is unusable (fail fast at startup)."""
 
 
-#: Canonical rarity names (quality 0..5). ``utils.notify_card.RARITY_MAP`` is
-#: the single source of truth for names *and* colours; this mapping mirrors it.
 QUALITY_NAMES: dict[int, str] = {
     0: "Обычный",
     1: "Необычный",
@@ -45,10 +43,8 @@ class Settings(BaseSettings):
     region: str = "RU"  # RU | EU | NA | SEA
     client_id: str = ""
     client_secret: SecretStr = SecretStr("")
-    # "secret": Secret Based Auth (Client-Id / Client-Secret headers, no token).
-    # "token": legacy OAuth2 client_credentials grant against exbo_url (scope="").
     auth_method: Literal["secret", "token"] = "secret"
-    exbo_url: str = EXBO_TOKEN_URL  # only used when auth_method == "token"
+    exbo_url: str = EXBO_TOKEN_URL
     api_compatibility: Literal["stalzone", "stalcraft"] = "stalzone"
     auction_lots_path_tpl: str = "/auction/{item}/lots"
     auction_history_path_tpl: str = "/auction/{item}/history"
@@ -64,22 +60,21 @@ class Settings(BaseSettings):
     # --- Scanner ---
     liquid_interval_sec: int = 60
     illiquid_interval_multiplier: float = 6.0
-    illiquid_default_weight: float = 6.67  # x6.67 when no explicit threshold
+    illiquid_default_weight: float = 6.67
     scan_batch_size: int = 8
-    fee_pct: float = 5.0  # auction fee, %
+    fee_pct: float = 5.0
     liquid_earnings_by_quality_json: str = '{"0": 10, "1": 12, "2": 16, "3": 14, "4": 18, "5": 23}'
-    # Decoupled from ring-buffer capacity so deduplicated tiers reach statistical significance.
     min_sample_size: int = 10
-    # mid-upgrade multipliers
-    mid_low_multiplier: float = 1.01  # +2..+9  vs P_ref(0)
-    mid_high_multiplier: float = 0.80  # +10..+11 vs P_ref(15)
-    mid_top_multiplier: float = 0.90  # +12..+14 vs P_ref(15)
+    mid_low_multiplier: float = 1.01
+    mid_high_multiplier: float = 0.80
+    mid_top_multiplier: float = 0.90
 
     # --- History / ring buffer ---
     history_rows_per_item: int = 500
     history_cheapest_only: bool = False
     history_retention_days: int = 90
     history_sync_interval_sec: float = 900
+    monotonic_min_samples: int = 50
 
     # --- Meta analytics ---
     meta_monitor_enabled: bool = False
@@ -93,6 +88,7 @@ class Settings(BaseSettings):
     meta_enter_surge_pct: float = 50.0
     fast_adapt_weight: float = 3.0
     meta_check_interval_sec: float = 600
+    meta_notify_cooldown_min: int = 180
 
     # --- Seasonality ---
     season_notifications_enabled: bool = False
@@ -101,45 +97,48 @@ class Settings(BaseSettings):
     season_dip_buy_pct: float = 30.0
     season_check_interval_sec: float = 3600
 
-    # --- Notifications ---
+    # --- Notifications & DLQ ---
     discord_webhook_url: SecretStr = SecretStr("")
     discord_extra_webhooks_json: str = "[]"
-    #: card display timezone (footer times): MSK by default so live cards
-    #: show 16:06 instead of the raw UTC 13:06
     timezone: str = "Europe/Moscow"
     notify_cooldown_min: int = 30
     notify_batch_size: int = 10
     notify_send_interval_sec: float = 2.0
     notify_queue_size: int = 1000
     chart_enabled: bool = True
-    # Trade-off: 2.0s across ~62 liquid items (~1860 req/min) exhausts the 400 req/min
-    # API budget and flattens tier weights; 5.0s keeps adaptive polling within budget.
-    hot_poll_interval_sec: float = 5.0  # adaptive polling: items with active lots
-    cold_poll_interval_sec: float = 30.0  # adaptive polling: zero-lot items
-    items_sync_interval_sec: int = 300  # stalzone-database new-item check period
-    auto_track_new_items: bool = True  # hot-reload new items into the scanner
+    hot_poll_interval_sec: float = 5.0
+    cold_poll_interval_sec: float = 30.0
+    items_sync_interval_sec: int = 300
+    auto_track_new_items: bool = True
+    dlq_lease_sec: int = 300
+    dlq_dead_retention_days: int = 14
+    notifications_retention_days: int = 30
 
-    # --- Telegram bot (second notification channel) ---
+    # --- Telegram bot ---
     telegram_bot_token: SecretStr = SecretStr("")
-    telegram_chat_ids: str = ""  # comma-separated chat ids (subscribers)
-    telegram_subscribe_secret: SecretStr = SecretStr("")  # /subscribe <secret> phrase
-    telegram_rate_per_sec: float = 30.0  # global Telegram throttle (~30 msg/sec)
+    telegram_chat_ids: str = ""
+    telegram_subscribe_secret: SecretStr = SecretStr("")
+    telegram_rate_per_sec: float = 30.0
 
-    # --- Notification routing (split routing: notify via proxy, API direct) ---
-    # Stalzone API traffic is always direct (low ping from the host region);
-    # only Discord/Telegram notifications may go through a proxy.
-    notify_proxy_url: str = ""  # e.g. socks5://user:pass@host:1080 or http://host:8080
-    discord_proxy_url: str = ""  # per-channel override; falls back to notify_proxy_url
-    telegram_proxy_url: str = ""  # per-channel override; falls back to notify_proxy_url
-    telegram_api_base_url: str = ""  # optional reverse-proxy of https://api.telegram.org
-    # Comma-separated pools of proxy strategies (e.g. local byedpi/ciadpi SOCKS5
-    # instances on ports 1081..1085). The pool wins over the single *_proxy_url.
+    # --- Notification routing (split routing) ---
+    notify_proxy_url: str = ""
+    discord_proxy_url: str = ""
+    telegram_proxy_url: str = ""
+    telegram_api_base_url: str = ""
     notify_proxy_urls: str = ""
     discord_proxy_urls: str = ""
     telegram_proxy_urls: str = ""
 
     # --- Database ---
     database_url: str = "sqlite+aiosqlite:///./data/stalzone.db"
+    run_migrations_on_start: bool = True
+    db_busy_timeout_ms: int = 30000
+    db_wal_autocheckpoint_pages: int = 1000
+    db_pool_size: int = 10
+    db_max_overflow: int = 5
+    db_pool_timeout_sec: int = 30
+    db_pool_recycle_sec: int = 1800
+    db_statement_timeout_ms: int = 30000
 
     # --- System / ops ---
     log_level: str = "INFO"
@@ -161,6 +160,15 @@ class Settings(BaseSettings):
         if v not in {"RU", "EU", "NA", "SEA"}:
             raise ValueError(f"unsupported region: {v}")
         return v
+
+    @model_validator(mode="after")
+    def _validate_sample_vs_ring_cap(self) -> Settings:
+        if self.min_sample_size > self.history_rows_per_item:
+            raise ValueError(
+                f"min_sample_size ({self.min_sample_size}) cannot exceed "
+                f"history_rows_per_item ({self.history_rows_per_item})"
+            )
+        return self
 
     @property
     def fee(self) -> float:
@@ -186,7 +194,6 @@ class Settings(BaseSettings):
 
     @property
     def telegram_chat_id_list(self) -> list[int]:
-        """Static chat ids from the env (merged with DB subscribers at runtime)."""
         out: list[int] = []
         for part in self.telegram_chat_ids.split(","):
             part = part.strip()
@@ -197,17 +204,11 @@ class Settings(BaseSettings):
                     continue
         return out
 
-    # --- effective proxy per notification channel (split routing) ---
     @staticmethod
     def _split_csv(raw: str) -> list[str]:
         return [p.strip() for p in raw.split(",") if p.strip()]
 
     def get_discord_proxies(self) -> list[str]:
-        """Ordered proxy-strategy pool for Discord traffic.
-
-        Priority: discord_proxy_urls -> notify_proxy_urls ->
-        discord_proxy_url -> notify_proxy_url.
-        """
         return (
             self._split_csv(self.discord_proxy_urls)
             or self._split_csv(self.notify_proxy_urls)
@@ -216,11 +217,6 @@ class Settings(BaseSettings):
         )
 
     def get_telegram_proxies(self) -> list[str]:
-        """Ordered proxy-strategy pool for Telegram traffic.
-
-        Priority: telegram_proxy_urls -> notify_proxy_urls ->
-        telegram_proxy_url -> notify_proxy_url.
-        """
         return (
             self._split_csv(self.telegram_proxy_urls)
             or self._split_csv(self.notify_proxy_urls)
@@ -230,29 +226,19 @@ class Settings(BaseSettings):
 
     @property
     def discord_effective_proxy(self) -> str:
-        """First (sticky) proxy URL for Discord traffic."""
         proxies = self.get_discord_proxies()
         return proxies[0] if proxies else ""
 
     @property
     def telegram_effective_proxy(self) -> str:
-        """First (sticky) proxy URL for Telegram traffic."""
         proxies = self.get_telegram_proxies()
         return proxies[0] if proxies else ""
 
     @property
     def is_demo_mode(self) -> bool:
-        """Public demo API access does not require registered app credentials."""
         return self.base_api_url.rstrip("/").lower() == DEMO_BASE_API_URL.lower()
 
     def validate_api_credentials(self) -> None:
-        """Fail fast when the API app credentials are missing.
-
-        Without a registered application (Client-Id / Client-Secret issued by
-        the Stalzone API Management Telegram bot via /newapp) the scanner
-        cannot fetch any auction data, so starting is pointless. The public
-        demo endpoint (``dapi.stalzone.com``) is exempt from this check.
-        """
         if self.is_demo_mode:
             return
         if not self.client_id or not self.client_secret.get_secret_value():
@@ -268,13 +254,10 @@ class Settings(BaseSettings):
         path = Path(p)
         return path if path.is_absolute() else BASE_DIR / path
 
-    # --- auction endpoint paths (region-prefixed, item ids are case-sensitive) ---
     def auction_lots_path(self, item_id: str) -> str:
-        """Relative API path for the active lots of an item."""
         return f"/{self.region}" + self.auction_lots_path_tpl.format(item=quote(item_id, safe=""))
 
     def auction_history_path(self, item_id: str) -> str:
-        """Relative API path for the sales history of an item."""
         return f"/{self.region}" + self.auction_history_path_tpl.format(
             item=quote(item_id, safe="")
         )

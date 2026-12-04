@@ -7,15 +7,22 @@ import contextlib
 import json
 import math
 from collections.abc import Set as ABSet
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import structlog
+from sqlalchemy import text
 
 from analytics import meta as meta_engine
 from analytics.meta import MetaThresholds
 from api.client import cgroup_memory_limit_bytes, cgroup_memory_usage_bytes
 from database.repositories.history import HistoryRepository
-from database.repositories.misc import DLQRepository, SentLotsRepository
+from database.repositories.misc import (
+    DLQRepository,
+    MetaStateRepository,
+    NotificationsRepository,
+    SentLotsRepository,
+)
 from models.events import NotificationEvent
 from scanner.providers import HistoryMetaProvider
 
@@ -66,11 +73,6 @@ async def history_sync_worker(container: Any, stop: asyncio.Event) -> None:
                 rows = []
                 for entry in raw:
                     extra = entry.get("additional") or {}
-                    # STRICT ptn parsing: stock rows carry no ptn at all (or
-                    # exactly 0); a non-numeric / out-of-range value marks the
-                    # record as foreign garbage. Such rows are DROPPED here —
-                    # never silently coerced to +0, which used to pollute the
-                    # stock (+0) sale history with somebody else's prices.
                     upgrade = parse_ptn(extra["ptn"] if "ptn" in extra else entry.get("upgrade"))
                     if upgrade is None:
                         log.debug(
@@ -82,8 +84,6 @@ async def history_sync_worker(container: Any, stop: asyncio.Event) -> None:
                     raw_time = entry.get("time") or entry.get("created_at")
                     created_at = None
                     if isinstance(raw_time, str) and raw_time:
-                        from datetime import datetime
-
                         with contextlib.suppress(ValueError):
                             created_at = datetime.fromisoformat(raw_time.replace("Z", "+00:00"))
                     if created_at is None:
@@ -93,55 +93,41 @@ async def history_sync_worker(container: Any, stop: asyncio.Event) -> None:
                     raw_price = float(entry.get("price", 0) or 0)
                     if not math.isfinite(raw_price) or raw_price <= 0 or raw_price > 10_000_000_000:
                         continue
+                    amount = max(1, int(entry.get("amount", 1) or 1))
+                    if amount > 1:
+                        if getattr(container, "metrics", None) is not None:
+                            container.metrics.inc("history_rows_stacked_seen")
+                        log.warning("history_row_stacked_seen", item_id=item_id, amount=amount)
                     rows.append(
                         {
                             "item_id": item_id,
                             "quality": int(extra.get("qlt", entry.get("quality", 0)) or 0),
                             "upgrade": upgrade,
                             "price": raw_price,
-                            "amount": max(1, int(entry.get("amount", 1) or 1)),
+                            "amount": amount,
                             "source": "history",
                             "created_at": created_at,
                         }
                     )
                 if rows:
-                    async with container.db.session() as session:
-                        from sqlalchemy import select
-
-                        from database.orm import AuctionHistoryRow
-
+                    try:
+                        sess_cm = container.db.session(write=True)
+                    except TypeError:
+                        sess_cm = container.db.session()
+                    async with sess_cm as session:
                         repo = HistoryRepository(
                             session,
                             rows_per_item=settings.history_rows_per_item,
                             cheapest_only=settings.history_cheapest_only,
+                            metrics=getattr(container, "metrics", None),
                         )
-                        existing = set(
-                            (
-                                await session.execute(
-                                    select(
-                                        AuctionHistoryRow.quality,
-                                        AuctionHistoryRow.upgrade,
-                                        AuctionHistoryRow.price,
-                                        AuctionHistoryRow.created_at,
-                                    ).where(AuctionHistoryRow.item_id == item_id)
-                                )
-                            ).all()
+                        fresh_rows = await repo.filter_new(
+                            rows, retention_days=settings.history_retention_days
                         )
-                        fresh_rows = []
-                        for r in rows:
-                            if r.get("created_at") is None:
-                                container.metrics.inc("history_rows_no_time_dropped")
-                                continue
-                            if (
-                                r["quality"],
-                                r["upgrade"],
-                                r["price"],
-                                r["created_at"],
-                            ) not in existing:
-                                fresh_rows.append(r)
                         if fresh_rows:
-                            await repo.bulk_insert(fresh_rows)
-                            container.metrics.inc("history_rows", len(fresh_rows))
+                            inserted = await repo.bulk_insert(fresh_rows)
+                            if inserted > 0:
+                                container.metrics.inc("history_rows", inserted)
             except Exception as exc:
                 log.warning("history_sync_failed", item_id=item_id, error=str(exc))
             await interruptible_sleep(0.3, stop)
@@ -155,48 +141,67 @@ class _ConfigSeasonStateStore:
         self.db = db
 
     async def get(self, key: str) -> str | None:
-        from database.repositories.misc import MetaStateRepository
-
         async with self.db.session() as session:
             return await MetaStateRepository(session).get(key)
 
     async def set(self, key: str, value: str) -> None:
-        from database.repositories.misc import MetaStateRepository
-
         async with self.db.session() as session:
             await MetaStateRepository(session).set(key, value)
 
     async def delete(self, key: str) -> None:
-        from database.repositories.misc import MetaStateRepository
-
         async with self.db.session() as session:
             await MetaStateRepository(session).delete(key)
 
     async def keys_with_prefix(self, prefix: str) -> ABSet[str]:
-        from database.repositories.misc import MetaStateRepository
-
         async with self.db.session() as session:
             return await MetaStateRepository(session).invalidated_keys(prefix)
 
 
+def _meta_cooldown_key(event: NotificationEvent) -> str:
+    fields = event.fields if isinstance(event.fields, dict) else {}
+    quality = int(fields.get("quality", 0) or 0)
+    upgrade = int(fields.get("upgrade", 0) or 0)
+    return f"notify:{event.event_type.value}:{event.item_id}:{quality}:{upgrade}"
+
+
+async def _meta_cooldown_allow(db: Any, event: NotificationEvent, cooldown_min: int) -> bool:
+    if db is None or not event.item_id or cooldown_min <= 0:
+        return True
+    key = _meta_cooldown_key(event)
+    async with db.session() as session:
+        raw_ts = await MetaStateRepository(session).get(key)
+    if not raw_ts:
+        return True
+    try:
+        last_dt = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
+        if last_dt.tzinfo is None:
+            last_dt = last_dt.replace(tzinfo=UTC)
+    except ValueError:
+        return True
+    return datetime.now(UTC) - last_dt >= timedelta(minutes=cooldown_min)
+
+
+async def _meta_cooldown_stamp(db: Any, event: NotificationEvent) -> None:
+    if db is None or not event.item_id:
+        return
+    key = _meta_cooldown_key(event)
+    async with db.session() as session:
+        await MetaStateRepository(session).set(key, datetime.now(UTC).isoformat())
+
+
 async def _publish_events(container: Any, events: list[NotificationEvent]) -> None:
-    """Persist to the bus, then fan out to every active notifier channel."""
-    from database.repositories.misc import NotificationsRepository
+    """Persist to the bus, then fan out to every active notifier channel (per-tier cooldown A1)."""
     from utils.fanout import publish_and_fanout
 
     db = getattr(container, "db", None)
+    settings = getattr(container, "settings", None)
+    cooldown_min = int(getattr(settings, "meta_notify_cooldown_min", 180))
     for event in events:
-        if db is not None and event.item_id:
-            async with db.session() as session:
-                if (
-                    await NotificationsRepository(session).count_since(
-                        event.event_type.value, event.item_id, minutes=180
-                    )
-                    > 0
-                ):
-                    continue
+        if not await _meta_cooldown_allow(db, event, cooldown_min):
+            continue
         name = container.item_names.get(event.item_id, event.item_id)
         await publish_and_fanout(container.bus, container.notifiers, event, item_name=name)
+        await _meta_cooldown_stamp(db, event)
 
 
 async def meta_monitor_worker(container: Any, stop: asyncio.Event) -> None:
@@ -223,72 +228,64 @@ async def meta_monitor_worker(container: Any, stop: asyncio.Event) -> None:
             if stop.is_set():
                 break
             seasonal = container.seasons.is_seasonal(art.item_id)
-            observed_pairs: set[tuple[int, int]] = set()
+            async with container.db.session() as session:
+                db_tiers = await HistoryRepository(
+                    session, rows_per_item=settings.history_rows_per_item
+                ).sample_sizes(art.item_id)
+            observed_pairs: set[tuple[int, int]] = set(db_tiers.keys())
             for lot in container.scanner.market_lots.get(art.item_id) or []:
                 if lot.quality >= art.effective_min_quality:
                     observed_pairs.add((lot.quality, lot.upgrade))
-            for upg in art.upgrades:
-                for qlt in range(art.effective_min_quality, 6):
-                    observed_pairs.add((qlt, upg))
             for quality, upgrade in sorted(observed_pairs):
-                if (
-                    await provider.window_count(
-                        art.item_id, quality, upgrade, hours=thresholds.dump_window_hours
-                    )
-                    <= 0
-                ):
-                    continue
-                if True:
-                    try:
-                        if seasonal:
-                            # dump on seasonal item -> separate 'seasonal drop' type
-                            dump = await meta_engine.check_dump(
-                                provider, thresholds, art.item_id, quality, upgrade
-                            )
-                            if dump is not None:
-                                event = container.seasons.seasonal_drop_event(
-                                    art.item_id,
-                                    quality,
-                                    upgrade,
-                                    dump.fields.get("drop_pct", 0.0),
-                                )
-                                if event is not None and getattr(
-                                    container.settings, "season_notifications_enabled", False
-                                ):
-                                    container.metrics.inc("seasonal_events")
-                                    await _publish_events(container, [event])
-                            await meta_engine.check_stabilization(
-                                provider, store, thresholds, art.item_id, quality, upgrade
-                            )
-                            enter = await meta_engine.check_meta_enter(
-                                provider, thresholds, art.item_id, quality, upgrade
-                            )
-                            if enter is not None and getattr(
-                                container.settings, "meta_monitor_enabled", False
-                            ):
-                                container.metrics.inc("meta_events")
-                                await _publish_events(container, [enter])
-                        else:
-                            events = await meta_engine.evaluate_group(
-                                provider,
-                                store,
-                                thresholds,
+                try:
+                    if seasonal:
+                        dump = await meta_engine.check_dump(
+                            provider, thresholds, art.item_id, quality, upgrade
+                        )
+                        if dump is not None:
+                            event = container.seasons.seasonal_drop_event(
                                 art.item_id,
                                 quality,
                                 upgrade,
-                                suppress_meta=False,
+                                dump.fields.get("drop_pct", 0.0),
                             )
-                            if events:
-                                container.metrics.inc("meta_events", len(events))
-                                await _publish_events(container, events)
-                    except Exception as exc:
-                        log.warning(
-                            "meta_check_failed",
-                            item_id=art.item_id,
-                            quality=quality,
-                            upgrade=upgrade,
-                            error=str(exc),
+                            if event is not None and getattr(
+                                container.settings, "season_notifications_enabled", False
+                            ):
+                                container.metrics.inc("seasonal_events")
+                                await _publish_events(container, [event])
+                        await meta_engine.check_stabilization(
+                            provider, store, thresholds, art.item_id, quality, upgrade
                         )
+                        enter = await meta_engine.check_meta_enter(
+                            provider, thresholds, art.item_id, quality, upgrade
+                        )
+                        if enter is not None and getattr(
+                            container.settings, "meta_monitor_enabled", False
+                        ):
+                            container.metrics.inc("meta_events")
+                            await _publish_events(container, [enter])
+                    else:
+                        events = await meta_engine.evaluate_group(
+                            provider,
+                            store,
+                            thresholds,
+                            art.item_id,
+                            quality,
+                            upgrade,
+                            suppress_meta=False,
+                        )
+                        if events:
+                            container.metrics.inc("meta_events", len(events))
+                            await _publish_events(container, events)
+                except Exception as exc:
+                    log.warning(
+                        "meta_check_failed",
+                        item_id=art.item_id,
+                        quality=quality,
+                        upgrade=upgrade,
+                        error=str(exc),
+                    )
         await interruptible_sleep(settings.meta_check_interval_sec, stop)
 
 
@@ -309,23 +306,59 @@ async def season_monitor_worker(container: Any, stop: asyncio.Event) -> None:
         await interruptible_sleep(container.settings.season_check_interval_sec, stop)
 
 
+def _write_session(db: Any) -> Any:
+    try:
+        return db.session(write=True)
+    except TypeError:
+        return db.session()
+
+
 async def retention_worker(container: Any, stop: asyncio.Event) -> None:
-    """Daily rollup + prune raw history beyond retention (aligned with ring buffer)."""
+    """Prune old history, sent_lots, notifications and DLQ in separate short transactions."""
     settings = container.settings
     while not stop.is_set():
         try:
-            async with container.db.session() as session:
+            async with _write_session(container.db) as session:
                 repo = HistoryRepository(
                     session,
                     rows_per_item=settings.history_rows_per_item,
                     cheapest_only=settings.history_cheapest_only,
                 )
-                rolled = await repo.rollup_daily()
                 pruned = await repo.prune_older_than(settings.history_retention_days)
-                sent_repo = SentLotsRepository(session, cooldown_min=settings.notify_cooldown_min)
-                await sent_repo.cleanup(48)
-                await DLQRepository(session).cleanup_done(48)
-            log.info("retention_done", rolled=rolled, pruned=pruned)
+
+            sent_hours = max(
+                48, math.ceil(int(getattr(settings, "notify_cooldown_min", 30)) / 60) * 2
+            )
+            async with _write_session(container.db) as session:
+                sent_pruned = await SentLotsRepository(
+                    session, cooldown_min=settings.notify_cooldown_min
+                ).cleanup(sent_hours)
+
+            notif_days = int(getattr(settings, "notifications_retention_days", 30))
+            async with _write_session(container.db) as session:
+                notif_pruned = await NotificationsRepository(session).cleanup(notif_days)
+
+            dead_days = int(getattr(settings, "dlq_dead_retention_days", 14))
+            async with _write_session(container.db) as session:
+                dlq_repo = DLQRepository(session)
+                dlq_done_pruned = await dlq_repo.cleanup_done(48)
+                dlq_dead_pruned = await dlq_repo.cleanup_dead(dead_days)
+
+            dsn = str(getattr(container.db, "dsn", ""))
+            engine = getattr(container.db, "engine", None)
+            if dsn.startswith("sqlite") and ":memory:" not in dsn and engine is not None:
+                with contextlib.suppress(Exception):
+                    async with engine.begin() as conn:
+                        await conn.execute(text("PRAGMA wal_checkpoint(TRUNCATE)"))
+
+            log.info(
+                "retention_done",
+                pruned=pruned,
+                sent_pruned=sent_pruned,
+                notif_pruned=notif_pruned,
+                dlq_done_pruned=dlq_done_pruned,
+                dlq_dead_pruned=dlq_dead_pruned,
+            )
         except Exception as exc:
             log.warning("retention_failed", error=str(exc))
         await interruptible_sleep(3600.0, stop)
@@ -356,14 +389,14 @@ def _artefact_sub_category(icon_path: str) -> str | None:
     """Extract ``{sub}`` from a tree path ``global/icons/artefact/{sub}/{id}.png``."""
     from utils.notify_card import ARTEFACT_ICON_DIR, ARTEFACT_SUBCATEGORIES
 
-    text = str(icon_path or "")
-    if not text:
+    text_val = str(icon_path or "")
+    if not text_val:
         return None
     marker = f"{ARTEFACT_ICON_DIR}/"
-    idx = text.find(marker)
+    idx = text_val.find(marker)
     if idx < 0:
         return None
-    rel = text[idx + len(marker) :]
+    rel = text_val[idx + len(marker) :]
     parts = [p for p in rel.split("/") if p]
     if len(parts) != 2 or not parts[1].lower().endswith(".png"):
         return None
@@ -372,21 +405,14 @@ def _artefact_sub_category(icon_path: str) -> str | None:
 
 
 def _hydrate_registry_icon_categories(container: Any, full_db: dict[str, Any]) -> None:
-    """Sync registry ``icon_category`` with the exact GitHub tree folders.
-
-    For every artefact whose items-db entry carries a real
-    ``global/icons/artefact/{sub}/{id}.png`` path (from the synced tree),
-    update its ``icon_category`` on the live ArtifactRegistry so all 104
-    tracked artefacts point at their precise icon folder — never the
-    default ``other_arts`` guess. Best-effort: any failure is swallowed and
-    the config-declared category stays in effect.
-    """
+    """Sync registry ``icon_category`` with the exact GitHub tree folders (N1)."""
     registry = getattr(container, "artifacts", None)
     if registry is None or not full_db:
         return
     try:
         by_lower = {str(iid).lower(): meta for iid, meta in full_db.items()}
         updated = 0
+        setter = getattr(registry, "set_icon_category", None)
         for art in list(registry.all()):
             meta = full_db.get(art.item_id) or by_lower.get(str(art.item_id).lower())
             if not isinstance(meta, dict):
@@ -396,17 +422,15 @@ def _hydrate_registry_icon_categories(container: Any, full_db: dict[str, Any]) -
             )
             if not sub or getattr(art, "icon_category", None) == sub:
                 continue
-            # ArtifactConfig is frozen: replace the entry in the registry map
-            new_art = art.model_copy(update={"icon_category": sub})
-            items = None
-            for attr in ("_by_id", "_items"):
-                candidate = getattr(registry, attr, None)
-                if isinstance(candidate, dict):
-                    items = candidate
-                    break
-            if items is not None and art.item_id in items:
-                items[art.item_id] = new_art
-                updated += 1
+            if callable(setter):
+                if setter(art.item_id, sub):  # type: ignore[arg-type]
+                    updated += 1
+            else:
+                new_art = art.model_copy(update={"icon_category": sub})
+                items = getattr(registry, "_by_id", None)
+                if isinstance(items, dict) and art.item_id in items:
+                    items[art.item_id] = new_art
+                    updated += 1
         if updated:
             log.info("registry_icon_categories_hydrated", count=updated)
     except Exception as exc:
@@ -414,27 +438,15 @@ def _hydrate_registry_icon_categories(container: Any, full_db: dict[str, Any]) -
 
 
 async def items_db_worker(container: Any, stop: asyncio.Event) -> None:
-    """Periodic stalzone-database refresh + hot-reload of new items.
-
-    Runs every ``items_sync_interval_sec`` seconds. Uses ETag/If-None-Match so
-    an unchanged repository short-circuits with HTTP 304 (zero downloads).
-    When brand-new item ids appear and ``auto_track_new_items`` is enabled,
-    they are injected into the live ArtifactRegistry / scheduler / scanner
-    without restarting the app. On any GitHub failure it falls back to the
-    existing local ``data/items_db.json`` cache.
-    """
+    """Periodic stalzone-database refresh + hot-reload of new items."""
     settings = container.settings
     path = settings.resolve_path(settings.items_db_path)
 
     def _hydrate() -> None:
         from api.client import load_items_db_cache, load_items_db_full
 
-        # MUTATE the shared dicts in place (never rebind): DiscordNotifier /
-        # TelegramNotifier keep a reference to ``container.item_names`` and a
-        # fresh dict assignment would silently detach them (live bug: season
-        # cards rendered raw ids because notifiers saw the stale empty map).
         names = container.item_names
-        if not isinstance(names, dict):  # defensive: legacy rebinding
+        if not isinstance(names, dict):
             names = {}
             container.item_names = names
         names.clear()
@@ -453,11 +465,6 @@ async def items_db_worker(container: Any, stop: asyncio.Event) -> None:
                 if meta.get("icon_path") or meta.get("icon_url")
             }
         )
-        # Hydrate icon_category on the registry from the GitHub tree paths
-        # (global/icons/artefact/{sub}/{id}.png): when the sync delivered an
-        # exact artefact icon path for an item, its real sub-category folder
-        # overrides the config default so all 104 artefacts resolve their
-        # precise icon URL even before/without a per-item tree match.
         _hydrate_registry_icon_categories(container, full)
         scanner = getattr(container, "scanner", None)
         if scanner is not None:
@@ -468,7 +475,7 @@ async def items_db_worker(container: Any, stop: asyncio.Event) -> None:
         result = await container.client.sync_items_db(path)
         if isinstance(result, tuple):
             count, new_ids = result
-        else:  # defensive: legacy int return
+        else:
             count, new_ids = int(result), []
         _hydrate()
         log.info("items_db_refreshed", count=count, new=len(new_ids))
@@ -476,11 +483,6 @@ async def items_db_worker(container: Any, stop: asyncio.Event) -> None:
             _hot_register_new_items(container, new_ids)
         return count, new_ids
 
-    # --- eager first hydration: icons (Discord thumbnail / Telegram photo)
-    # must work from the very first minute of the live run, not only after
-    # the first items_sync_interval_sec sleep. If the local cache already
-    # carries icon paths for every tracked item, hydrate from it instantly;
-    # otherwise pull the stalzone-database tree from GitHub right away.
     try:
         if path.exists():
             _hydrate()
@@ -533,10 +535,11 @@ def _hot_register_new_items(container: Any, new_ids: list[str]) -> None:
             added.append(item_id)
     if not added:
         return
+    added_set = set(added)
     scheduler = getattr(container, "scheduler", None)
     if scheduler is not None:
         for art in registry.all():
-            if art.item_id in set(added):
+            if art.item_id in added_set:
                 with contextlib.suppress(Exception):
                     scheduler.add(art)
     scanner = getattr(container, "scanner", None)
@@ -549,36 +552,85 @@ MAX_DLQ_ATTEMPTS = 10
 
 
 async def dlq_replay_worker(container: Any, stop: asyncio.Event) -> None:
+    settings = getattr(container, "settings", None)
+    metrics = getattr(container, "metrics", None)
+    lease_sec = int(getattr(settings, "dlq_lease_sec", 300))
+
     while not stop.is_set():
         try:
-            if container.notifiers:
-                async with container.db.session() as session:
+            notifiers = list(getattr(container, "notifiers", []) or [])
+            if notifiers:
+                channels = [n.channel for n in notifiers]
+                async with _write_session(container.db) as session:
                     repo = DLQRepository(session)
-                    due = await repo.due(limit=10)
+                    due = await repo.due(limit=10, channels=channels, lease_sec=lease_sec)
+                    if metrics is not None and hasattr(metrics, "set_gauge"):
+                        metrics.set_gauge("dlq_pending", float(await repo.count_pending()))
+                        metrics.set_gauge("dlq_dead", float(await repo.count_dead()))
+
                 for row in due:
-                    if row.attempts >= MAX_DLQ_ATTEMPTS:
-                        log.error(
-                            "dlq_poison_abandoned",
+                    notifier = next((n for n in notifiers if n.channel == row.channel), None)
+                    if notifier is None:
+                        continue
+                    try:
+                        if row.attempts >= MAX_DLQ_ATTEMPTS:
+                            log.error(
+                                "dlq_poison_dead",
+                                id=row.id,
+                                channel=row.channel,
+                                attempts=row.attempts,
+                            )
+                            async with _write_session(container.db) as session:
+                                await DLQRepository(session).mark_dead(
+                                    row.id, last_error="max_attempts_exceeded"
+                                )
+                            if metrics is not None and hasattr(metrics, "inc"):
+                                metrics.inc("dlq_dead_total")
+                            continue
+
+                        parsed_payload = json.loads(row.payload)
+                        if not isinstance(parsed_payload, dict):
+                            raise ValueError("dlq payload must be a JSON object")
+
+                        sent, _failed = await notifier.replay_dlq([parsed_payload])
+                        async with _write_session(container.db) as session:
+                            repo = DLQRepository(session)
+                            if sent:
+                                await repo.mark_done(row.id)
+                            elif row.attempts + 1 >= MAX_DLQ_ATTEMPTS:
+                                await repo.mark_dead(
+                                    row.id, last_error="replay_failed_max_attempts"
+                                )
+                                if metrics is not None and hasattr(metrics, "inc"):
+                                    metrics.inc("dlq_dead_total")
+                            else:
+                                await repo.mark_retry(
+                                    row.id,
+                                    backoff_sec=60.0 * (row.attempts + 1),
+                                    payload=parsed_payload,
+                                    last_error="replay_delivery_failed",
+                                )
+                    except Exception as row_exc:
+                        err_msg = f"{type(row_exc).__name__}: {row_exc}"
+                        log.warning(
+                            "dlq_row_replay_error",
                             id=row.id,
                             channel=row.channel,
                             attempts=row.attempts,
+                            error=err_msg,
                         )
-                        async with container.db.session() as session:
-                            await DLQRepository(session).mark_done(row.id)
-                        continue
-                    payload = row.payload
-                    notifier = next(
-                        (n for n in container.notifiers if n.channel == row.channel), None
-                    )
-                    if notifier is None:
-                        continue
-                    sent, _failed = await notifier.replay_dlq([json.loads(payload)])
-                    async with container.db.session() as session:
-                        repo = DLQRepository(session)
-                        if sent:
-                            await repo.mark_done(row.id)
-                        else:
-                            await repo.mark_retry(row.id, backoff_sec=60.0 * (row.attempts + 1))
+                        async with _write_session(container.db) as session:
+                            repo = DLQRepository(session)
+                            if row.attempts + 1 >= MAX_DLQ_ATTEMPTS:
+                                await repo.mark_dead(row.id, last_error=err_msg)
+                                if metrics is not None and hasattr(metrics, "inc"):
+                                    metrics.inc("dlq_dead_total")
+                            else:
+                                await repo.mark_retry(
+                                    row.id,
+                                    backoff_sec=60.0 * (row.attempts + 1),
+                                    last_error=err_msg,
+                                )
         except Exception as exc:
             log.warning("dlq_replay_failed", error=str(exc))
         await interruptible_sleep(120.0, stop)

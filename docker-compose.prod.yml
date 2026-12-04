@@ -1,11 +1,17 @@
-# Prod override: PostgreSQL instead of SQLite.
+# Prod override: PostgreSQL instead of SQLite + Docker Secrets + PG backup sidecar.
 # Run: docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 services:
   stalzone:
     mem_limit: 512m
     environment:
-      DATABASE_URL: postgresql+asyncpg://stalzone:${DB_PASSWORD:?DB_PASSWORD is required}@db:5432/stalzone
+      DB_HOST: db
+      DB_PORT: "5432"
+      DB_NAME: stalzone
+      DB_USER: stalzone
+      DB_PASSWORD_FILE: /run/secrets/db_password
       LOG_JSON: "true"
+    secrets:
+      - db_password
     depends_on:
       db:
         condition: service_healthy
@@ -18,8 +24,10 @@ services:
     container_name: stalzone-db
     environment:
       POSTGRES_USER: stalzone
-      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required}
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_password
       POSTGRES_DB: stalzone
+    secrets:
+      - db_password
     volumes:
       - stalzone-pg:/var/lib/postgresql/data
     healthcheck:
@@ -34,6 +42,38 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+
+  backup-pg:
+    image: postgres:16-alpine
+    container_name: stalzone-backup-pg
+    profiles: ["backup-pg"]
+    restart: unless-stopped
+    environment:
+      PGHOST: db
+      PGPORT: "5432"
+      PGUSER: stalzone
+      PGDATABASE: stalzone
+      PGPASSWORD_FILE: /run/secrets/db_password
+    secrets:
+      - db_password
+    volumes:
+      - stalzone-backups:/backups
+    depends_on:
+      db:
+        condition: service_healthy
+    command: >
+      sh -c 'while true; do
+        export PGPASSWORD="$(cat "$$PGPASSWORD_FILE")";
+        TS=$$(date +%Y%m%d_%H%M%S);
+        DEST="/backups/stalzone_pg_$${TS}.dump";
+        pg_dump -Fc -f "$$DEST" && pg_restore --list "$$DEST" >/dev/null &&
+        ls -1t /backups/stalzone_pg_*.dump 2>/dev/null | tail -n +16 | xargs -r rm -f;
+        sleep 21600;
+      done'
+
+secrets:
+  db_password:
+    file: ./secrets/db_password.txt
 
 volumes:
   stalzone-pg:
