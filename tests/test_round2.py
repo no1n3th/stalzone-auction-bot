@@ -459,3 +459,18 @@ def test_c3_d1_d6_n12_n13_hygiene_and_edge_cases() -> None:
         )
     }
     assert fields["Средняя цена (БД)"] == "Н/Д (база: 7/10)"
+
+
+def test_n7_b4_b5_supply_chain_and_docker_configs() -> None:
+    from pathlib import Path
+
+    lock = Path("requirements.lock").read_text(encoding="utf-8")
+    assert "--hash=sha256:" in lock
+    df = Path("Dockerfile").read_text(encoding="utf-8")
+    assert "FROM python:3.12-slim@sha256:" in df
+    assert "--require-hashes -r requirements.lock" in df
+    assert 'ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]' in df
+    ep = Path("docker/entrypoint.sh").read_text(encoding="utf-8")
+    assert "DB_PASSWORD_FILE" in ep and "exec python main.py" in ep
+    pc = Path(".pre-commit-config.yaml").read_text(encoding="utf-8")
+    assert "astral-sh/ruff-pre-commit" in pc and "psf/black" in pc
