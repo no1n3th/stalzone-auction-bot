@@ -504,12 +504,10 @@ async def test_n11_and_b2_repo_and_schema_drift(tmp_path) -> None:
     assert _strict_schema_diffs(f"sqlite:///{drift_db.as_posix()}") != []
 
 
-async def test_b6_db13_n2_a1_e2e_regressions(tmp_path) -> None:
+async def test_b6_meta_worker_single_group_by_per_item(tmp_path) -> None:
     import asyncio
-    import json as _json
     from datetime import UTC, datetime, timedelta
     from types import SimpleNamespace
-    from unittest.mock import AsyncMock
 
     from sqlalchemy import event
 
@@ -519,17 +517,12 @@ async def test_b6_db13_n2_a1_e2e_regressions(tmp_path) -> None:
     from config.settings import Settings
     from database.engine import Database
     from database.repositories.history import HistoryRepository
-    from database.repositories.misc import MarketRepository
     from metrics.metrics import MetricsCollector
     from models.lot import Lot
-    from notify.discord import DiscordNotifier
     from notify.feed import NotificationBus
-    from notify.telegram_bot import TelegramNotifier
-    from scanner.engine import AuctionScanner
     from scanner.workers import meta_monitor_worker
 
-    # B6 SQL-listener WITH seeded DB history + market lots: exactly 1 GROUP BY query per item per pass
-    db = Database(f"sqlite+aiosqlite:///{(tmp_path / 'r11.db').as_posix()}", run_migrations=True)
+    db = Database(f"sqlite+aiosqlite:///{(tmp_path / 'b6.db').as_posix()}", run_migrations=True)
     await db.connect()
     try:
         now = datetime.now(UTC)
@@ -540,9 +533,8 @@ async def test_b6_db13_n2_a1_e2e_regressions(tmp_path) -> None:
                     await hrepo.add_sale(
                         "rn1z", 4, u, 1000.0 + u * 100, created_at=now - timedelta(hours=i + 1)
                     )
-
         (tmp_path / "arts.yaml").write_text(
-            "artifacts:\n  - {item_id: 'rn1z', name: 'Опал', tier: 'S', min_quality: 4}\n",
+            "artifacts:\n  - {item_id: 'rn1z', name: '????', tier: 'S', min_quality: 4}\n",
             encoding="utf-8",
         )
         reg = ArtifactRegistry(tmp_path / "arts.yaml")
@@ -552,8 +544,6 @@ async def test_b6_db13_n2_a1_e2e_regressions(tmp_path) -> None:
             meta_monitor_enabled=True,
             season_notifications_enabled=False,
             meta_check_interval_sec=3600.0,
-            min_sample_size=10,
-            chart_enabled=False,
         )
         group_by_selects: list[str] = []
         assert db.engine is not None
@@ -582,7 +572,7 @@ async def test_b6_db13_n2_a1_e2e_regressions(tmp_path) -> None:
                 bus=NotificationBus(db),
                 notifiers=[],
                 metrics=MetricsCollector(enabled=False),
-                item_names={"rn1z": "Опал"},
+                item_names={"rn1z": "????"},
             )
             t = asyncio.create_task(meta_monitor_worker(c, stop))
             await asyncio.sleep(0.25)
@@ -591,8 +581,20 @@ async def test_b6_db13_n2_a1_e2e_regressions(tmp_path) -> None:
         finally:
             event.remove(db.engine.sync_engine, "before_cursor_execute", _on_sql)
         assert len(group_by_selects) == 1
+    finally:
+        await db.close()
 
-        # DB-13 concurrent replace_for_item
+
+async def test_db13_concurrent_market_snapshot_replace(tmp_path) -> None:
+    import asyncio
+
+    from database.engine import Database
+    from database.repositories.misc import MarketRepository
+
+    db = Database(f"sqlite+aiosqlite:///{(tmp_path / 'db13.db').as_posix()}", run_migrations=True)
+    await db.connect()
+    try:
+
         async def _snap(price: float) -> None:
             async with db.session(write=True) as ses:
                 await MarketRepository(ses).replace_for_item(
@@ -602,8 +604,42 @@ async def test_b6_db13_n2_a1_e2e_regressions(tmp_path) -> None:
         await asyncio.gather(_snap(1000.0), _snap(950.0))
         async with db.session_ro() as ses:
             assert len(await MarketRepository(ses).all_for_item("rn1z")) == 1
+    finally:
+        await db.close()
 
-        # N2 (G5-2): Full end-to-end scan_item parity between Discord embed fields and Telegram card fields
+
+async def test_n2_scan_item_discord_telegram_field_parity(tmp_path) -> None:
+    import json as _json
+    from datetime import UTC, datetime, timedelta
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from analytics.seasonality import SeasonEngine
+    from config.artifacts import ArtifactRegistry
+    from config.seasons import SeasonRegistry
+    from config.settings import Settings
+    from database.engine import Database
+    from database.repositories.history import HistoryRepository
+    from metrics.metrics import MetricsCollector
+    from notify.discord import DiscordNotifier
+    from notify.feed import NotificationBus
+    from notify.telegram_bot import TelegramNotifier
+    from scanner.engine import AuctionScanner
+
+    db = Database(f"sqlite+aiosqlite:///{(tmp_path / 'n2.db').as_posix()}", run_migrations=True)
+    await db.connect()
+    try:
+        now = datetime.now(UTC)
+        async with db.session(write=True) as ses:
+            hrepo = HistoryRepository(ses, rows_per_item=50)
+            for i in range(12):
+                await hrepo.add_sale("rn1z", 4, 10, 2000.0, created_at=now - timedelta(hours=i + 1))
+        (tmp_path / "arts.yaml").write_text(
+            "artifacts:\n  - {item_id: 'rn1z', name: '????', tier: 'S', min_quality: 4}\n",
+            encoding="utf-8",
+        )
+        reg = ArtifactRegistry(tmp_path / "arts.yaml")
+        s = Settings(_env_file=None, database_url=db.dsn, min_sample_size=10, chart_enabled=False)
         disc = DiscordNotifier(s, session=SimpleNamespace())
         tg = TelegramNotifier(s, bot=SimpleNamespace())
         raw_lots = [
@@ -615,7 +651,7 @@ async def test_b6_db13_n2_a1_e2e_regressions(tmp_path) -> None:
                 "additional": {"qlt": 4, "ptn": 10},
             },
         ]
-        scan_parity = AuctionScanner(
+        scanner = AuctionScanner(
             settings=s,
             db=db,
             client=SimpleNamespace(get_lots=AsyncMock(return_value=raw_lots)),  # type: ignore[arg-type]
@@ -625,18 +661,46 @@ async def test_b6_db13_n2_a1_e2e_regressions(tmp_path) -> None:
             metrics=MetricsCollector(enabled=False),
             notifiers=[disc, tg],
         )
-        assert await scan_parity.scan_item("rn1z") is True
-        d_item = disc.queue.get_nowait()
-        t_item = tg.queue.get_nowait()
-        d_pairs = [(f["name"], f["value"]) for f in d_item["embed"]["fields"]]
-        t_card = _json.loads(t_item["renderable"])
-        t_pairs = [(f["name"], f["value"]) for f in t_card["fields"]]
+        assert await scanner.scan_item("rn1z") is True
+        d_pairs = [(f["name"], f["value"]) for f in disc.queue.get_nowait()["embed"]["fields"]]
+        t_pairs = [
+            (f["name"], f["value"])
+            for f in _json.loads(tg.queue.get_nowait()["renderable"])["fields"]
+        ]
         assert len(d_pairs) == 7 and d_pairs == t_pairs
+    finally:
+        await db.close()
 
-        # A1 dip-buy duplicate suppression
-        s_sea = s.model_copy(update={"season_notifications_enabled": True})
-        sreg = SeasonRegistry(tmp_path / "sea.yaml")
-        seasons = SeasonEngine(sreg)
+
+async def test_a1_dip_buy_duplicate_suppression(tmp_path) -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    from analytics.seasonality import SeasonEngine
+    from config.artifacts import ArtifactRegistry
+    from config.seasons import SeasonRegistry
+    from config.settings import Settings
+    from database.engine import Database
+    from metrics.metrics import MetricsCollector
+    from models.lot import Lot
+    from notify.feed import NotificationBus
+    from scanner.engine import AuctionScanner
+
+    db = Database(f"sqlite+aiosqlite:///{(tmp_path / 'a1.db').as_posix()}", run_migrations=True)
+    await db.connect()
+    try:
+        (tmp_path / "arts.yaml").write_text(
+            "artifacts:\n  - {item_id: 'rn1z', name: '????', tier: 'S', min_quality: 4}\n",
+            encoding="utf-8",
+        )
+        reg = ArtifactRegistry(tmp_path / "arts.yaml")
+        s_sea = Settings(
+            _env_file=None,
+            database_url=db.dsn,
+            season_notifications_enabled=True,
+            chart_enabled=False,
+        )
+        seasons = SeasonEngine(SeasonRegistry(tmp_path / "sea.yaml"))
         seasons.is_seasonal = lambda *_a, **_kw: True  # type: ignore[method-assign]
         seasons.seasons_for = lambda *_a, **_kw: [  # type: ignore[method-assign]
             SimpleNamespace(name="winter", current_start=lambda d: d)

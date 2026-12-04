@@ -185,3 +185,14 @@ class MetaStateRow(Base):
     updated_at: Mapped[datetime] = mapped_column(
         UTCDateTime(), default=utcnow, onupdate=utcnow, server_default=func.now()
     )
+
+
+class SubscribeAttemptRow(Base):
+    """Failed /subscribe attempts per user/chat for restart-safe rate limiting (F-30)."""
+
+    __tablename__ = "subscribe_attempts"
+    __table_args__ = (Index("ix_subscribe_attempts_chat_ts", "chat_id", "ts"),)
+
+    id: Mapped[int] = mapped_column(BigId, primary_key=True, autoincrement=True)
+    chat_id: Mapped[int] = mapped_column(BigInteger)
+    ts: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, server_default=func.now())

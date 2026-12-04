@@ -373,6 +373,9 @@ async def retention_worker(container: Any, stop: asyncio.Event) -> None:
                 await MetaStateRepository(session).prune_prefix_older_than(
                     "notify:", max(60, int(getattr(settings, "meta_notify_cooldown_min", 180)) * 2)
                 )
+                from database.repositories.telegram import SubscribeRateLimitRepository
+
+                await SubscribeRateLimitRepository(session).cleanup(900.0)
             if orphan_dead > 0 and getattr(container, "metrics", None) is not None:
                 container.metrics.inc("dlq_dead_total", orphan_dead)
 

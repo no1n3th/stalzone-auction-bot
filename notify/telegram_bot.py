@@ -11,7 +11,6 @@ import contextlib
 import hmac
 import json
 import time
-from collections import defaultdict
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from html import escape
@@ -521,27 +520,6 @@ _START_HELP = (
     "/help \u2014 \u044d\u0442\u0430 \u0441\u043f\u0440\u0430\u0432\u043a\u0430"
 )
 
-_SUB_FAILS: dict[int, list[float]] = defaultdict(list)
-
-
-_SUB_CALLS = 0
-
-
-def _sub_locked(uid: int, limit: int = 5, window: float = 900.0) -> bool:
-    global _SUB_CALLS
-    now = time.monotonic()
-    _SUB_CALLS += 1
-    if _SUB_CALLS % 64 == 0:
-        stale = [k for k, v in _SUB_FAILS.items() if not v or now - v[-1] >= window]
-        for k in stale:
-            _SUB_FAILS.pop(k, None)
-    arr = [t for t in _SUB_FAILS.get(uid, ()) if now - t < window]
-    if arr:
-        _SUB_FAILS[uid] = arr
-    else:
-        _SUB_FAILS.pop(uid, None)
-    return len(arr) >= limit
-
 
 def build_dispatcher(
     settings: Settings,
@@ -640,13 +618,13 @@ def build_dispatcher(
 
     @dp.message(Command("last"))
     async def cmd_last(message: Message, command: CommandObject) -> None:
+        db = getattr(container_ref, "db", None)
         if not await _is_member(message.chat.id):
             return
         limit = 5
         if command and command.args:
             with contextlib.suppress(ValueError):
                 limit = max(1, min(int(command.args.split()[0]), 20))
-        db = getattr(container_ref, "db", None)
         if db is None:
             await message.answer(
                 "\u0411\u0414 \u043d\u0435\u0434\u043e\u0441\u0442\u0443\u043f\u043d\u0430."
@@ -681,8 +659,16 @@ def build_dispatcher(
                 "\u041f\u043e\u0434\u043f\u0438\u0441\u043a\u0430 \u2014 \u0442\u043e\u043b\u044c\u043a\u043e \u0432 \u043b\u0438\u0447\u043d\u043e\u043c \u0447\u0430\u0442\u0435 \u0441 \u0431\u043e\u0442\u043e\u043c."
             )
             return
-        uid = getattr(getattr(message, "from_user", None), "id", None) or message.chat.id
-        if _sub_locked(int(uid)):
+        uid = int(getattr(getattr(message, "from_user", None), "id", None) or message.chat.id)
+        db = getattr(container_ref, "db", None)
+        locked = False
+        if db is not None and hasattr(db, "session"):
+            with contextlib.suppress(Exception):
+                from database.repositories.telegram import SubscribeRateLimitRepository
+
+                async with read_session(db) as r_ses:
+                    locked = await SubscribeRateLimitRepository(r_ses).is_locked(uid)
+        if locked:
             await message.answer(
                 "\u0421\u043b\u0438\u0448\u043a\u043e\u043c \u043c\u043d\u043e\u0433\u043e \u043f\u043e\u043f\u044b\u0442\u043e\u043a. \u041f\u043e\u043f\u0440\u043e\u0431\u0443\u0439\u0442\u0435 \u043f\u043e\u0437\u0436\u0435."
             )
@@ -696,7 +682,12 @@ def build_dispatcher(
         if not expected or not hmac.compare_digest(
             secret.encode("utf-8"), expected.encode("utf-8")
         ):
-            _SUB_FAILS[int(uid)].append(time.monotonic())
+            if db is not None and hasattr(db, "session"):
+                with contextlib.suppress(Exception):
+                    from database.repositories.telegram import SubscribeRateLimitRepository
+
+                    async with write_session(db) as w_ses:
+                        await SubscribeRateLimitRepository(w_ses).record_failure(uid)
             await message.answer(
                 "\u041d\u0435\u0432\u0435\u0440\u043d\u0430\u044f \u0441\u0435\u043a\u0440\u0435\u0442\u043d\u0430\u044f \u0444\u0440\u0430\u0437\u0430. \u0414\u043e\u0441\u0442\u0443\u043f\u043d\u044b \u0442\u043e\u043b\u044c\u043a\u043e \u0430\u0434\u043c\u0438\u043d\u0438\u0441\u0442\u0440\u0430\u0442\u043e\u0440\u044b."
             )
