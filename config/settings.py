@@ -74,7 +74,7 @@ class Settings(BaseSettings):
     history_cheapest_only: bool = False
     history_retention_days: int = 90
     history_sync_interval_sec: float = 900
-    monotonic_min_samples: int = 50
+    monotonic_min_samples: int = 0
 
     # --- Meta analytics ---
     meta_monitor_enabled: bool = False

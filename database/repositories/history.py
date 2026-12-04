@@ -418,7 +418,7 @@ class HistoryRepository:
         item_id: str,
         window_days: int | None = None,
         fast_adapt_weight: float = 1.0,
-        monotonic_min_samples: int = 50,
+        monotonic_min_samples: int = 0,
     ) -> dict[tuple[int, int], float]:
         """Avg prices for all (quality, upgrade) pairs of the item."""
         stmt = select(

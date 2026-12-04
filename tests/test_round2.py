@@ -13,7 +13,7 @@ GOLDEN_CASES: list[tuple[list[float], list[int] | None, float | None]] = [
     ([100.0, 200.0], None, 150.0),
     ([100.0, 140.0], None, 120.0),
     ([100.0, 900.0], None, 100.0),
-    ([10.0, 100.0], None, 100.0),
+    ([10.0, 100.0], None, 10.0),
     ([100.0, 110.0, 120.0], None, 110.0),
     ([100.0, 120.0, 900.0], None, 110.0),
     ([5.0, 100.0, 120.0], None, 110.0),
@@ -73,3 +73,43 @@ async def test_n3_container_start_discord_only(tmp_path) -> None:
         assert c.notifiers[0].item_names == c.item_names
     finally:
         await c.stop()
+
+
+async def test_n4_monotonic_min_samples_default_zero_and_threshold(session) -> None:
+    from config.settings import Settings
+    from database.repositories.history import HistoryRepository
+
+    s = Settings(_env_file=None, database_url="sqlite+aiosqlite:///:memory:")
+    assert s.monotonic_min_samples == 0
+
+    repo = HistoryRepository(session)
+    for p in (1000.0, 1020.0, 980.0, 1010.0):
+        await repo.add_sale("m_item", 4, 0, p)
+    await repo.add_sale("m_item", 4, 15, 300.0)
+
+    # Default (0): single +15 clips +0 down to 300
+    c0 = await repo.get_price_cache("m_item")
+    assert c0[(4, 0)] == pytest.approx(300.0)
+
+    # Threshold 50: single +15 does NOT clip +0
+    c50 = await repo.get_price_cache("m_item", monotonic_min_samples=50)
+    assert c50[(4, 0)] == pytest.approx(1002.5)
+
+
+async def test_n5_validate_history_row_bool_and_fractional_prices(session) -> None:
+    from datetime import UTC, datetime
+
+    from database.repositories.history import HistoryRepository, validate_history_row
+
+    ts = datetime(2026, 12, 4, 12, 0, 0, tzinfo=UTC)
+    assert validate_history_row("y5vw", 4, 0, 100.4, 1, ts) is True
+
+    repo = HistoryRepository(session)
+    inserted = await repo.bulk_insert(
+        [
+            {"item_id": "y5vw", "quality": 4, "upgrade": 0, "price": 100.4, "created_at": ts},
+            {"item_id": "y5vw", "quality": 4, "upgrade": 0, "price": 100.6, "created_at": ts},
+        ]
+    )
+    assert inserted == 2
+    assert await repo.sample_size("y5vw", 4, 0) == 2

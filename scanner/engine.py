@@ -258,7 +258,7 @@ class AuctionScanner:
                 item_id,
                 window_days=window_days,
                 fast_adapt_weight=adapt_weight,
-                monotonic_min_samples=getattr(self.settings, "monotonic_min_samples", 50),
+                monotonic_min_samples=getattr(self.settings, "monotonic_min_samples", 0),
             )
             raw_samples = await history.sample_sizes(item_id)
             samples: dict[tuple[int, int], int] = {
