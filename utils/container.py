@@ -114,7 +114,7 @@ class AppContainer:
             # Persist only the JSON-serialisable part; large chart bytes are
             # not replayable from a Text column and would bloat the DB.
             entry = {k: v for k, v in payload.items() if k not in ("channel", "chart_png")}
-            async with self.db.session() as session:
+            async with self.db.session(write=True) as session:
                 await DLQRepository(session).add(channel, entry)
 
         self._dlq_factory = dlq_factory

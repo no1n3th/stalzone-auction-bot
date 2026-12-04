@@ -569,6 +569,18 @@ class HistoryRepository:
             out.append((created_at, float(price), max(1, int(amount or 1))))
         return out
 
+    async def prune_older_than_once(self, days: int, batch_size: int = 1000) -> int:
+        cutoff = datetime.now(UTC) - timedelta(days=days)
+        subq = (
+            select(AuctionHistoryRow.id)
+            .where(AuctionHistoryRow.created_at < cutoff)
+            .limit(batch_size)
+        )
+        res = await self.session.execute(
+            delete(AuctionHistoryRow).where(AuctionHistoryRow.id.in_(subq))
+        )
+        return int(getattr(res, "rowcount", 0) or 0)
+
     async def prune_older_than(self, days: int, batch_size: int = 1000) -> int:
         """Delete old rows in bounded batches to avoid long SQLite write locks (DB-06)."""
         cutoff = datetime.now(UTC) - timedelta(days=days)

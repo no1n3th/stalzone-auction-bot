@@ -146,11 +146,11 @@ class _ConfigSeasonStateStore:
             return await MetaStateRepository(session).get(key)
 
     async def set(self, key: str, value: str) -> None:
-        async with self.db.session() as session:
+        async with _write_session(self.db) as session:
             await MetaStateRepository(session).set(key, value)
 
     async def delete(self, key: str) -> None:
-        async with self.db.session() as session:
+        async with _write_session(self.db) as session:
             await MetaStateRepository(session).delete(key)
 
     async def keys_with_prefix(self, prefix: str) -> ABSet[str]:
@@ -169,7 +169,7 @@ async def _meta_cooldown_allow(db: Any, event: NotificationEvent, cooldown_min: 
     if db is None or not event.item_id or cooldown_min <= 0:
         return True
     key = _meta_cooldown_key(event)
-    async with db.session() as session:
+    async with _write_session(db) as session:
         raw_ts = await MetaStateRepository(session).get(key)
     if not raw_ts:
         return True
@@ -186,7 +186,7 @@ async def _meta_cooldown_stamp(db: Any, event: NotificationEvent) -> None:
     if db is None or not event.item_id:
         return
     key = _meta_cooldown_key(event)
-    async with db.session() as session:
+    async with _write_session(db) as session:
         await MetaStateRepository(session).set(key, datetime.now(UTC).isoformat())
 
 
@@ -319,13 +319,21 @@ async def retention_worker(container: Any, stop: asyncio.Event) -> None:
     settings = container.settings
     while not stop.is_set():
         try:
-            async with _write_session(container.db) as session:
-                repo = HistoryRepository(
-                    session,
-                    rows_per_item=settings.history_rows_per_item,
-                    cheapest_only=settings.history_cheapest_only,
-                )
-                pruned = await repo.prune_older_than(settings.history_retention_days)
+            pruned = 0
+            while True:
+                async with _write_session(container.db) as session:
+                    repo = HistoryRepository(
+                        session,
+                        rows_per_item=settings.history_rows_per_item,
+                        cheapest_only=settings.history_cheapest_only,
+                    )
+                    batch_del = await repo.prune_older_than_once(
+                        settings.history_retention_days, batch_size=1000
+                    )
+                pruned += batch_del
+                if batch_del < 1000:
+                    break
+                await asyncio.sleep(0)
 
             sent_hours = max(
                 48, math.ceil(int(getattr(settings, "notify_cooldown_min", 30)) / 60) * 2

@@ -25,6 +25,14 @@ from notify.proxy_pool import ProxyRotator
 
 log = structlog.get_logger(__name__)
 
+
+def _db_write_session(db: Any) -> Any:
+    try:
+        return db.session(write=True)
+    except TypeError:
+        return db.session()
+
+
 DLQFactory = Callable[[dict[str, Any]], Awaitable[None]]
 
 TG_MESSAGE_LIMIT = 4096
@@ -439,7 +447,7 @@ class TelegramNotifier(BaseNotifier):
             if self.db is not None:
                 from database.repositories.telegram import TelegramSubscriberRepository
 
-                async with self.db.session() as session:
+                async with _db_write_session(self.db) as session:
                     await TelegramSubscriberRepository(session).remove(chat_id)
         except Exception:
             log.warning("telegram_prune_blocked_failed", chat_id=chat_id)
@@ -626,7 +634,7 @@ def build_dispatcher(
             return
         from database.repositories.misc import NotificationsRepository
 
-        async with db.session() as session:
+        async with _db_write_session(db) as session:
             rows = await NotificationsRepository(session).recent(limit=limit)
         if not rows:
             await message.answer(
@@ -684,7 +692,7 @@ def build_dispatcher(
         from database.repositories.telegram import TelegramSubscriberRepository
 
         chat = message.chat
-        async with db.session() as session:
+        async with _db_write_session(db) as session:
             await TelegramSubscriberRepository(session).add(
                 chat_id=chat.id, username=chat.username or ""
             )
@@ -706,7 +714,7 @@ def build_dispatcher(
             return
         from database.repositories.telegram import TelegramSubscriberRepository
 
-        async with db.session() as session:
+        async with _db_write_session(db) as session:
             removed = await TelegramSubscriberRepository(session).remove(message.chat.id)
         for notifier in getattr(container_ref, "notifiers", []):
             invalidate = getattr(notifier, "invalidate_subscribers", None)

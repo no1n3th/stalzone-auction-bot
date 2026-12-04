@@ -9,6 +9,15 @@ from database.engine import Database
 from database.repositories.history import HistoryRepository
 from database.repositories.misc import MetaStateRepository
 from models.lot import Lot
+
+
+def _db_write_session(db: Any) -> Any:
+    try:
+        return db.session(write=True)
+    except TypeError:
+        return db.session()
+
+
 from scanner.pricing import LIQUID_EARNINGS_BY_QUALITY_PCT
 
 
@@ -67,11 +76,11 @@ class DbMetaStateStore:
             return await MetaStateRepository(session).get(key)
 
     async def set(self, key: str, value: str) -> None:
-        async with self.db.session() as session:
+        async with _db_write_session(self.db) as session:
             await MetaStateRepository(session).set(key, value)
 
     async def delete(self, key: str) -> None:
-        async with self.db.session() as session:
+        async with _db_write_session(self.db) as session:
             await MetaStateRepository(session).delete(key)
 
     async def keys_with_prefix(self, prefix: str) -> ABSet[str]:

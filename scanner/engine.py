@@ -45,6 +45,14 @@ from utils.notify_card import (
 
 log = structlog.get_logger(__name__)
 
+
+def _db_write_session(db: Any) -> Any:
+    try:
+        return db.session(write=True)
+    except TypeError:
+        return db.session()
+
+
 #: minimum sale-history records in the DB to attach a price chart to a card
 CHART_MIN_DB_RECORDS = 30
 # Rarity scan/dispatch priority: Rare (3) -> Exceptional (4) -> Special (2) -> Legendary (5) -> Uncommon (1) -> Common (0)
@@ -229,7 +237,7 @@ class AuctionScanner:
         adapt_weight = self.seasons.adapt_weight(item_id)
         seasonal = self.seasons.is_seasonal(item_id)
 
-        async with self.db.session() as session:
+        async with _db_write_session(self.db) as session:
             history = HistoryRepository(
                 session,
                 rows_per_item=self.settings.history_rows_per_item,
@@ -354,7 +362,7 @@ class AuctionScanner:
         # stock (+0) average of the same quality: reference for +1..+14 lots
         base_avg_price = ctx.avg(lot.quality, 0) if lot.upgrade > 0 else None
 
-        async with self.db.session() as session:
+        async with _db_write_session(self.db) as session:
             sent_repo = SentLotsRepository(session, cooldown_min=self.settings.notify_cooldown_min)
             claimed_lot = await sent_repo.try_claim(lot.signature, lot.item_id, lot.price)
             if not claimed_lot:
@@ -467,13 +475,13 @@ class AuctionScanner:
                         continue
                     renderable = notifier.render_event(event, item_name=item_name)
                     await notifier.enqueue(lot.signature, renderable, event.detected_at, chart_png)
-            async with self.db.session() as q_session:
+            async with _db_write_session(self.db) as q_session:
                 await SentLotsRepository(
                     q_session, cooldown_min=self.settings.notify_cooldown_min
                 ).mark_queued(lot.signature, lot.content_signature)
         except BaseException:
             with contextlib.suppress(Exception):
-                async with self.db.session() as rel_session:
+                async with _db_write_session(self.db) as rel_session:
                     await SentLotsRepository(
                         rel_session, cooldown_min=self.settings.notify_cooldown_min
                     ).release(lot.signature, lot.content_signature)
@@ -494,7 +502,7 @@ class AuctionScanner:
         points there is no line to speak of and the axes look broken.
         """
         try:
-            async with self.db.session() as session:
+            async with _db_write_session(self.db) as session:
                 history = HistoryRepository(
                     session, rows_per_item=self.settings.history_rows_per_item
                 )

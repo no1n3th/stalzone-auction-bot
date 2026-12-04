@@ -13,6 +13,14 @@ from models.events import NotificationEvent
 
 log = structlog.get_logger(__name__)
 
+
+def _db_write_session(db: Any) -> Any:
+    try:
+        return db.session(write=True)
+    except TypeError:
+        return db.session()
+
+
 Subscriber = Callable[[NotificationEvent], Coroutine[Any, Any, None]]
 
 
@@ -29,7 +37,7 @@ class NotificationBus:
     async def publish(self, event: NotificationEvent) -> None:
         """Persist -> subscribers. Never raises."""
         try:
-            async with self.db.session() as session:
+            async with _db_write_session(self.db) as session:
                 await NotificationsRepository(session).add(
                     event.event_type.value, event.item_id, event.as_dict()
                 )

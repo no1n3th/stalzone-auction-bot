@@ -295,3 +295,61 @@ async def test_n9_db07_net_history_metric_and_zero_sql_on_repeat_sync(tmp_path) 
         assert metrics.get("history_rows") == 197.0
     finally:
         await db.close()
+
+
+async def test_n10_db06_writers_use_write_flag_and_batched_retention(tmp_path) -> None:
+    import asyncio
+    from datetime import UTC, datetime, timedelta
+    from types import SimpleNamespace
+
+    from config.settings import Settings
+    from database.engine import Database
+    from database.repositories.history import HistoryRepository
+    from models.events import EventType, NotificationEvent
+    from notify.feed import NotificationBus
+    from scanner.providers import DbMetaStateStore
+    from scanner.workers import retention_worker
+
+    db = Database(f"sqlite+aiosqlite:///{(tmp_path / 'n10.db').as_posix()}", run_migrations=True)
+    await db.connect()
+    flags: list[bool] = []
+    orig = db.session
+
+    def spy(*, write: bool = False):
+        flags.append(write)
+        return orig(write=write)
+
+    db.session = spy  # type: ignore[method-assign]
+    try:
+        await NotificationBus(db).publish(
+            NotificationEvent(event_type=EventType.LOT, item_id="y5vw", title="T")
+        )
+        st = DbMetaStateStore(db)
+        await st.set("k1", "v1")
+        await st.delete("k1")
+        assert flags == [True, True, True]
+
+        old_dt = datetime.now(UTC) - timedelta(days=120)
+        async with orig(write=True) as ses:
+            await HistoryRepository(ses, rows_per_item=5000).bulk_insert(
+                [
+                    {
+                        "item_id": "y5vw",
+                        "quality": 4,
+                        "upgrade": 0,
+                        "price": 100.0 + i,
+                        "created_at": old_dt,
+                    }
+                    for i in range(2500)
+                ]
+            )
+        flags.clear()
+        stop = asyncio.Event()
+        s = Settings(_env_file=None, database_url=db.dsn, history_retention_days=90)
+        t = asyncio.create_task(retention_worker(SimpleNamespace(db=db, settings=s), stop))
+        await asyncio.sleep(0.4)
+        stop.set()
+        await t
+        assert len(flags) >= 6 and all(flags)
+    finally:
+        await db.close()
