@@ -474,3 +474,131 @@ def test_n7_b4_b5_supply_chain_and_docker_configs() -> None:
     assert "DB_PASSWORD_FILE" in ep and "exec python main.py" in ep
     pc = Path(".pre-commit-config.yaml").read_text(encoding="utf-8")
     assert "astral-sh/ruff-pre-commit" in pc and "psf/black" in pc
+
+
+async def test_r11_n11_b2_b6_db13_n2_a1_regressions(tmp_path) -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy import create_engine, event, text
+
+    import database.repositories.telegram as tg_repo_mod
+    from analytics.seasonality import SeasonEngine
+    from config.artifacts import ArtifactRegistry
+    from config.seasons import SeasonRegistry
+    from config.settings import Settings
+    from database.engine import Database
+    from database.repositories.misc import MarketRepository
+    from metrics.metrics import MetricsCollector
+    from models.lot import Lot
+    from notify.discord import DiscordNotifier
+    from notify.feed import NotificationBus
+    from scanner.engine import AuctionScanner
+    from scanner.workers import meta_monitor_worker
+    from tests.test_migrations_e2e import _strict_schema_diffs
+
+    # N11: TelegramSubscriberRepository was NOT mutated globally
+    assert hasattr(tg_repo_mod.TelegramSubscriberRepository, "list_chat_ids")
+
+    # B2 red-drift detection: artificial extra index must be caught by _strict_schema_diffs
+    drift_db = tmp_path / "drift.db"
+    cfg = Config("alembic.ini")
+    cfg.set_main_option("sqlalchemy.url", f"sqlite+aiosqlite:///{drift_db.as_posix()}")
+    await asyncio.to_thread(command.upgrade, cfg, "head")
+    eng = create_engine(f"sqlite:///{drift_db.as_posix()}")
+    with eng.begin() as conn:
+        conn.execute(text("CREATE INDEX ix_artificial_drift ON notifications (item_id)"))
+    eng.dispose()
+    assert _strict_schema_diffs(f"sqlite:///{drift_db.as_posix()}") != []
+
+    # B6 SQL-listener: meta_monitor_worker queries sample_sizes once per item (GROUP BY)
+    db = Database(f"sqlite+aiosqlite:///{(tmp_path / 'r11.db').as_posix()}", run_migrations=True)
+    await db.connect()
+    try:
+        (tmp_path / "arts.yaml").write_text(
+            "artifacts:\n  - {item_id: 'rn1z', name: 'Опал', tier: 'S', min_quality: 4}\n",
+            encoding="utf-8",
+        )
+        reg = ArtifactRegistry(tmp_path / "arts.yaml")
+        s = Settings(
+            _env_file=None,
+            database_url=db.dsn,
+            meta_monitor_enabled=True,
+            season_notifications_enabled=True,
+            meta_check_interval_sec=0.05,
+            chart_enabled=False,
+        )
+        selects: list[str] = []
+        assert db.engine is not None
+
+        def _on_sql(_c, _cur, stmt, *_a):
+            if "auction_history" in stmt and stmt.lstrip().upper().startswith("SELECT"):
+                selects.append(stmt)
+
+        event.listen(db.engine.sync_engine, "before_cursor_execute", _on_sql)
+        try:
+            stop = asyncio.Event()
+            c = SimpleNamespace(
+                db=db,
+                settings=s,
+                artifacts=reg,
+                seasons=SeasonEngine(SeasonRegistry(tmp_path / "none.yaml")),
+                scanner=SimpleNamespace(market_lots={}),
+                bus=NotificationBus(db),
+                notifiers=[],
+                metrics=MetricsCollector(enabled=False),
+                item_names={"rn1z": "Опал"},
+            )
+            t = asyncio.create_task(meta_monitor_worker(c, stop))
+            await asyncio.sleep(0.12)
+            stop.set()
+            await t
+        finally:
+            event.remove(db.engine.sync_engine, "before_cursor_execute", _on_sql)
+        assert len(selects) >= 1 and all("GROUP BY" in q.upper() for q in selects)
+
+        # DB-13 concurrent replace_for_item
+        async def _snap(price: float) -> None:
+            async with db.session(write=True) as ses:
+                await MarketRepository(ses).replace_for_item(
+                    "rn1z", [{"quality": 4, "upgrade": 0, "min_price": price, "lots_count": 1}]
+                )
+
+        await asyncio.gather(_snap(1000.0), _snap(950.0))
+        async with db.session_ro() as ses:
+            assert len(await MarketRepository(ses).all_for_item("rn1z")) == 1
+
+        # N2: Discord embed fields == canonical card payload fields
+        disc = DiscordNotifier(s, session=SimpleNamespace())
+        lot = Lot(item_id="rn1z", lot_id="1", price=500.0, quality=4, upgrade=10)
+        emb = disc.build_embed(lot, "Опал", 1000.0, 900.0, db_records_count=20, has_own_avg=True)
+        assert [f["name"] for f in emb["fields"]][:3] == ["Предмет", "Качество", "Цена выкупа"]
+
+        # A1 dip-buy duplicate suppression
+        sreg = SeasonRegistry(tmp_path / "sea.yaml")
+        seasons = SeasonEngine(sreg)
+        seasons.is_seasonal = lambda *_a, **_kw: True  # type: ignore[method-assign]
+        seasons.seasons_for = lambda *_a, **_kw: [  # type: ignore[method-assign]
+            SimpleNamespace(name="winter", current_start=lambda d: d)
+        ]
+        metrics = MetricsCollector(enabled=False)
+        scanner = AuctionScanner(
+            settings=s,
+            db=db,
+            client=SimpleNamespace(),  # type: ignore[arg-type]
+            registry=reg,
+            seasons=seasons,
+            bus=NotificationBus(db),
+            metrics=metrics,
+            preseason_provider=SimpleNamespace(
+                avg_before=lambda *_a, **_kw: asyncio.sleep(0, result=1000.0)
+            ),
+        )
+        lots = [Lot(item_id="rn1z", price=500.0, quality=4, upgrade=0)]
+        await scanner._check_dip_buy("rn1z", lots)
+        await scanner._check_dip_buy("rn1z", lots)
+        assert metrics.get("seasonal_events") == 1.0
+    finally:
+        await db.close()

@@ -279,7 +279,7 @@ class TestSending:
 
 
 class TestSubscribeCommand:
-    async def _run_handler(self, args: str | None) -> tuple[str, Any]:
+    async def _run_handler(self, args: str | None, monkeypatch: Any = None) -> tuple[str, Any]:
         from aiogram.types import Chat
 
         s = make_settings()
@@ -317,7 +317,10 @@ class TestSubscribeCommand:
 
         import database.repositories.telegram as tg_repo_mod
 
-        tg_repo_mod.TelegramSubscriberRepository = FakeRepo  # type: ignore[misc]
+        if monkeypatch is not None:
+            monkeypatch.setattr(tg_repo_mod, "TelegramSubscriberRepository", FakeRepo)
+        else:
+            tg_repo_mod.TelegramSubscriberRepository = FakeRepo  # type: ignore[misc]
         container = type("C", (), {"db": FakeDB()})()
         dp = build_dispatcher(s, container)
         handler = None
@@ -336,8 +339,8 @@ class TestSubscribeCommand:
         await handler(message=FakeMsg(), command=FakeCmd(args))
         return (answered[0] if answered else ""), db_calls
 
-    async def test_wrong_secret_rejected(self) -> None:
-        answer, calls = await self._run_handler("wrong")
+    async def test_wrong_secret_rejected(self, monkeypatch: Any) -> None:
+        answer, calls = await self._run_handler("wrong", monkeypatch)
         assert "Неверная" in answer
         assert calls == []
 
@@ -364,8 +367,8 @@ class TestSubscribeCommand:
                 break
         assert "Неверная" in answered[0]
 
-    async def test_correct_secret_subscribs_chat(self) -> None:
-        answer, calls = await self._run_handler("s3cret")
+    async def test_correct_secret_subscribs_chat(self, monkeypatch: Any) -> None:
+        answer, calls = await self._run_handler("s3cret", monkeypatch)
         assert "✅" in answer
         assert calls == [1]
 
