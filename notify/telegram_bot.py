@@ -765,7 +765,12 @@ def build_telegram_session(settings: Settings, rotator: ProxyRotator) -> Any:
     proxy = rotator.current_proxy
     if proxy:
         kwargs["proxy"] = proxy
-    return AiohttpSession(**kwargs)
+    sess = AiohttpSession(**kwargs)
+    if not proxy:
+        import socket
+
+        sess._connector_init["family"] = socket.AF_INET
+    return sess
 
 
 class TelegramBot:

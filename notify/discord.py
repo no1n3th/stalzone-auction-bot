@@ -380,7 +380,7 @@ class DiscordNotifier(BaseNotifier):
                     if self.rotator.enabled and net_attempts > 0:
                         await self._rotate_proxy(f"{type(exc).__name__}: {exc}")
                         continue
-                    log.error("discord_send_error", error=str(exc))
+                    log.error("discord_send_error", error=str(exc) or type(exc).__name__)
                     ok = False
                 break
         return ok

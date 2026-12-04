@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import socket
 import time
 from collections.abc import Callable, Coroutine
 from typing import Any
@@ -110,7 +111,9 @@ class AppContainer:
         }
 
         timeout = aiohttp.ClientTimeout(total=s.api_timeout_sec)
-        self.session = aiohttp.ClientSession(timeout=timeout, trust_env=False)
+        self.session = aiohttp.ClientSession(
+            connector=aiohttp.TCPConnector(family=socket.AF_INET), timeout=timeout, trust_env=False
+        )
         self.rate_limiter = TokenBucket(
             capacity=s.rate_limit_capacity,
             refill_rate=s.rate_limit_capacity / s.rate_limit_window_sec,
