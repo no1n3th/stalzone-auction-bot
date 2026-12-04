@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 try:
@@ -74,3 +75,17 @@ class MetricsCollector:
         if not self.enabled:
             return b"# metrics disabled\n"
         return generate_latest(self.registry)
+
+    def export_counters(self) -> dict[str, float]:
+        return {name: float(self._local.get(name, 0.0)) for name in _METRICS}
+
+    def restore_counters(self, saved: Mapping[str, float]) -> None:
+        for name, raw_val in saved.items():
+            if name not in _METRICS:
+                continue
+            val = float(raw_val or 0.0)
+            if val <= 0.0:
+                continue
+            self._local[name] = self._local.get(name, 0.0) + val
+            if self.enabled and name in self._counters:
+                self._counters[name].inc(val)
