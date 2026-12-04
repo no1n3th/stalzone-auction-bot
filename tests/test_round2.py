@@ -159,3 +159,37 @@ async def test_n6_wrap_season_no_january_duplicate_and_current_end() -> None:
     assert [e.event_type for e in ev_mar] == [EventType.SEASON_END]
     ev_mar2 = await engine.check_transitions(store, day=date(2027, 3, 6))
     assert ev_mar2 == []
+
+
+def test_n8_atomic_reload_preserves_dynamic_on_duplicate_yaml(tmp_path) -> None:
+    import os
+    import time
+
+    from config.artifacts import ArtifactConfig, ArtifactRegistry
+
+    cfg = tmp_path / "artifacts.yaml"
+    cfg.write_text(
+        'artifacts:\n  - {item_id: "y5vw", name: "Скорлупа", tier: "D"}\n', encoding="utf-8"
+    )
+    reg = ArtifactRegistry(cfg)
+    assert reg.add(ArtifactConfig(item_id="dyn_keep", name="Дин", tier="C")) is True
+
+    # Broken YAML with duplicate item_id must NOT evict dyn_keep from _dynamic
+    cfg.write_text(
+        "artifacts:\n"
+        '  - {item_id: "dyn_keep", name: "Дин", tier: "C"}\n'
+        '  - {item_id: "dup1", name: "A", tier: "D"}\n'
+        '  - {item_id: "dup1", name: "B", tier: "D"}\n',
+        encoding="utf-8",
+    )
+    os.utime(cfg, (time.time() + 2, time.time() + 2))
+    with pytest.raises(ValueError, match="duplicate"):
+        reg.maybe_reload()
+
+    # Next valid reload without dyn_keep in YAML must still preserve dyn_keep
+    cfg.write_text(
+        'artifacts:\n  - {item_id: "y5vw", name: "Скорлупа", tier: "D"}\n', encoding="utf-8"
+    )
+    os.utime(cfg, (time.time() + 4, time.time() + 4))
+    assert reg.maybe_reload() is True
+    assert reg.get("dyn_keep") is not None

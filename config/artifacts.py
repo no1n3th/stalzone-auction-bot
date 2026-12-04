@@ -241,7 +241,8 @@ class ArtifactRegistry:
             if art.item_id in by_id:
                 raise ValueError(f"duplicate artifact in config: {art.item_id}")
             by_id[art.item_id] = art
-            self._dynamic.pop(art.item_id, None)
+        for iid in by_id:
+            self._dynamic.pop(iid, None)
         merged: dict[str, ArtifactConfig] = {**self._dynamic, **by_id}
         for iid, sub in self._icon_overrides.items():
             if iid in merged:
