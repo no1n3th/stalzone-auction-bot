@@ -423,7 +423,7 @@ def _hydrate_registry_icon_categories(container: Any, full_db: dict[str, Any]) -
             if not sub or getattr(art, "icon_category", None) == sub:
                 continue
             if callable(setter):
-                if setter(art.item_id, sub):  # type: ignore[arg-type]
+                if setter(art.item_id, sub):
                     updated += 1
             else:
                 new_art = art.model_copy(update={"icon_category": sub})

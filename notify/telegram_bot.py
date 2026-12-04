@@ -118,7 +118,7 @@ def render_event_html(renderable: Any, limit: int = TG_MESSAGE_LIMIT) -> str:
     return _join_bounded(lines)
 
 
-def _footer_text(renderable: dict) -> str:
+def _footer_text(renderable: dict[str, Any]) -> str:
     footer = renderable.get("footer")
     if isinstance(footer, dict):
         return str(footer.get("text", ""))

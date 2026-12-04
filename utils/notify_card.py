@@ -72,12 +72,12 @@ def clamp_quality(quality: int | None) -> int:
 
 def rarity_name(quality: int | None) -> str:
     """Russian rarity name: 2 -> ``Особый``, 3 -> ``Редкий`` etc."""
-    return RARITY_MAP[clamp_quality(quality)]["name"]
+    return str(RARITY_MAP[clamp_quality(quality)]["name"])
 
 
 def rarity_hex(quality: int | None) -> str:
     """``'#E74C3C'`` — for matplotlib / HTML."""
-    return RARITY_MAP[clamp_quality(quality)]["hex"]
+    return str(RARITY_MAP[clamp_quality(quality)]["hex"])
 
 
 def rarity_int(quality: int | None) -> int:
@@ -139,6 +139,8 @@ def signed_pct(value: float | int | None, decimals: int = 1) -> str:
 
 
 def _pct_str(value: float | int | None) -> str:
+    if value is None:
+        return "0.0"
     try:
         return f"{float(value):.1f}"
     except (TypeError, ValueError):

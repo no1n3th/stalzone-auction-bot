@@ -166,7 +166,11 @@ class ProfitFilter(Filter):
             # with samples >= min_sample_size; otherwise the lot passes only
             # via a profitable next competitor of the very same (q, lvl), and
             # is rejected outright when no such competitor exists.
-            if own_avg_usable and profit_pct(avg_own, lot.price, ctx.fee) <= 0.0:
+            if (
+                own_avg_usable
+                and avg_own is not None
+                and profit_pct(avg_own, lot.price, ctx.fee) <= 0.0
+            ):
                 # The DB knows a real (non-stock) average for this exact
                 # (quality, upgrade) tier: a NEGATIVE/zero net profit against
                 # it disqualifies the lot outright — no inflated market
@@ -217,7 +221,11 @@ class ProfitFilter(Filter):
             net_next = profit_pct(nxt, lot.price, ctx.fee)
             if net_next < max(3.0, threshold * 0.5):
                 return False
-        return own_avg_usable and profit_pct(avg_own, lot.price, ctx.fee) >= threshold
+        return (
+            own_avg_usable
+            and avg_own is not None
+            and profit_pct(avg_own, lot.price, ctx.fee) >= threshold
+        )
 
     @staticmethod
     def _own_avg(ctx: ScanContext, quality: int, upgrade: int) -> float | None:

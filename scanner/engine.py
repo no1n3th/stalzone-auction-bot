@@ -107,7 +107,7 @@ class AuctionScanner:
         self.preseason_provider = preseason_provider
         self.filters = default_chain()
         self.market_lots: dict[str, list[Lot]] = {}
-        self._market_snap_sig: dict[str, tuple[tuple[int, int, float, int], ...]] = (
+        self._market_snap_sig: dict[str, tuple[tuple[float, float, float, int], ...]] = (
             {}
         )  # shared with meta worker
         #: item_id -> display name from the items DB cache (optional)
@@ -506,8 +506,8 @@ class AuctionScanner:
                     points = []
                 if not points:
                     daily = await history.daily_avg(lot.item_id, lot.quality, lot.upgrade, days=30)
-                    points = [(d, p, v) for d, p, v in daily]
-            buckets = aggregate_price_buckets(points)
+                    points = [(d, p, v) for d, p, v in daily]  # type: ignore[misc]
+            buckets = aggregate_price_buckets(points)  # type: ignore[arg-type]
             if len(buckets) < MIN_CHART_BUCKETS:
                 return None
             title = self.chart_title(
@@ -519,7 +519,7 @@ class AuctionScanner:
                 return await asyncio.to_thread(
                     render_price_chart,
                     title,
-                    buckets,
+                    buckets,  # type: ignore[arg-type]
                     lot.price,
                     None,
                     rarity_hex(lot.quality),

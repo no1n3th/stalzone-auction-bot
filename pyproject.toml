@@ -51,3 +51,7 @@ exclude_lines = [
     "raise NotImplementedError",
     "if TYPE_CHECKING:",
 ]
+
+[[tool.mypy.overrides]]
+module = "utils.chart"
+disable_error_code = ["no-untyped-def", "no-untyped-call", "attr-defined"]

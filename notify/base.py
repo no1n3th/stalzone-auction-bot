@@ -18,6 +18,7 @@ class BaseNotifier(abc.ABC):
 
     #: short channel identifier used in DLQ rows ("discord", "telegram", ...)
     channel: str = "unknown"
+    item_names: dict[str, str]
 
     @abc.abstractmethod
     async def enqueue(

@@ -27,6 +27,8 @@ def season_name_ru(name: str) -> str:
 
 def format_period_days(days: int | float | None) -> str:
     """Analysis window in human Russian form: ``14`` -> ``14 дн.``."""
+    if days is None:
+        return "0 дн."
     try:
         n = round(float(days))
     except (TypeError, ValueError):

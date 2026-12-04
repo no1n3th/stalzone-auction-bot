@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import time
+from collections.abc import Callable, Coroutine
 from typing import Any
 
 import aiohttp
@@ -154,9 +155,9 @@ class AppContainer:
         self.scanner.item_icons = self.item_icons
         # season/lot notifications resolve raw item ids to RU names via the
         # same items DB cache (empty DB -> safe fallback to the raw id)
-        for notifier in self.notifiers:
+        for n_item in self.notifiers:
             if hasattr(notifier, "item_names"):
-                notifier.item_names = self.item_names
+                n_item.item_names = self.item_names
         self.scheduler = WeightedScheduler(
             self.artifacts,
             base_interval=s.liquid_interval_sec,
@@ -164,7 +165,7 @@ class AppContainer:
             illiquid_default_weight=s.illiquid_default_weight,
             hot_poll_interval_sec=s.hot_poll_interval_sec,
             cold_poll_interval_sec=s.cold_poll_interval_sec,
-            activity_provider=lambda iid: bool(self.scanner.market_lots.get(iid)),
+            activity_provider=lambda iid: bool(self.scanner and self.scanner.market_lots.get(iid)),
         )
 
         if s.telegram_bot_token.get_secret_value():
@@ -207,14 +208,14 @@ class AppContainer:
                 fields={"card": card},
             )
             sig = f"bot_online:{online_event.detected_at.isoformat()}"
-            for notifier in self.notifiers:
+            for n_item in self.notifiers:
                 try:
-                    renderable = notifier.render_event(online_event)
-                    await notifier.enqueue(sig, renderable, online_event.detected_at)
+                    renderable = n_item.render_event(online_event)
+                    await n_item.enqueue(sig, renderable, online_event.detected_at)
                 except Exception as exc:
                     log.warning(
                         "online_notify_failed",
-                        channel=getattr(notifier, "channel", "?"),
+                        channel=getattr(n_item, "channel", "?"),
                         error=str(exc),
                     )
         self._started_ok = True
@@ -228,8 +229,10 @@ class AppContainer:
 
     def _start_workers(self) -> None:
         s = self.settings
-        assert self.scheduler is not None and self.rate_limiter is not None
-        assert self.scanner is not None
+        sched = self.scheduler
+        scan = self.scanner
+        assert sched is not None and self.rate_limiter is not None
+        assert scan is not None
 
         async def acquire_budget() -> bool:
             assert self.rate_limiter is not None
@@ -238,7 +241,7 @@ class AppContainer:
                 self.metrics.inc("scheduler_deferred")
             return ok
 
-        async def _supervise(name: str, factory) -> None:
+        async def _supervise(name: str, factory: Callable[[], Coroutine[Any, Any, Any]]) -> None:
             delay = 1.0
             while not self.stop_event.is_set():
                 try:
@@ -259,9 +262,9 @@ class AppContainer:
             (
                 "scheduler",
                 lambda: scheduler_loop(
-                    self.scheduler,
+                    sched,
                     acquire_budget,
-                    self.scanner.scan_item,
+                    scan.scan_item,
                     batch_size=s.scan_batch_size,
                     stop_event=self.stop_event,
                 ),
@@ -283,17 +286,18 @@ class AppContainer:
             ("items_db", lambda: workers.items_db_worker(self, self.stop_event)),
             ("dlq_replay", lambda: workers.dlq_replay_worker(self, self.stop_event)),
         ]
-        if self.telegram_bot is not None:
-            factories.append(("telegram_bot", lambda: self.telegram_bot.run_forever()))
-        for notifier in self.notifiers:
+        tg_bot = self.telegram_bot
+        if tg_bot is not None:
+            factories.append(("telegram_bot", lambda: tg_bot.run_forever()))
+        for n_item in self.notifiers:
             factories.append(
-                (f"{notifier.channel}_sender", lambda n=notifier: n.run_sender(self.stop_event))
+                (f"{n_item.channel}_sender", lambda n=n_item: n.run_sender(self.stop_event))  # type: ignore[misc]
             )
         self.worker_tasks = [
             asyncio.create_task(_supervise(name, fn), name=name) for name, fn in factories
         ]
 
-    async def _drain_or_cancel(self, tasks: list[asyncio.Task], timeout: float) -> None:
+    async def _drain_or_cancel(self, tasks: list[asyncio.Task[Any]], timeout: float) -> None:
         if not tasks:
             return
         _done, pending = await asyncio.wait(tasks, timeout=timeout)
@@ -326,8 +330,8 @@ class AppContainer:
         if self.telegram_bot is not None:
             await self.telegram_bot.stop()
             self.telegram_bot = None
-        for notifier in self.notifiers:
-            aclose = getattr(notifier, "aclose", None)
+        for n_item in self.notifiers:
+            aclose = getattr(n_item, "aclose", None)
             if callable(aclose):
                 with contextlib.suppress(Exception):
                     await aclose()

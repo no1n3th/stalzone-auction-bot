@@ -61,6 +61,8 @@ class PermanentApiError(RuntimeError):
 
 
 def _parse_retry_after(header_val: str | None) -> float:
+    if header_val is None:
+        return 1.0
     try:
         return min(max(float(header_val), 0.0), 30.0)
     except (TypeError, ValueError):
@@ -563,8 +565,11 @@ class StalzoneClient:
 
         dest.parent.mkdir(parents=True, exist_ok=True)
         for item_id, icon_path in artefact_icons.items():
-            entry = cached_db.get(item_id)
-            if entry is None:
+            raw_entry = cached_db.get(item_id)
+            if not isinstance(raw_entry, dict):
+                continue
+            entry = raw_entry
+            if False:
                 continue
             entry["icon_path"] = icon_path
             entry["icon_url"] = f"{ITEMS_DB_RAW_BASE}/{icon_path}"
