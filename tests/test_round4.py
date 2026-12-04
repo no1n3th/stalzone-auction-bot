@@ -279,3 +279,54 @@ async def test_f04_f07_f08_f09_phase1_part1(tmp_path: Path) -> None:
             assert await ms.get("invalid:y5vw:4:0") == "keep"
     finally:
         await db.close()
+
+
+async def test_f10_f14_f19_f24_phase1_part2() -> None:
+    from unittest.mock import AsyncMock
+
+    from api.client import StalzoneClient
+    from config.settings import Settings
+    from scanner.filters import competitor_gate
+    from utils.rate_limiter import TokenBucket
+
+    # F-10: unified competitor_gate
+    assert competitor_gate(4.0) == 3.0
+    assert competitor_gate(20.0) == 10.0
+
+    # F-14: first rate-limit hint is fresh
+    tb = TokenBucket(capacity=400, refill_rate=6.0)
+    await tb.update_from_headers({"x-ratelimit-remaining": "50"})
+    assert tb.available <= 50.5
+
+    # F-19: get_history paginates across 200-row pages
+    s = Settings(_env_file=None, client_id="c", client_secret="s")
+    p1 = [{"price": i} for i in range(200)]
+    p2 = [{"price": 200 + i} for i in range(150)]
+    calls: list[dict] = []
+
+    class FakeResp:
+        def __init__(self, data):
+            self.status = 200
+            self.headers = {}
+            self._data = data
+
+        def raise_for_status(self):
+            pass
+
+        async def json(self):
+            return self._data
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+    class FakeSess:
+        def get(self, url, params=None, **_kw):
+            calls.append(dict(params or {}))
+            return FakeResp({"prices": p1 if len(calls) == 1 else p2})
+
+    cli = StalzoneClient(s, FakeSess())  # type: ignore[arg-type]
+    res = await cli.get_history("y5vw", limit=500)
+    assert len(res) == 350 and len(calls) == 2 and calls[1]["offset"] == 200

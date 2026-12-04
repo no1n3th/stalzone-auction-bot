@@ -173,6 +173,8 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _validate_sample_vs_ring_cap(self) -> Settings:
+        if "monotonic_min_samples" not in self.model_fields_set and self.monotonic_min_samples == 0:
+            self.monotonic_min_samples = self.min_sample_size
         if self.min_sample_size > self.history_rows_per_item:
             raise ValueError(
                 f"min_sample_size ({self.min_sample_size}) cannot exceed "

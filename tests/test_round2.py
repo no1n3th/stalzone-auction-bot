@@ -51,7 +51,13 @@ async def test_n4_monotonic_min_samples_default_zero_and_threshold(session) -> N
     from database.repositories.history import HistoryRepository
 
     s = Settings(_env_file=None, database_url="sqlite+aiosqlite:///:memory:")
-    assert s.monotonic_min_samples == 0
+    assert s.monotonic_min_samples == s.min_sample_size == 10
+    assert (
+        Settings(
+            _env_file=None, database_url="sqlite+aiosqlite:///:memory:", monotonic_min_samples=0
+        ).monotonic_min_samples
+        == 0
+    )
 
     repo = HistoryRepository(session)
     for p in (1000.0, 1020.0, 980.0, 1010.0):

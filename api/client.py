@@ -245,20 +245,31 @@ class StalzoneClient:
         return list(data or [])
 
     async def get_history(self, item_id: str, limit: int = 200) -> list[dict[str, Any]]:
-        """GET /{region}/auction/{item_id}/history (case-sensitive item id)."""
-        limit = max(1, min(limit, 200))
-        data = await self._get_json(
-            self.settings.auction_history_path(item_id),
-            params={"limit": limit, "additional": "true"},
-        )
-        if isinstance(data, dict):
-            if "prices" not in data and "data" not in data:
-                if self.metrics is not None:
-                    self.metrics.inc("api_payload_unexpected")
-                raise RuntimeError("unexpected payload shape")
-            prices: list[dict[str, Any]] = data.get("prices", data.get("data")) or []
-            return list(prices)
-        return list(data or [])
+        """GET /{region}/auction/{item_id}/history with offset paging up to ``limit`` (F-19)."""
+        target = max(1, min(int(limit), 1000))
+        out: list[dict[str, Any]] = []
+        offset = 0
+        while len(out) < target:
+            page_limit = min(200, target - len(out))
+            params: dict[str, Any] = {"limit": page_limit, "additional": "true"}
+            if offset > 0:
+                params["offset"] = offset
+            data = await self._get_json(self.settings.auction_history_path(item_id), params=params)
+            if isinstance(data, dict):
+                if "prices" not in data and "data" not in data:
+                    if self.metrics is not None:
+                        self.metrics.inc("api_payload_unexpected")
+                    raise RuntimeError("unexpected payload shape")
+                page = list(data.get("prices", data.get("data")) or [])
+            else:
+                page = list(data or [])
+            if not page:
+                break
+            out.extend(page)
+            if len(page) < page_limit:
+                break
+            offset += len(page)
+        return out[:target]
 
     # ---------- items db (EXBO-Studio/stalzone-database) ----------
     #: artefact icons live under global/icons/artefact/<sub_category>/<id>.png

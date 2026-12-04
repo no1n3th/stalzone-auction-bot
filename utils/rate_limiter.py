@@ -73,8 +73,9 @@ class TokenBucket:
                 if remaining is not None:
                     rem = max(0.0, min(float(int(remaining)), self._base_capacity))
                     # Fresh hints clamp the token count; stale ones are ignored.
-                    if now - self._last_remaining_ts < self._base_capacity / max(
-                        self.base_refill_rate, 0.001
+                    if self._last_remaining_ts == 0.0 or (
+                        now - self._last_remaining_ts
+                        < self._base_capacity / max(self.base_refill_rate, 0.001)
                     ):
                         self._tokens = min(self._tokens, rem)
                     else:
