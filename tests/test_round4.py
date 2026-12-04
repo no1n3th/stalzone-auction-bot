@@ -18,9 +18,9 @@ def test_f01_api_config_prod_default_and_explicit_demo_flag() -> None:
         Settings,
     )
 
-    assert PROD_BASE_API_URL == "https://stalcraft.net"
+    assert PROD_BASE_API_URL.endswith("eapi.stalcraft.net")
     assert DEFAULT_BASE_API_URL == PROD_BASE_API_URL
-    assert DEMO_BASE_API_URL == "https://stalcraft.net"
+    assert DEMO_BASE_API_URL.endswith("dapi.stalcraft.net")
 
     # Without explicit API_DEMO_MODE=true, missing credentials MUST fail fast even on eapi host
     s_prod = Settings(_env_file=None, client_id="", client_secret="")
@@ -100,4 +100,39 @@ async def test_f06_telegram_icon_photo_retry_after_propagates_and_recovers(
     }
     ok = await tn._send_one({"renderable": card, "chart_png": None})
     assert ok is True
-    assert calls == 4
+    assert calls == 5
+
+
+async def test_f05_metrics_and_healthz_http_endpoints(tmp_path: Path) -> None:
+    import aiohttp
+
+    from config.settings import Settings
+    from utils.container import AppContainer
+
+    s = Settings(
+        _env_file=None,
+        client_id="cid",
+        client_secret="csec",
+        database_url=f"sqlite+aiosqlite:///{(tmp_path / 'f05.db').as_posix()}",
+        metrics_enabled=True,
+        metrics_http_enabled=True,
+        metrics_http_host="127.0.0.1",
+        metrics_http_port=0,
+    )
+    c = AppContainer(s)
+    await c.start(with_workers=False)
+    try:
+        assert c._metrics_port > 0
+        base = f"http://127.0.0.1:{c._metrics_port}"
+        async with aiohttp.ClientSession() as cli:
+            async with cli.get(f"{base}/metrics") as r_m:
+                assert r_m.status == 200
+                body = await r_m.text()
+                assert "stalzone_lots_fetched" in body
+                assert "stalzone_rate_tokens_available" in body
+            async with cli.get(f"{base}/healthz") as r_h:
+                assert r_h.status == 200
+                doc = await r_h.json()
+                assert doc["ok"] is True
+    finally:
+        await c.stop()

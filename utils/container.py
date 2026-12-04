@@ -63,6 +63,8 @@ class AppContainer:
         self.item_icons: dict[str, str] = {}
         self.telegram_bot: TelegramBot | None = None
         self.worker_tasks: list[asyncio.Task[None]] = []
+        self._metrics_runner: Any = None
+        self._metrics_port: int = 0
         self._dlq_factory: Any = None
         self._started_ok: bool = False
 
@@ -222,6 +224,8 @@ class AppContainer:
                         channel=getattr(n_item, "channel", "?"),
                         error=str(exc),
                     )
+        if s.metrics_enabled and getattr(s, "metrics_http_enabled", True):
+            await self._start_metrics_http()
         self._started_ok = True
 
     async def _telegram_subscribers(self) -> list[int]:
@@ -344,5 +348,55 @@ class AppContainer:
                     await aclose()
         if self.session is not None:
             await self.session.close()
+        if self._metrics_runner is not None:
+            with contextlib.suppress(Exception):
+                await self._metrics_runner.cleanup()
+            self._metrics_runner = None
         await self.db.close()
         log.info("container_stopped")
+
+    def _refresh_runtime_gauges(self) -> None:
+        for n in self.notifiers:
+            self.metrics.set_gauge(f"notify_queue_{n.channel}", float(n.queue_size))
+        if self.rate_limiter is not None:
+            self.metrics.set_gauge("rate_tokens_available", float(self.rate_limiter.available))
+        if self.client is not None and self.client.breaker is not None:
+            self.metrics.set_gauge("breaker_state", float(int(self.client.breaker.state)))
+        if self.scheduler is not None:
+            self.metrics.set_gauge("scheduler_deferred_count", float(self.scheduler.deferred_count))
+
+    async def _start_metrics_http(self) -> None:
+        from aiohttp import web
+
+        from scanner import scheduler as sched_mod
+
+        async def _handle_metrics(_req: web.Request) -> web.Response:
+            self._refresh_runtime_gauges()
+            return web.Response(
+                body=self.metrics.render(),
+                content_type="text/plain",
+                charset="utf-8",
+            )
+
+        async def _handle_healthz(_req: web.Request) -> web.Response:
+            db_ok = self.db.engine is not None
+            last_scan = getattr(sched_mod, "LAST_SUCCESSFUL_SCAN_TS", 0.0)
+            fresh = last_scan == 0.0 or (time.time() - last_scan) < 600.0
+            status = 200 if (db_ok and fresh) else 503
+            return web.json_response(
+                {"ok": status == 200, "db": db_ok, "scan_fresh": fresh}, status=status
+            )
+
+        app = web.Application()
+        app.router.add_get("/metrics", _handle_metrics)
+        app.router.add_get("/healthz", _handle_healthz)
+        runner = web.AppRunner(app, access_log=None)
+        await runner.setup()
+        host = getattr(self.settings, "metrics_http_host", "127.0.0.1")
+        port = int(getattr(self.settings, "metrics_http_port", 9100))
+        site = web.TCPSite(runner, host=host, port=port)
+        await site.start()
+        self._metrics_runner = runner
+        sockets = getattr(getattr(site, "_server", None), "sockets", None) or []
+        self._metrics_port = int(sockets[0].getsockname()[1]) if sockets else port
+        log.info("metrics_http_started", host=host, port=self._metrics_port)
