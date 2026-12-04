@@ -378,3 +378,51 @@ async def test_db09_robust_windows_flag_off_vs_on(session) -> None:
     assert avg_on == pytest.approx(100.0)
     spread_on = await repo.window_spread_pct("r_win", 4, 0, hours=24, use_robust=True)
     assert spread_on == pytest.approx(10.0)
+
+
+async def test_n14_and_013_drop_guard(tmp_path) -> None:
+    import asyncio
+    from datetime import UTC, datetime, timedelta
+
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy import create_engine, text, update
+
+    from database.engine import Database
+    from database.orm import DLQRow
+    from database.repositories.misc import DLQRepository
+
+    db_path = tmp_path / "n14.db"
+    db = Database(f"sqlite+aiosqlite:///{db_path.as_posix()}", run_migrations=True)
+    await db.connect()
+    try:
+        async with db.session(write=True) as ses:
+            repo = DLQRepository(ses)
+            r = await repo.add("discord", {"x": 1})
+            # Created 20 days ago, died today -> must NOT be deleted by cleanup_dead(14)
+            await ses.execute(
+                update(DLQRow)
+                .where(DLQRow.id == r.id)
+                .values(created_at=datetime.now(UTC) - timedelta(days=20))
+            )
+            await repo.mark_dead(r.id, last_error="boom")
+            assert await repo.cleanup_dead(older_than_days=14) == 0
+            assert await repo.count_dead() == 1
+    finally:
+        await db.close()
+
+    # 013_drop_guard fails fast if legacy table is non-empty at rev 010
+    g_path = tmp_path / "guard.db"
+    cfg = Config("alembic.ini")
+    cfg.set_main_option("sqlalchemy.url", f"sqlite+aiosqlite:///{g_path.as_posix()}")
+    await asyncio.to_thread(command.upgrade, cfg, "010_sent_lots_queued")
+    eng = create_engine(f"sqlite:///{g_path.as_posix()}")
+    with eng.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO audit_log (username, action, details, created_at) VALUES ('u','a','d','2026-12-01')"
+            )
+        )
+    eng.dispose()
+    with pytest.raises(RuntimeError, match="013_drop_guard"):
+        await asyncio.to_thread(command.upgrade, cfg, "head")

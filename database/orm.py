@@ -134,6 +134,7 @@ class DLQRow(Base, TimestampMixin):
         UTCDateTime(), nullable=True, default=None
     )
     last_error: Mapped[str] = mapped_column(String(500), default="", server_default=text("''"))
+    dead_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True, default=None)
 
 
 class MarketSnapshotRow(Base, TimestampMixin):

@@ -96,7 +96,7 @@ async def test_engine_normalize_and_pg_advisory_lock() -> None:
             exec_sql.append(str(stmt))
 
         async def run_sync(self, fn):
-            return "011_drop_unused"
+            return "013_drop_guard"
 
         async def __aenter__(self):
             return self

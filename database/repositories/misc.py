@@ -190,6 +190,7 @@ class DLQRepository:
             "attempts": DLQRow.attempts + 1,
             "next_retry_at": _utcnow() + timedelta(seconds=backoff_sec),
             "locked_until": None,
+            "dead_at": _utcnow(),
         }
         if payload is not None:
             values["payload"] = json.dumps(payload, ensure_ascii=False)
@@ -207,6 +208,7 @@ class DLQRepository:
             "status": "dead",
             "done": True,
             "locked_until": None,
+            "dead_at": _utcnow(),
         }
         if last_error:
             values["last_error"] = mask_url_credentials(str(last_error))[:500]
@@ -226,7 +228,9 @@ class DLQRepository:
     async def cleanup_dead(self, older_than_days: int = 14) -> int:
         cutoff = _utcnow() - timedelta(days=older_than_days)
         res = await self.session.execute(
-            delete(DLQRow).where(DLQRow.status == "dead", DLQRow.created_at < cutoff)
+            delete(DLQRow).where(
+                DLQRow.status == "dead", func.coalesce(DLQRow.dead_at, DLQRow.created_at) < cutoff
+            )
         )
         return int(getattr(res, "rowcount", 0) or 0)
 
