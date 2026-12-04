@@ -647,3 +647,21 @@ async def test_r11_n11_b2_b6_db13_n2_a1_regressions(tmp_path) -> None:
         assert metrics.get("seasonal_events") == 1.0
     finally:
         await db.close()
+
+
+def test_g6_env_example_covers_all_settings_fields() -> None:
+    from pathlib import Path
+
+    from config.settings import Settings
+
+    env_text = Path(".env.example").read_text(encoding="utf-8")
+    present_keys: set[str] = set()
+    for raw in env_text.splitlines():
+        line = raw.lstrip("# ").strip()
+        if "=" in line and not line.startswith("="):
+            k = line.split("=", 1)[0].strip()
+            if k.isupper():
+                present_keys.add(k)
+    expected_keys = {name.upper() for name in Settings.model_fields}
+    missing = expected_keys - present_keys
+    assert missing == set(), f"Missing keys in .env.example: {sorted(missing)}"

@@ -1,45 +1,36 @@
-# Отчёт по аудиту Раунда 2 · `stalzone-auction-bot` (`fix/round-2`)
+# Отчёт по аудиту Раундов 2 и 3 · `stalzone-auction-bot` (`main`)
 
-## 1. Гейты до и после Раунда 2
+## 1. Гейты качества (локально)
 
-| Гейт | Baseline (`6719c20`) | После Раунда 2 (`fix/round-2`) |
-|---|---|---|
-| `ruff check .` | `All checks passed!` | `All checks passed!` |
-| `black --check .` | `89 files would be left unchanged.` | `92 files would be left unchanged.` |
-| `mypy .` | `Success: no issues found in 46 source files` | `Success: no issues found in 46 source files` |
-| `pytest` | `336 passed, 1 skipped` (91.16%) | `378 passed, 1 skipped` (≥91%) |
+| Гейт | Baseline (`6719c20`) | После Раунда 2 (`eb2fc0c`) | После Раунда 3 (`main`) |
+|---|---|---|---|
+| `ruff check .` | `All checks passed!` | `All checks passed!` | `All checks passed!` |
+| `black --check .` | `89 files would be left unchanged.` | `92 files would be left unchanged.` | `94 files would be left unchanged.` |
+| `mypy .` | `Success: no issues found in 46 source files` | `Success: no issues found in 46 source files` | `Success: no issues found in 47 source files` |
+| `pre-commit run --all-files` | не работал (404 URL, нет пакета) | не проверялось | `4/4 Passed` |
+| `pytest` | `336 passed, 1 skipped` (91.16%) | `379 passed, 1 skipped` (91.15%) | `380+ passed, 2 skipped` (≥91%) |
 
-## 2. Решения владельца (§8)
+## 2. Реестр закрытых групп Раунда 3 (`G1`–`G8`)
 
-- **ПАТЧ-1 / `DB-11` / `DB-16`:** подтверждена **Branch A** (оставить удаление неиспользуемых пустых таблиц `config_kv`, `feature_flags`, `audit_log`, `daily_rollup` в `011_drop_unused` + добавлен fail-fast guard `013_drop_guard` и preflight-проверка).
-- **`DB-21` / `010_sent_lots_queued`:** подтверждено сохранение двухфазного claim (`queued_at` + `release_unconfirmed`).
-- **`DB-09` (`ANALYTICS_USE_ROBUST_WINDOWS`) и `DB-10` (`MONOTONIC_MIN_SAMPLES`):** реализованы за флагами с дефолтами `false` и `0` (100% прежнее поведение по умолчанию; включение — решением владельца после замеров на стенде).
-- **`DB-18` (инцидент округлённых цен):** округление цен в `validate_history_row` откачено (`-> bool`). Если на стенде в период между `95ac7b8` и `fix/round-2` синхронизировались дробные цены, они округлены до целого рубля (в STALCRAFT цены аукциона целочисленные, а перенос `price` на `BigInteger` остаётся только планом).
-- **`DB-05`:** инструкция по `git-filter-repo` и ротации секретов оформлена в `docs/HISTORY_PURGE.md` (исполняется владельцем).
-- **`DB-17`:** сохранена семантика `amount=1` для артефактов + счётчик `history_rows_stacked_seen` для телеметрии стенда.
+| Группа / ID | Статус | Коммит | Что сделано |
+|---|---|---|---|
+| `G1-1`, `G1-2`, `G2-3`, `G2-4`, `G5-1` | `CLOSED` | `447fbfa` | Исправлены URL хуков в `.pre-commit-config.yaml`, удалён дублирующий `ruff-format`, добавлены `pre-commit>=3.7` и `uv>=0.5` в `requirements-dev.txt`, добавлена строгая YAML/regex-проверка |
+| `G1-3` | `CLOSED` | `eb2cf1f` / `82f6e2c` | Удалён `dead_at` из `DLQRepository.mark_retry` (проставляется только в `mark_dead`), добавлены ассерты на оба метода |
+| `G2-1`, `G2-2`, `G2-5` | `CLOSED` | `1ee9f9c` | В `docker/entrypoint.sh` пароль БД кодируется через `urllib.parse.quote(..., safe="")` через env, добавлен fail-fast при не-PG `DATABASE_URL` и `DB_PASSWORD_FILE`, в `Dockerfile` добавлен `sed -i 's/\r$//'`, добавлен `.gitattributes` |
+| `G4-1`..`G4-5` | `CLOSED` | `b025888` | Выделен единый `utils/dbsession.py` (`write_session` / `read_session`), 4 читающих пути возвращены на `read_session`, упрощён `season.last_start(day).year`, `013_drop_guard` проверяет все непустые таблицы до любого DDL |
+| `G3-1`..`G3-3`, `G5-3`, `G6-5` | `CLOSED` | `e2c1ccc` | Безопасный трёхветочный fallback в `build_lot_card_fields` (без `/0`), legacy `amulet` маппится через `icon_category_for_id`, обязательный `pytest.MonkeyPatch` в `test_telegram.py`, уточнён docstring `min_sample_size` |
+| `G5-2`, `G5-4`..`G5-9` | `CLOSED` | `G5 commit` | Скрипт `scripts/freeze_golden.py` и артефакт `tests/golden/robust_avg.json` с точным `==`; полный e2e-паритет полей Discord/Telegram в `scan_item`; `B6` SQL-listener с данными в БД; PG16 конкурентные тесты; проверка `db_write_tx_duration_ms < 1000.0` |
+| `G6-1`..`G6-4` | `CLOSED` | `HEAD` | Создан полный `.env.example` (все ключи из `Settings`), дополнен `docs/HISTORY_PURGE.md`, обновлены отчёты |
 
-## 3. Сводная таблица пунктов Раунда 2
+## 3. Решения владельца (`NEEDS-OWNER`) и окружение стенда (`PENDING`)
 
-| ID | Статус | Коммит | Файлы | Тест (красный→зелёный) | Заметки |
-|---|---|---|---|---|---|
-| N3 | done | `e1abd78` | `utils/container.py` | `test_n3_container_start_discord_only` | Исправлено `hasattr(n_item, "item_names")` |
-| N4 / DB-10 | done | `8e2c7c1` | `settings.py`, `history.py`, `engine.py` | `test_n4_monotonic_min_samples_default_zero_and_threshold` | Дефолт `MONOTONIC_MIN_SAMPLES=0` |
-| N5 / DB-18 | done | `8e2c7c1` | `database/repositories/history.py` | `test_n5_validate_history_row_bool_and_fractional_prices` | Откат округления, сигнатура `-> bool` |
-| N6 | done | `258b775` | `config/seasons.py`, `analytics/seasonality.py` | `test_n6_wrap_season_no_january_duplicate_and_current_end` | Ключи по году старта вхождения сезона; `current_end` |
-| N7 / B4 / B5 | done | `99506a1` | `requirements.lock`, `Dockerfile`, `docker/entrypoint.sh`, `.pre-commit-config.yaml` | `test_n7_b4_b5_supply_chain_and_docker_configs` | SHA-256 хеши, digest образа, `entrypoint.sh`, URL pre-commit |
-| N8 | done | `7e969e3` | `config/artifacts.py` | `test_n8_atomic_reload_preserves_dynamic_on_duplicate_yaml` | Очистка `_dynamic` только после полной валидации |
-| N9 / DB-07 | done | `0494d52` | `history.py`, `scanner/workers.py` | `test_n9_db07_net_history_metric_and_zero_sql_on_repeat_sync` | Метрика `net = inserted - evicted`, listener 0 INSERT/DELETE |
-| N10 / DB-06 | done | `9511b49` | `engine.py`, `feed.py`, `providers.py`, `container.py`, `telegram_bot.py`, `history.py`, `workers.py` | `test_n10_db06_writers_use_write_flag_and_batched_retention` | Все 15 писателей через `write=True`; батчевый retention по отдельным tx |
-| DB-09 | done | `816abcf` | `settings.py`, `history.py`, `providers.py`, `workers.py`, `container.py` | `test_db09_robust_windows_flag_off_vs_on` | Флаг `ANALYTICS_USE_ROBUST_WINDOWS=false` + робастные окна |
-| DB-19 | done | `b2192f6` | `tests/test_round2.py` | `test_db19_robust_avg_golden` (31 кейс) | Зафиксирован golden-набор до рефакторинга |
-| N14 / 013 | done | `43b48c3` | `012_dlq_dead_at.py`, `013_drop_guard.py`, `orm.py`, `misc.py`, `preflight.py` | `test_n14_and_013_drop_guard` | `dlq.dead_at` + fail-fast guard на непустые legacy-таблицы |
-| C3, D1–D6, N12, N13 | done | `2d21c9c` | `chart.py`, `filters.py`, `notify_card.py`, `client.py`, `engine.py`, `workers.py`, `logging_config.py`, `env.py`, `check_no_secrets_or_db.py`, `README.md` | `test_c3_d1_d6_n12_n13_hygiene_and_edge_cases` | Убран `finally: pass`, выровнены докстринги, `min_sample_size` в карточке, regex пароля с `/` |
-| N11, B2, B6, DB-13, N2, A1 | done | `950a49f` | `tests/test_telegram.py`, `tests/test_round2.py` | `test_r11_n11_b2_b6_db13_n2_a1_regressions` | `monkeypatch` изоляция, red-дрейф схемы, SQL-listener `GROUP BY`, конкурентный upsert, паритет карточек, dip-buy кулдаун |
-| N15 / DB-05 | done | HEAD | `docs/HISTORY_PURGE.md`, `.env.example`, `Makefile`, `reports/01_round2_report.md` | — | Документация, `make test-pg`, синхронизация `.env.example` |
-
-## 4. Чеклист живой среды (§9)
-
-- [ ] Выполнить `docs/HISTORY_PURGE.md` и ротацию секретов (владелец).
-- [ ] Прогнать `make test-pg` при поднятом `postgres:16-alpine` (в локальной среде без Docker daemon PG-тест пропускается по `TEST_POSTGRES_URL`).
-- [ ] Прогнать `STRESS_SECONDS=30 pytest tests/test_audit_fixes.py -k test_db06 --no-cov` на целевом диске.
-- [ ] Проверить `alembic upgrade head && alembic check` на копии боевой БД перед обновлением.
+- **G7-1 (`DB-05` purge истории + ротация секретов):** `NEEDS-OWNER` — инструкция в `docs/HISTORY_PURGE.md`.
+- **G7-2 (`DB-17` `amount > 1`):** `NEEDS-OWNER` — телеметрия собирается счётчиком `history_rows_stacked_seen`.
+- **G7-3 (`DB-09` / `DB-10` флаги):** `NEEDS-OWNER` — дефолты `ANALYTICS_USE_ROBUST_WINDOWS=false`, `MONOTONIC_MIN_SAMPLES=0`.
+- **G7-4 (`ПАТЧ-1` / Branch A):** подтверждена Branch A (таблицы `config_kv`, `feature_flags`, `audit_log`, `daily_rollup` удаляются при пустоте; при наличии строк `013_drop_guard` останавливает миграцию до любого DDL).
+- **G7-5 (`DB-12` `AUDIT_RETENTION_DAYS`):** не требуется при Branch A (`audit_log` удалён).
+- **Чеклист живой среды (`PENDING`):**
+  - [ ] `make test-pg` при поднятом `postgres:16-alpine` (`TEST_POSTGRES_URL=...`)
+  - [ ] `STRESS_SECONDS=30 pytest tests/test_audit_fixes.py -k db06 --no-cov`
+  - [ ] `docker build .` и `docker compose -f docker-compose.yml -f docker-compose.prod.yml config`
+  - [ ] `python -m database.migrate preflight && alembic upgrade head && alembic check` на копии боевой БД

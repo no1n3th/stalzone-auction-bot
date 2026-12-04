@@ -1,3 +1,5 @@
+> **Примечание (Superseded):** актуальные статусы после Раундов 2 и 3 см. в [reports/01_round2_report.md](01_round2_report.md) (реализован флаг DB-09, MONOTONIC_MIN_SAMPLES=0 в DB-10, откачено округление DB-18, добавлен equirements.lock с SHA-256 хешами в B4).
+
 # Мастер-отчёт по устранению проблем `stalzone-auction-bot` (WS-0 … WS-11 + ПАТЧ-1)
 
 ## 1. Инвентаризация символов (`DB-11` / `DB-16`)
