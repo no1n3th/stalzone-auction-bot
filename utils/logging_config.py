@@ -247,7 +247,7 @@ def read_last_shutdown_info(log_path: Path | str = Path("logs/bot.log")) -> dict
     event_name = str(last_entry.get("event", ""))
     reason = (
         "Плановая остановка"
-        if event_name == "bot_stopped"
+        if event_name in {"bot_stopped", "container_stopped"}
         else f"Аварийное / внезапное отключение ({event_name or 'log'})"
     )
     try:

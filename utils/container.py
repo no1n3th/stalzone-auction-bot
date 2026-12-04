@@ -353,6 +353,7 @@ class AppContainer:
                         await self._dlq_factory(entry)
         if self.telegram_bot is not None:
             await self.telegram_bot.stop()
+            await self.telegram_bot._close_bot_session()
             self.telegram_bot = None
         for n_item in self.notifiers:
             aclose = getattr(n_item, "aclose", None)

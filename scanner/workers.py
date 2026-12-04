@@ -576,7 +576,7 @@ def _hot_register_new_items(container: Any, new_ids: list[str]) -> None:
             continue
         meta = full.get(item_id) or {}
         category = str(meta.get("category") or "")
-        if "artefact" not in category.split("/"):
+        if not category.startswith("artefact/"):
             continue
         name = container.item_names.get(item_id, item_id) if container.item_names else item_id
         art = ArtifactConfig(item_id=item_id, name=str(name), category="illiquid")
