@@ -5,8 +5,7 @@ services:
     profiles: ["byedpi"]
     restart: unless-stopped
     cpus: 0.5
-    cpuset: "0,1"
-    mem_limit: 256m
+    mem_limit: 384m
     dns:
       - 1.1.1.1
       - 8.8.8.8
