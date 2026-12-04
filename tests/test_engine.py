@@ -368,7 +368,7 @@ class TestScannerEngine:
             return [
                 {
                     "id": f"lot-chart-{tag}",
-                    # y5vw is Tier D (illiquid) with profit_threshold_pct=60: the
+                    # y5vw is Tier D (illiquid) with profit_threshold_pct=50: the
                     # lot must be cheap enough (300/290 vs avg 1000 -> >200%) to
                     # pass ProfitFilter. The second run uses a different price so
                     # the content-signature dedup ((item_id, quality, upgrade,

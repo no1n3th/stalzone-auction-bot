@@ -133,3 +133,36 @@ async def test_alembic_migrations_postgresql16() -> None:
     await asyncio.to_thread(command.upgrade, cfg, "head")
     sync_pg = pg_url.replace("postgresql+asyncpg://", "postgresql://")
     assert _strict_schema_diffs(sync_pg) == []
+
+
+@pytest.mark.slow
+async def test_pg16_concurrent_replace_and_dlq_skip_locked() -> None:
+    pg_url = os.environ.get("TEST_POSTGRES_URL", "")
+    if not pg_url:
+        pytest.skip("PostgreSQL 16 unavailable (set TEST_POSTGRES_URL to run PG16 concurrency E2E)")
+    from database.engine import Database
+    from database.repositories.misc import DLQRepository, MarketRepository
+
+    db = Database(pg_url, run_migrations=True)
+    await db.connect()
+    try:
+
+        async def _snap(price: float) -> None:
+            async with db.session(write=True) as ses:
+                await MarketRepository(ses).replace_for_item(
+                    "pg_item", [{"quality": 4, "upgrade": 0, "min_price": price, "lots_count": 1}]
+                )
+
+        await asyncio.gather(_snap(1000.0), _snap(950.0))
+        async with db.session_ro() as ses:
+            assert len(await MarketRepository(ses).all_for_item("pg_item")) == 1
+
+        async with db.session(write=True) as ses:
+            r = await DLQRepository(ses).add("discord", {"pg": 1})
+        async with db.session(write=True) as s1, db.session(write=True) as s2:
+            d1 = await DLQRepository(s1).due(limit=10, channels=["discord"])
+            d2 = await DLQRepository(s2).due(limit=10, channels=["discord"])
+            assert len(d1) + len(d2) == 1
+            await DLQRepository(s1).mark_done(r.id)
+    finally:
+        await db.close()

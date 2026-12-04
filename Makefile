@@ -25,4 +25,4 @@ docker-prod:    ## Сборка и запуск (PostgreSQL)
 	docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 
 test-pg:        ## E2E-тесты на PostgreSQL 16 (Docker)
-	TEST_POSTGRES_URL=postgresql+asyncpg://stalzone:stalzone@127.0.0.1:55432/stalzone pytest -m slow -k postgresql
+	TEST_POSTGRES_URL=postgresql+asyncpg://stalzone:stalzone@127.0.0.1:55432/stalzone pytest -m slow -k "postgresql or pg16"

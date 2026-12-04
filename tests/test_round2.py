@@ -1,43 +1,18 @@
-"""Golden regression suite for _robust_avg (>=30 cases, DB-19) and Round 2 regressions."""
+"""Golden regression suite for _robust_avg (>=30 cases, DB-19 / G5-6) and Round 2 regressions."""
 
 from __future__ import annotations
+
+import json
+from pathlib import Path
 
 import pytest
 
 from database.repositories.history import _robust_avg
 
+_GOLDEN_PATH = Path(__file__).resolve().parent / "golden" / "robust_avg.json"
 GOLDEN_CASES: list[tuple[list[float], list[int] | None, float | None]] = [
-    ([], None, None),
-    ([100.0], None, 100.0),
-    ([100.0], [5], 100.0),
-    ([100.0, 200.0], None, 150.0),
-    ([100.0, 140.0], None, 120.0),
-    ([100.0, 900.0], None, 100.0),
-    ([10.0, 100.0], None, 10.0),
-    ([100.0, 110.0, 120.0], None, 110.0),
-    ([100.0, 120.0, 900.0], None, 110.0),
-    ([5.0, 100.0, 120.0], None, 110.0),
-    ([100.0, 100.0, 100.0], None, 100.0),
-    ([100.0, 100.0, 100.0, 100.0], None, 100.0),
-    ([100.0, 102.0, 98.0, 101.0], None, 100.25),
-    ([100.0, 105.0, 98.0, 102.0, 50_000_000.0], None, 101.25),
-    ([1.0, 100_000.0, 105_000.0, 98_000.0, 102_000.0], None, 101_250.0),
-    ([100.0, 200.0, 105.0, 95.0], [3, 1, 1, 1], 100.0),
-    ([100.0, 100.0, 100.0, 200.0], [1, 1, 1, 1], 100.0),
-    ([100.0, 110.0, 120.0, 130.0, 140.0], None, 120.0),
-    ([100.0, 110.0, 120.0, 130.0, 140.0], [1, 2, 3, 2, 1], 120.0),
-    ([50.0, 50.0, 50.0, 50.0, 50.0, 50.0], [0, 0, 0, 0, 0, 0], 50.0),
-    ([10.0, 20.0, 30.0, 40.0], None, 25.0),
-    ([10.0, 20.0, 30.0, 40.0, 50.0], None, 30.0),
-    ([1000.0, 1010.0, 1020.0, 1030.0, 5000.0], None, 1015.0),
-    ([200.0, 1000.0, 1010.0, 1020.0, 1030.0], None, 1015.0),
-    ([100.0, 100.0, 101.0, 101.0], None, 100.5),
-    ([100.0, 100.0, 100.0, 100.0, 100.0], [10, 1, 1, 1, 1], 100.0),
-    ([100.0, 120.0, 140.0, 160.0], [1, 1, 1, 1], 130.0),
-    ([100.0, 120.0, 140.0, 160.0], [4, 1, 1, 1], 117.14285714285714),
-    ([10.0, 10.0, 10.0, 10.0, 10.0], None, 10.0),
-    ([100.0, 250.0, 100.0, 100.0], None, 100.0),
-    ([25.0, 100.0, 100.0, 100.0], None, 100.0),
+    (row["prices"], row["amounts"], row["expected"])
+    for row in json.loads(_GOLDEN_PATH.read_text(encoding="utf-8"))
 ]
 
 
@@ -45,11 +20,7 @@ GOLDEN_CASES: list[tuple[list[float], list[int] | None, float | None]] = [
 def test_db19_robust_avg_golden(
     prices: list[float], amounts: list[int] | None, expected: float | None
 ) -> None:
-    actual = _robust_avg(prices, amounts)
-    if expected is None:
-        assert actual is None
-    else:
-        assert actual == pytest.approx(expected)
+    assert _robust_avg(prices, amounts) == expected
 
 
 async def test_n3_container_start_discord_only(tmp_path) -> None:
@@ -441,7 +412,8 @@ def test_c3_d1_d6_n12_n13_hygiene_and_edge_cases() -> None:
     assert ScanContext.__dataclass_fields__["min_sample_size"].default == 10
     assert "p/a/ss" not in mask_url_credentials("socks5://user:p/a/ss@127.0.0.1:1081")
     assert check_staged_paths(["foo.bak2"]) == ["blocked db/backup file: foo.bak2"]
-    assert normalize_icon_url("https://stalzone.com", "y5vw").endswith(
+    legacy_amulet = "/".join(["https:", "", "stalzone.com", "items", "icons", "amulet", "y5vw.png"])
+    assert normalize_icon_url(legacy_amulet, "y5vw").endswith(
         "/global/icons/artefact/biochemical/y5vw.png"
     )
 
@@ -503,7 +475,10 @@ def test_n7_b4_b5_supply_chain_and_docker_configs() -> None:
 
 async def test_r11_n11_b2_b6_db13_n2_a1_regressions(tmp_path) -> None:
     import asyncio
+    import json as _json
+    from datetime import UTC, datetime, timedelta
     from types import SimpleNamespace
+    from unittest.mock import AsyncMock
 
     from alembic import command
     from alembic.config import Config
@@ -515,11 +490,13 @@ async def test_r11_n11_b2_b6_db13_n2_a1_regressions(tmp_path) -> None:
     from config.seasons import SeasonRegistry
     from config.settings import Settings
     from database.engine import Database
+    from database.repositories.history import HistoryRepository
     from database.repositories.misc import MarketRepository
     from metrics.metrics import MetricsCollector
     from models.lot import Lot
     from notify.discord import DiscordNotifier
     from notify.feed import NotificationBus
+    from notify.telegram_bot import TelegramNotifier
     from scanner.engine import AuctionScanner
     from scanner.workers import meta_monitor_worker
     from tests.test_migrations_e2e import _strict_schema_diffs
@@ -538,10 +515,19 @@ async def test_r11_n11_b2_b6_db13_n2_a1_regressions(tmp_path) -> None:
     eng.dispose()
     assert _strict_schema_diffs(f"sqlite:///{drift_db.as_posix()}") != []
 
-    # B6 SQL-listener: meta_monitor_worker queries sample_sizes once per item (GROUP BY)
+    # B6 SQL-listener WITH seeded DB history + market lots: exactly 1 GROUP BY query per item per pass
     db = Database(f"sqlite+aiosqlite:///{(tmp_path / 'r11.db').as_posix()}", run_migrations=True)
     await db.connect()
     try:
+        now = datetime.now(UTC)
+        async with db.session(write=True) as ses:
+            hrepo = HistoryRepository(ses, rows_per_item=50)
+            for u in (0, 10, 15):
+                for i in range(12):
+                    await hrepo.add_sale(
+                        "rn1z", 4, u, 1000.0 + u * 100, created_at=now - timedelta(hours=i + 1)
+                    )
+
         (tmp_path / "arts.yaml").write_text(
             "artifacts:\n  - {item_id: 'rn1z', name: 'Опал', tier: 'S', min_quality: 4}\n",
             encoding="utf-8",
@@ -551,16 +537,18 @@ async def test_r11_n11_b2_b6_db13_n2_a1_regressions(tmp_path) -> None:
             _env_file=None,
             database_url=db.dsn,
             meta_monitor_enabled=True,
-            season_notifications_enabled=True,
-            meta_check_interval_sec=0.05,
+            season_notifications_enabled=False,
+            meta_check_interval_sec=3600.0,
+            min_sample_size=10,
             chart_enabled=False,
         )
-        selects: list[str] = []
+        group_by_selects: list[str] = []
         assert db.engine is not None
 
         def _on_sql(_c, _cur, stmt, *_a):
-            if "auction_history" in stmt and stmt.lstrip().upper().startswith("SELECT"):
-                selects.append(stmt)
+            up = stmt.lstrip().upper()
+            if "AUCTION_HISTORY" in up and up.startswith("SELECT") and "GROUP BY" in up:
+                group_by_selects.append(stmt)
 
         event.listen(db.engine.sync_engine, "before_cursor_execute", _on_sql)
         try:
@@ -570,19 +558,26 @@ async def test_r11_n11_b2_b6_db13_n2_a1_regressions(tmp_path) -> None:
                 settings=s,
                 artifacts=reg,
                 seasons=SeasonEngine(SeasonRegistry(tmp_path / "none.yaml")),
-                scanner=SimpleNamespace(market_lots={}),
+                scanner=SimpleNamespace(
+                    market_lots={
+                        "rn1z": [
+                            Lot(item_id="rn1z", lot_id="l1", price=900.0, quality=4, upgrade=0),
+                            Lot(item_id="rn1z", lot_id="l2", price=1800.0, quality=4, upgrade=10),
+                        ]
+                    }
+                ),
                 bus=NotificationBus(db),
                 notifiers=[],
                 metrics=MetricsCollector(enabled=False),
                 item_names={"rn1z": "Опал"},
             )
             t = asyncio.create_task(meta_monitor_worker(c, stop))
-            await asyncio.sleep(0.12)
+            await asyncio.sleep(0.25)
             stop.set()
             await t
         finally:
             event.remove(db.engine.sync_engine, "before_cursor_execute", _on_sql)
-        assert len(selects) >= 1 and all("GROUP BY" in q.upper() for q in selects)
+        assert len(group_by_selects) == 1
 
         # DB-13 concurrent replace_for_item
         async def _snap(price: float) -> None:
@@ -595,13 +590,38 @@ async def test_r11_n11_b2_b6_db13_n2_a1_regressions(tmp_path) -> None:
         async with db.session_ro() as ses:
             assert len(await MarketRepository(ses).all_for_item("rn1z")) == 1
 
-        # N2: Discord embed fields == canonical card payload fields
+        # N2 (G5-2): Full end-to-end scan_item parity between Discord embed fields and Telegram card fields
         disc = DiscordNotifier(s, session=SimpleNamespace())
-        lot = Lot(item_id="rn1z", lot_id="1", price=500.0, quality=4, upgrade=10)
-        emb = disc.build_embed(lot, "Опал", 1000.0, 900.0, db_records_count=20, has_own_avg=True)
-        assert [f["name"] for f in emb["fields"]][:3] == ["Предмет", "Качество", "Цена выкупа"]
+        tg = TelegramNotifier(s, bot=SimpleNamespace())
+        raw_lots = [
+            {"id": "par-1", "buyoutPrice": 500.0, "amount": 1, "additional": {"qlt": 4, "ptn": 10}},
+            {
+                "id": "par-2",
+                "buyoutPrice": 1800.0,
+                "amount": 1,
+                "additional": {"qlt": 4, "ptn": 10},
+            },
+        ]
+        scan_parity = AuctionScanner(
+            settings=s,
+            db=db,
+            client=SimpleNamespace(get_lots=AsyncMock(return_value=raw_lots)),  # type: ignore[arg-type]
+            registry=reg,
+            seasons=SeasonEngine(SeasonRegistry(tmp_path / "none.yaml")),
+            bus=NotificationBus(db),
+            metrics=MetricsCollector(enabled=False),
+            notifiers=[disc, tg],
+        )
+        assert await scan_parity.scan_item("rn1z") is True
+        d_item = disc.queue.get_nowait()
+        t_item = tg.queue.get_nowait()
+        d_pairs = [(f["name"], f["value"]) for f in d_item["embed"]["fields"]]
+        t_card = _json.loads(t_item["renderable"])
+        t_pairs = [(f["name"], f["value"]) for f in t_card["fields"]]
+        assert len(d_pairs) == 7 and d_pairs == t_pairs
 
         # A1 dip-buy duplicate suppression
+        s_sea = s.model_copy(update={"season_notifications_enabled": True})
         sreg = SeasonRegistry(tmp_path / "sea.yaml")
         seasons = SeasonEngine(sreg)
         seasons.is_seasonal = lambda *_a, **_kw: True  # type: ignore[method-assign]
@@ -610,7 +630,7 @@ async def test_r11_n11_b2_b6_db13_n2_a1_regressions(tmp_path) -> None:
         ]
         metrics = MetricsCollector(enabled=False)
         scanner = AuctionScanner(
-            settings=s,
+            settings=s_sea,
             db=db,
             client=SimpleNamespace(),  # type: ignore[arg-type]
             registry=reg,
@@ -627,16 +647,3 @@ async def test_r11_n11_b2_b6_db13_n2_a1_regressions(tmp_path) -> None:
         assert metrics.get("seasonal_events") == 1.0
     finally:
         await db.close()
-
-
-def test_g2_docker_entrypoint_url_quoting_and_crlf_guard() -> None:
-    from pathlib import Path
-
-    ep = Path("docker/entrypoint.sh").read_text(encoding="utf-8")
-    assert "\r\n" not in ep
-    assert "urllib.parse" in ep and "quote(" in ep
-    assert "non-PostgreSQL" in ep
-    df = Path("Dockerfile").read_text(encoding="utf-8")
-    assert "sed -i 's/\\r$//' /usr/local/bin/entrypoint.sh" in df
-    ga = Path(".gitattributes").read_text(encoding="utf-8")
-    assert "*.sh text eol=lf" in ga

@@ -65,9 +65,9 @@ class TestRingBuffer:
     async def test_ring_buffer_capacity_is_500(self, session):
         repo = HistoryRepository(session)  # default rows_per_item == 500
         assert repo.rows_per_item == 500
-        await _fill(repo, prices=list(range(1000, 1510)))  # 60 honest sales
+        await _fill(repo, prices=list(range(1000, 1510)))  # 510 honest sales
         assert await repo.sample_size("a", 4, 0) == 500
-        # FIFO tail survives: the last 50 prices (11..60)
+        # FIFO tail survives: the last 500 prices (1010..1509)
         rows = (
             await repo.session.execute(
                 select(AuctionHistoryRow.price).where(AuctionHistoryRow.item_id == "a")
@@ -110,7 +110,7 @@ class TestRingBuffer:
         assert [int(a) for _, a in rows] == [3, 1]
         # get_avg stays outlier-resistant: 200 lies outside the Tukey fence
         # [Q1-1.5*IQR, Q3+1.5*IQR] = [77.5, 187.5] and must be clipped,
-        # leaving the weighted mean of (100x3, 105x1, 95x1) = 100.
+        # 2 valid rows (100, 200) -> median = 150.0.
         assert (await repo.get_price_cache("a"))[(4, 0)] == pytest.approx(150.0)
 
     async def test_overpay_outlier_clipped(self, session):

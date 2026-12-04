@@ -309,7 +309,10 @@ def test_precommit_blocks_db_and_backups() -> None:
 @pytest.mark.slow
 async def test_db06_sqlite_concurrent_writers_zero_locked_errors(tmp_path: Path) -> None:
     db_file = tmp_path / "stress.db"
-    db = Database(f"sqlite+aiosqlite:///{db_file.as_posix()}", run_migrations=True)
+    from metrics.metrics import MetricsCollector
+
+    m = MetricsCollector(enabled=False)
+    db = Database(f"sqlite+aiosqlite:///{db_file.as_posix()}", run_migrations=True, metrics=m)
     await db.connect()
     errors: list[Exception] = []
     stop = asyncio.Event()
@@ -352,3 +355,4 @@ async def test_db06_sqlite_concurrent_writers_zero_locked_errors(tmp_path: Path)
     await asyncio.gather(*tasks, ret_task)
     await db.close()
     assert errors == []
+    assert m.get("db_write_tx_duration_ms") < 1000.0
