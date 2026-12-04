@@ -32,6 +32,7 @@ from notify.discord import DiscordNotifier
 from notify.feed import NotificationBus
 from scanner.filters import ProfitFilter, ScanContext, default_chain
 from utils.chart import MIN_CHART_BUCKETS, aggregate_price_buckets, render_price_chart
+from utils.dbsession import read_session, write_session
 from utils.notify_card import (
     ARTEFACT_SUBCATEGORIES,
     LOT_CARD_TITLE,
@@ -44,13 +45,6 @@ from utils.notify_card import (
 )
 
 log = structlog.get_logger(__name__)
-
-
-def _db_write_session(db: Any) -> Any:
-    try:
-        return db.session(write=True)
-    except TypeError:
-        return db.session()
 
 
 #: minimum sale-history records in the DB to attach a price chart to a card
@@ -224,31 +218,32 @@ class AuctionScanner:
         adapt_weight = self.seasons.adapt_weight(item_id)
         seasonal = self.seasons.is_seasonal(item_id)
 
-        async with _db_write_session(self.db) as session:
+        snap_rows = [
+            {
+                "quality": q,
+                "upgrade": u,
+                "min_price": p,
+                "lots_count": sum(1 for lot_ in lots if (lot_.quality, lot_.upgrade) == (q, u)),
+            }
+            for (q, u), p in market_min.items()
+        ]
+        snap_sig = tuple(
+            sorted(
+                (r["quality"], r["upgrade"], float(r["min_price"]), int(r["lots_count"]))
+                for r in snap_rows
+            )
+        )
+        if self._market_snap_sig.get(item_id) != snap_sig:
+            async with write_session(self.db) as w_session:
+                await MarketRepository(w_session).replace_for_item(item_id, snap_rows)
+            self._market_snap_sig[item_id] = snap_sig
+
+        async with read_session(self.db) as session:
             history = HistoryRepository(
                 session,
                 rows_per_item=self.settings.history_rows_per_item,
                 cheapest_only=self.settings.history_cheapest_only,
             )
-            snap_rows = [
-                {
-                    "quality": q,
-                    "upgrade": u,
-                    "min_price": p,
-                    "lots_count": sum(1 for lot_ in lots if (lot_.quality, lot_.upgrade) == (q, u)),
-                }
-                for (q, u), p in market_min.items()
-            ]
-            snap_sig = tuple(
-                sorted(
-                    (r["quality"], r["upgrade"], float(r["min_price"]), int(r["lots_count"]))
-                    for r in snap_rows
-                )
-            )
-            if self._market_snap_sig.get(item_id) != snap_sig:
-                await MarketRepository(session).replace_for_item(item_id, snap_rows)
-                self._market_snap_sig[item_id] = snap_sig
-
             avg_cache = await history.get_price_cache(
                 item_id,
                 window_days=window_days,
@@ -349,7 +344,7 @@ class AuctionScanner:
         # stock (+0) average of the same quality: reference for +1..+14 lots
         base_avg_price = ctx.avg(lot.quality, 0) if lot.upgrade > 0 else None
 
-        async with _db_write_session(self.db) as session:
+        async with write_session(self.db) as session:
             sent_repo = SentLotsRepository(session, cooldown_min=self.settings.notify_cooldown_min)
             claimed_lot = await sent_repo.try_claim(lot.signature, lot.item_id, lot.price)
             if not claimed_lot:
@@ -463,13 +458,13 @@ class AuctionScanner:
                         continue
                     renderable = notifier.render_event(event, item_name=item_name)
                     await notifier.enqueue(lot.signature, renderable, event.detected_at, chart_png)
-            async with _db_write_session(self.db) as q_session:
+            async with write_session(self.db) as q_session:
                 await SentLotsRepository(
                     q_session, cooldown_min=self.settings.notify_cooldown_min
                 ).mark_queued(lot.signature, lot.content_signature)
         except BaseException:
             with contextlib.suppress(Exception):
-                async with _db_write_session(self.db) as rel_session:
+                async with write_session(self.db) as rel_session:
                     await SentLotsRepository(
                         rel_session, cooldown_min=self.settings.notify_cooldown_min
                     ).release(lot.signature, lot.content_signature)
@@ -490,7 +485,7 @@ class AuctionScanner:
         points there is no line to speak of and the axes look broken.
         """
         try:
-            async with _db_write_session(self.db) as session:
+            async with read_session(self.db) as session:
                 history = HistoryRepository(
                     session, rows_per_item=self.settings.history_rows_per_item
                 )

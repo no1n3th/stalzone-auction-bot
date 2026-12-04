@@ -222,11 +222,7 @@ class SeasonEngine:
 
         active_names = {s.name for s in self.registry.active_at(day)}
         for season in self.registry.all():
-            occ_year = (
-                season.current_start(day).year
-                if season.name in active_names
-                else season.last_start(day).year
-            )
+            occ_year = season.last_start(day).year
             start_key = f"season:start:{season.name}:{occ_year}"
             end_key = f"season:end:{season.name}:{occ_year}"
             if season.name in active_names:

@@ -22,15 +22,9 @@ import structlog
 from config.settings import Settings
 from notify.base import BaseNotifier
 from notify.proxy_pool import ProxyRotator
+from utils.dbsession import read_session, write_session
 
 log = structlog.get_logger(__name__)
-
-
-def _db_write_session(db: Any) -> Any:
-    try:
-        return db.session(write=True)
-    except TypeError:
-        return db.session()
 
 
 DLQFactory = Callable[[dict[str, Any]], Awaitable[None]]
@@ -447,7 +441,7 @@ class TelegramNotifier(BaseNotifier):
             if self.db is not None:
                 from database.repositories.telegram import TelegramSubscriberRepository
 
-                async with _db_write_session(self.db) as session:
+                async with write_session(self.db) as session:
                     await TelegramSubscriberRepository(session).remove(chat_id)
         except Exception:
             log.warning("telegram_prune_blocked_failed", chat_id=chat_id)
@@ -634,7 +628,7 @@ def build_dispatcher(
             return
         from database.repositories.misc import NotificationsRepository
 
-        async with _db_write_session(db) as session:
+        async with read_session(db) as session:
             rows = await NotificationsRepository(session).recent(limit=limit)
         if not rows:
             await message.answer(
@@ -692,7 +686,7 @@ def build_dispatcher(
         from database.repositories.telegram import TelegramSubscriberRepository
 
         chat = message.chat
-        async with _db_write_session(db) as session:
+        async with write_session(db) as session:
             await TelegramSubscriberRepository(session).add(
                 chat_id=chat.id, username=chat.username or ""
             )
@@ -714,7 +708,7 @@ def build_dispatcher(
             return
         from database.repositories.telegram import TelegramSubscriberRepository
 
-        async with _db_write_session(db) as session:
+        async with write_session(db) as session:
             removed = await TelegramSubscriberRepository(session).remove(message.chat.id)
         for notifier in getattr(container_ref, "notifiers", []):
             invalidate = getattr(notifier, "invalidate_subscribers", None)

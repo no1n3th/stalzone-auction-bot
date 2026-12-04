@@ -25,6 +25,7 @@ from database.repositories.misc import (
 )
 from models.events import NotificationEvent
 from scanner.providers import HistoryMetaProvider
+from utils.dbsession import read_session, write_session
 
 log = structlog.get_logger(__name__)
 
@@ -110,11 +111,7 @@ async def history_sync_worker(container: Any, stop: asyncio.Event) -> None:
                         }
                     )
                 if rows:
-                    try:
-                        sess_cm = container.db.session(write=True)
-                    except TypeError:
-                        sess_cm = container.db.session()
-                    async with sess_cm as session:
+                    async with write_session(container.db) as session:
                         repo = HistoryRepository(
                             session,
                             rows_per_item=settings.history_rows_per_item,
@@ -146,11 +143,11 @@ class _ConfigSeasonStateStore:
             return await MetaStateRepository(session).get(key)
 
     async def set(self, key: str, value: str) -> None:
-        async with _write_session(self.db) as session:
+        async with write_session(self.db) as session:
             await MetaStateRepository(session).set(key, value)
 
     async def delete(self, key: str) -> None:
-        async with _write_session(self.db) as session:
+        async with write_session(self.db) as session:
             await MetaStateRepository(session).delete(key)
 
     async def keys_with_prefix(self, prefix: str) -> ABSet[str]:
@@ -169,7 +166,7 @@ async def _meta_cooldown_allow(db: Any, event: NotificationEvent, cooldown_min: 
     if db is None or not event.item_id or cooldown_min <= 0:
         return True
     key = _meta_cooldown_key(event)
-    async with _write_session(db) as session:
+    async with read_session(db) as session:
         raw_ts = await MetaStateRepository(session).get(key)
     if not raw_ts:
         return True
@@ -186,7 +183,7 @@ async def _meta_cooldown_stamp(db: Any, event: NotificationEvent) -> None:
     if db is None or not event.item_id:
         return
     key = _meta_cooldown_key(event)
-    async with _write_session(db) as session:
+    async with write_session(db) as session:
         await MetaStateRepository(session).set(key, datetime.now(UTC).isoformat())
 
 
@@ -312,13 +309,6 @@ async def season_monitor_worker(container: Any, stop: asyncio.Event) -> None:
         await interruptible_sleep(container.settings.season_check_interval_sec, stop)
 
 
-def _write_session(db: Any) -> Any:
-    try:
-        return db.session(write=True)
-    except TypeError:
-        return db.session()
-
-
 async def retention_worker(container: Any, stop: asyncio.Event) -> None:
     """Prune old history, sent_lots, notifications and DLQ in separate short transactions."""
     settings = container.settings
@@ -326,7 +316,7 @@ async def retention_worker(container: Any, stop: asyncio.Event) -> None:
         try:
             pruned = 0
             while True:
-                async with _write_session(container.db) as session:
+                async with write_session(container.db) as session:
                     repo = HistoryRepository(
                         session,
                         rows_per_item=settings.history_rows_per_item,
@@ -343,17 +333,17 @@ async def retention_worker(container: Any, stop: asyncio.Event) -> None:
             sent_hours = max(
                 48, math.ceil(int(getattr(settings, "notify_cooldown_min", 30)) / 60) * 2
             )
-            async with _write_session(container.db) as session:
+            async with write_session(container.db) as session:
                 sent_pruned = await SentLotsRepository(
                     session, cooldown_min=settings.notify_cooldown_min
                 ).cleanup(sent_hours)
 
             notif_days = int(getattr(settings, "notifications_retention_days", 30))
-            async with _write_session(container.db) as session:
+            async with write_session(container.db) as session:
                 notif_pruned = await NotificationsRepository(session).cleanup(notif_days)
 
             dead_days = int(getattr(settings, "dlq_dead_retention_days", 14))
-            async with _write_session(container.db) as session:
+            async with write_session(container.db) as session:
                 dlq_repo = DLQRepository(session)
                 dlq_done_pruned = await dlq_repo.cleanup_done(48)
                 dlq_dead_pruned = await dlq_repo.cleanup_dead(dead_days)
@@ -575,7 +565,7 @@ async def dlq_replay_worker(container: Any, stop: asyncio.Event) -> None:
             notifiers = list(getattr(container, "notifiers", []) or [])
             if notifiers:
                 channels = [n.channel for n in notifiers]
-                async with _write_session(container.db) as session:
+                async with write_session(container.db) as session:
                     repo = DLQRepository(session)
                     due = await repo.due(limit=10, channels=channels, lease_sec=lease_sec)
                     if metrics is not None and hasattr(metrics, "set_gauge"):
@@ -594,7 +584,7 @@ async def dlq_replay_worker(container: Any, stop: asyncio.Event) -> None:
                                 channel=row.channel,
                                 attempts=row.attempts,
                             )
-                            async with _write_session(container.db) as session:
+                            async with write_session(container.db) as session:
                                 await DLQRepository(session).mark_dead(
                                     row.id, last_error="max_attempts_exceeded"
                                 )
@@ -607,7 +597,7 @@ async def dlq_replay_worker(container: Any, stop: asyncio.Event) -> None:
                             raise ValueError("dlq payload must be a JSON object")
 
                         sent, _failed = await notifier.replay_dlq([parsed_payload])
-                        async with _write_session(container.db) as session:
+                        async with write_session(container.db) as session:
                             repo = DLQRepository(session)
                             if sent:
                                 await repo.mark_done(row.id)
@@ -633,7 +623,7 @@ async def dlq_replay_worker(container: Any, stop: asyncio.Event) -> None:
                             attempts=row.attempts,
                             error=err_msg,
                         )
-                        async with _write_session(container.db) as session:
+                        async with write_session(container.db) as session:
                             repo = DLQRepository(session)
                             if row.attempts + 1 >= MAX_DLQ_ATTEMPTS:
                                 await repo.mark_dead(row.id, last_error=err_msg)

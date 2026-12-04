@@ -27,14 +27,14 @@ def upgrade() -> None:
     bind = op.get_bind()
     insp = sa.inspect(bind)
     existing = set(insp.get_table_names())
+    empty_tables: list[str] = []
     non_empty: list[str] = []
     for tbl in _UNUSED_TABLES:
         if tbl not in existing:
             continue
         cnt = int(bind.execute(sa.text(f"SELECT COUNT(*) FROM {tbl}")).scalar() or 0)
         if cnt == 0:
-            op.drop_table(tbl)
-            log.info("013_drop_guard dropped empty table %s", tbl)
+            empty_tables.append(tbl)
         else:
             non_empty.append(f"{tbl}(rows={cnt})")
     if non_empty:
@@ -43,6 +43,9 @@ def upgrade() -> None:
             + ", ".join(non_empty)
             + ". Export or truncate them before upgrading to head."
         )
+    for tbl in empty_tables:
+        op.drop_table(tbl)
+        log.info("013_drop_guard dropped empty table %s", tbl)
 
 
 def downgrade() -> None:
