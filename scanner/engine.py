@@ -13,7 +13,7 @@ from typing import Any
 import structlog
 
 from analytics.seasonality import SeasonEngine
-from api.client import StalzoneClient
+from api.client import PermanentApiError, StalzoneClient
 from config.artifacts import ArtifactRegistry
 from config.icons import DEFAULT_ICON_CATEGORY as DEFAULT_ICON_CATEGORY
 from config.icons import _icon_category_map as _icon_category_map
@@ -164,6 +164,28 @@ class AuctionScanner:
             return False
         try:
             raw_lots = await self.client.get_lots(item_id, limit=self.settings.scan_limit)
+        except PermanentApiError as exc:
+            self.market_lots[item_id] = []
+            self._market_lots_ts.pop(item_id, None)
+            self.metrics.inc("lots_fetch_failed")
+            dyn = getattr(self.registry, "_dynamic", None)
+            if isinstance(dyn, dict) and item_id in dyn:
+                dyn.pop(item_id, None)
+                getattr(self.registry, "_by_id", {}).pop(item_id, None)
+                with contextlib.suppress(Exception):
+                    self.registry.dump_dynamic(
+                        self.settings.resolve_path(
+                            getattr(
+                                self.settings,
+                                "dynamic_artifacts_path",
+                                "data/dynamic_artifacts.json",
+                            )
+                        )
+                    )
+                log.warning("non_tradeable_dynamic_item_evicted", item_id=item_id, error=str(exc))
+            else:
+                log.warning("lots_fetch_failed", item_id=item_id, error=str(exc))
+            return False
         except Exception as exc:
             self.market_lots[item_id] = []
             self._market_lots_ts.pop(item_id, None)
