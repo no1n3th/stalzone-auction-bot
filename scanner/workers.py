@@ -527,6 +527,7 @@ async def items_db_worker(container: Any, stop: asyncio.Event) -> None:
             _hot_register_new_items(container, new_ids)
         return count, new_ids
 
+    did_startup_sync = False
     try:
         if path.exists():
             _hydrate()
@@ -538,8 +539,12 @@ async def items_db_worker(container: Any, stop: asyncio.Event) -> None:
         missing = [iid for iid in tracked if not container.item_icons.get(iid)]
         if not path.exists() or missing:
             await _sync_once()
+            did_startup_sync = True
     except Exception as exc:
         log.warning("items_db_startup_sync_failed", error=str(exc))
+
+    if did_startup_sync:
+        await interruptible_sleep(max(60, settings.items_sync_interval_sec), stop)
 
     while not stop.is_set():
         try:

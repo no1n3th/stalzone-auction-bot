@@ -69,6 +69,9 @@ class AppContainer:
         self._started_ok: bool = False
 
     async def start(self, with_workers: bool = True) -> None:
+        from utils.logging_config import read_last_shutdown_info
+
+        startup_info = read_last_shutdown_info() if with_workers else {}
         s = self.settings
         s.validate_api_credentials()
         from utils.notify_card import set_default_timezone
@@ -188,9 +191,8 @@ class AppContainer:
 
         if with_workers:
             from models.events import EventType, NotificationEvent
-            from utils.logging_config import read_last_shutdown_info
 
-            info = read_last_shutdown_info()
+            info = startup_info
             log.info(
                 "bot_started",
                 started_at=info["started_at"],
