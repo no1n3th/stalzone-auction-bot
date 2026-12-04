@@ -495,8 +495,10 @@ class HistoryRepository:
             ).all()
             if not rows:
                 return None
-            pairs = _clip_gross_outliers([(float(p), max(1, int(a or 1))) for p, a in rows])
-            return float(_wavg(pairs))
+            prices = [float(p) for p, _ in rows]
+            amounts = [max(1, int(a or 1)) for _, a in rows]
+            val = _robust_avg(prices, amounts)
+            return float(val) if val is not None else None
         value = await self.session.scalar(
             select(func.avg(AuctionHistoryRow.price)).where(
                 AuctionHistoryRow.item_id == item_id,

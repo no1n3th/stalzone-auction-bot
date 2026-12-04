@@ -34,6 +34,7 @@ services:
     security_opt:
       - no-new-privileges:true
     pids_limit: 256
+    stop_grace_period: 60s
     restart: unless-stopped
     mem_limit: 768m
     logging:

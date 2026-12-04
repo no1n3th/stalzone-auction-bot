@@ -59,14 +59,16 @@ async def history_sync_worker(container: Any, stop: asyncio.Event) -> None:
             if stop.is_set():
                 break
             rl = getattr(container, "rate_limiter", None)
-            if (
+            hist_res = float(getattr(settings, "history_budget_reserve", 10.0))
+            while (
                 rl is not None
                 and hasattr(rl, "has_headroom")
-                and not rl.has_headroom(reserve=100.0)
+                and not rl.has_headroom(reserve=hist_res)
+                and not stop.is_set()
             ):
-                await interruptible_sleep(2.0, stop)
-                if stop.is_set():
-                    break
+                await interruptible_sleep(1.0, stop)
+            if stop.is_set():
+                break
             try:
                 raw = await container.client.get_history(
                     item_id, limit=max(200, settings.history_rows_per_item)
@@ -345,8 +347,19 @@ async def retention_worker(container: Any, stop: asyncio.Event) -> None:
             dead_days = int(getattr(settings, "dlq_dead_retention_days", 14))
             async with write_session(container.db) as session:
                 dlq_repo = DLQRepository(session)
+                active_ch = [
+                    n.channel
+                    for n in (getattr(container, "notifiers", None) or [])
+                    if getattr(n, "channel", None)
+                ]
+                orphan_dead = await dlq_repo.prune_orphan_pending(active_ch, older_than_days=7)
                 dlq_done_pruned = await dlq_repo.cleanup_done(48)
                 dlq_dead_pruned = await dlq_repo.cleanup_dead(dead_days)
+                await MetaStateRepository(session).prune_prefix_older_than(
+                    "notify:", max(60, int(getattr(settings, "meta_notify_cooldown_min", 180)) * 2)
+                )
+            if orphan_dead > 0 and getattr(container, "metrics", None) is not None:
+                container.metrics.inc("dlq_dead_total", orphan_dead)
 
             dsn = str(getattr(container.db, "dsn", ""))
             engine = getattr(container.db, "engine", None)
@@ -371,6 +384,7 @@ async def retention_worker(container: Any, stop: asyncio.Event) -> None:
 async def oom_monitor_worker(container: Any, stop: asyncio.Event) -> None:
     """Watchdog: warn when the process is within OOM_WATCHDOG_MB of the cgroup limit."""
     settings = container.settings
+    low_streak = 0
     while not stop.is_set():
         try:
             limit = cgroup_memory_limit_bytes()
@@ -379,11 +393,19 @@ async def oom_monitor_worker(container: Any, stop: asyncio.Event) -> None:
                 headroom_mb = (limit - usage) / (1024 * 1024)
                 container.metrics.set_gauge("memory_headroom_mb", headroom_mb)
                 if headroom_mb < settings.oom_watchdog_mb:
+                    low_streak += 1
                     log.error(
                         "oom_watchdog_low_memory",
                         headroom_mb=round(headroom_mb, 1),
                         limit_mb=round(limit / (1024 * 1024), 1),
+                        streak=low_streak,
                     )
+                    if low_streak >= 3:
+                        log.critical("oom_watchdog_triggering_restart", streak=low_streak)
+                        stop.set()
+                        return
+                else:
+                    low_streak = 0
         except Exception as exc:
             log.debug("oom_check_failed", error=str(exc))
         await interruptible_sleep(settings.oom_check_interval_sec, stop)
@@ -539,6 +561,13 @@ def _hot_register_new_items(container: Any, new_ids: list[str]) -> None:
             added.append(item_id)
     if not added:
         return
+    if settings is not None and hasattr(registry, "dump_dynamic"):
+        with contextlib.suppress(Exception):
+            registry.dump_dynamic(
+                settings.resolve_path(
+                    getattr(settings, "dynamic_artifacts_path", "data/dynamic_artifacts.json")
+                )
+            )
     added_set = set(added)
     scheduler = getattr(container, "scheduler", None)
     if scheduler is not None:

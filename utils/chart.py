@@ -230,6 +230,7 @@ def render_price_chart(
     current_price: float | None = None,
     current_time: object | None = None,
     rarity_color: str = "#3498DB",
+    pre_buckets: list[tuple[datetime, float, int]] | None = None,
 ) -> bytes | None:
     """Price history line + volume bars + min/max markers + current lot marker.
 
@@ -245,7 +246,7 @@ def render_price_chart(
     Исключительный (+15)``); ``rarity_color`` tints the price curve, its
     markers and the translucent area fill to match the item rarity.
     """
-    buckets = aggregate_price_buckets(daily)
+    buckets = pre_buckets if pre_buckets is not None else aggregate_price_buckets(daily)
     if len(buckets) < MIN_CHART_BUCKETS:
         return None
     fig, ax = _new_canvas(figsize=(8, 4), dpi=110)

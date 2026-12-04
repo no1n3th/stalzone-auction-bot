@@ -63,6 +63,8 @@ class AppContainer:
         self.item_icons: dict[str, str] = {}
         self.telegram_bot: TelegramBot | None = None
         self.worker_tasks: list[asyncio.Task[None]] = []
+        self._metrics_runner: Any = None
+        self._metrics_port: int = 0
         self._dlq_factory: Any = None
         self._started_ok: bool = False
 
@@ -82,6 +84,10 @@ class AppContainer:
         self.started_at = time.time()
 
         self.artifacts = ArtifactRegistry(s.resolve_path(s.artifacts_config_path))
+        dyn_path = s.resolve_path(
+            getattr(s, "dynamic_artifacts_path", "data/dynamic_artifacts.json")
+        )
+        self.artifacts.load_dynamic(dyn_path)
         self.seasons_registry = SeasonRegistry(s.resolve_path(s.seasons_config_path))
         self.seasons = SeasonEngine(
             self.seasons_registry,
@@ -90,8 +96,10 @@ class AppContainer:
             dip_buy_pct=s.season_dip_buy_pct,
             fast_adapt_weight=s.fast_adapt_weight,
         )
-        self.item_names = load_items_db_cache(s.resolve_path(s.items_db_path))
-        # icons come from the full items db (name/category/icon_url per id)
+        full_items_db = load_items_db_full(s.resolve_path(s.items_db_path))
+        self.item_names = {
+            iid: str(m.get("name") or iid) for iid, m in full_items_db.items()
+        } or load_items_db_cache(s.resolve_path(s.items_db_path))
         self.item_icons = {
             iid: (str(meta.get("icon_path") or "") or str(meta.get("icon_url") or ""))
             for iid, meta in load_items_db_full(s.resolve_path(s.items_db_path)).items()
@@ -222,6 +230,8 @@ class AppContainer:
                         channel=getattr(n_item, "channel", "?"),
                         error=str(exc),
                     )
+        if s.metrics_enabled and getattr(s, "metrics_http_enabled", True):
+            await self._start_metrics_http()
         self._started_ok = True
 
     async def _telegram_subscribers(self) -> list[int]:
@@ -240,7 +250,9 @@ class AppContainer:
 
         async def acquire_budget() -> bool:
             assert self.rate_limiter is not None
-            ok = self.rate_limiter.has_headroom(reserve=20.0)
+            ok = self.rate_limiter.has_headroom(
+                reserve=float(getattr(s, "scan_budget_reserve", 20.0))
+            )
             if not ok:
                 self.metrics.inc("scheduler_deferred")
             return ok
@@ -320,9 +332,12 @@ class AppContainer:
         scanners = [t for t in self.worker_tasks if t.get_name() == "scheduler"]
         senders = [t for t in self.worker_tasks if t.get_name().endswith("_sender")]
         others = [t for t in self.worker_tasks if t not in scanners and t not in senders]
-        await self._drain_or_cancel(scanners, timeout=10.0)
-        await self._drain_or_cancel(others, timeout=5.0)
-        await self._drain_or_cancel(senders, timeout=15.0)
+        grace = max(5.0, float(getattr(self.settings, "shutdown_grace_sec", 45.0)))
+        t_stop0 = time.monotonic()
+        await self._drain_or_cancel(scanners, timeout=min(10.0, grace * 0.25))
+        await self._drain_or_cancel(others, timeout=min(5.0, grace * 0.15))
+        rem_sender = max(2.0, grace - (time.monotonic() - t_stop0) - 2.0)
+        await self._drain_or_cancel(senders, timeout=min(15.0, rem_sender))
         if self._dlq_factory is not None:
             for n in self.notifiers:
                 while not n.queue.empty():
@@ -341,5 +356,55 @@ class AppContainer:
                     await aclose()
         if self.session is not None:
             await self.session.close()
+        if self._metrics_runner is not None:
+            with contextlib.suppress(Exception):
+                await self._metrics_runner.cleanup()
+            self._metrics_runner = None
         await self.db.close()
         log.info("container_stopped")
+
+    def _refresh_runtime_gauges(self) -> None:
+        for n in self.notifiers:
+            self.metrics.set_gauge(f"notify_queue_{n.channel}", float(n.queue_size))
+        if self.rate_limiter is not None:
+            self.metrics.set_gauge("rate_tokens_available", float(self.rate_limiter.available))
+        if self.client is not None and self.client.breaker is not None:
+            self.metrics.set_gauge("breaker_state", float(int(self.client.breaker.state)))
+        if self.scheduler is not None:
+            self.metrics.set_gauge("scheduler_deferred_count", float(self.scheduler.deferred_count))
+
+    async def _start_metrics_http(self) -> None:
+        from aiohttp import web
+
+        from scanner import scheduler as sched_mod
+
+        async def _handle_metrics(_req: web.Request) -> web.Response:
+            self._refresh_runtime_gauges()
+            return web.Response(
+                body=self.metrics.render(),
+                content_type="text/plain",
+                charset="utf-8",
+            )
+
+        async def _handle_healthz(_req: web.Request) -> web.Response:
+            db_ok = self.db.engine is not None
+            last_scan = getattr(sched_mod, "LAST_SUCCESSFUL_SCAN_TS", 0.0)
+            fresh = last_scan == 0.0 or (time.time() - last_scan) < 600.0
+            status = 200 if (db_ok and fresh) else 503
+            return web.json_response(
+                {"ok": status == 200, "db": db_ok, "scan_fresh": fresh}, status=status
+            )
+
+        app = web.Application()
+        app.router.add_get("/metrics", _handle_metrics)
+        app.router.add_get("/healthz", _handle_healthz)
+        runner = web.AppRunner(app, access_log=None)
+        await runner.setup()
+        host = getattr(self.settings, "metrics_http_host", "127.0.0.1")
+        port = int(getattr(self.settings, "metrics_http_port", 9100))
+        site = web.TCPSite(runner, host=host, port=port)
+        await site.start()
+        self._metrics_runner = runner
+        sockets = getattr(getattr(site, "_server", None), "sockets", None) or []
+        self._metrics_port = int(sockets[0].getsockname()[1]) if sockets else port
+        log.info("metrics_http_started", host=host, port=self._metrics_port)

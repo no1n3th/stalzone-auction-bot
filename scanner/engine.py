@@ -4,11 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import functools as _functools
-import json
 import re
+import time
+import uuid
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any
 
 import structlog
@@ -16,6 +15,9 @@ import structlog
 from analytics.seasonality import SeasonEngine
 from api.client import StalzoneClient
 from config.artifacts import ArtifactRegistry
+from config.icons import DEFAULT_ICON_CATEGORY as DEFAULT_ICON_CATEGORY
+from config.icons import _icon_category_map as _icon_category_map
+from config.icons import icon_category_for_id as icon_category_for_id
 from config.settings import Settings
 from database.engine import Database
 from database.repositories.history import HistoryRepository
@@ -54,7 +56,6 @@ RARITY_PRIORITY: dict[int, int] = {3: 0, 4: 1, 2: 2, 5: 3, 1: 4, 0: 5}
 
 #: Fallback artefact icon sub-category used when neither ``icon_category``
 #: nor the synced GitHub tree knows the exact folder for an item id.
-DEFAULT_ICON_CATEGORY = "other_arts"
 
 
 #: Curated id -> sub-category map for the tracked artefacts, taken verbatim
@@ -63,27 +64,6 @@ DEFAULT_ICON_CATEGORY = "other_arts"
 #: fallback in :meth:`AuctionScanner.resolve_icon_url` so even an item that
 #: is missing both from the registry config and from the synced items-db
 #: cache still gets its exact icon folder instead of a guaranteed-404 guess.
-@_functools.lru_cache(maxsize=1)
-def _icon_category_map() -> dict[str, str]:
-    path = Path(__file__).resolve().parent.parent / "config" / "icon_categories.json"
-    with contextlib.suppress(OSError, ValueError):
-        data = json.loads(path.read_text(encoding="utf-8"))
-        if isinstance(data, dict):
-            return {str(k).lower(): str(v) for k, v in data.items()}
-    return {}
-
-
-def icon_category_for_id(item_id: str) -> str:
-    """Best-effort artefact icon sub-category for a bare item id.
-
-    Checks the curated :data:`_icon_category_map()` map case-insensitively;
-    falls back to ``other_arts`` (the generic artefact folder) so the built
-    URL always points at a real repository directory.
-    """
-    lowered = str(item_id or "").strip().lower()
-    return _icon_category_map().get(lowered, DEFAULT_ICON_CATEGORY)
-
-
 class AuctionScanner:
     def __init__(
         self,
@@ -168,6 +148,16 @@ class AuctionScanner:
         return normalize_icon_url(stored, item_id)
 
     async def scan_item(self, item_id: str) -> bool:
+        t0 = time.monotonic()
+        structlog.contextvars.bind_contextvars(scan_id=uuid.uuid4().hex[:8])
+        try:
+            return await self._scan_item_inner(item_id)
+        finally:
+            if hasattr(self.metrics, "observe"):
+                self.metrics.observe("scan_duration_seconds", time.monotonic() - t0)
+            structlog.contextvars.unbind_contextvars("scan_id")
+
+    async def _scan_item_inner(self, item_id: str) -> bool:
         art = self.registry.get(item_id)
         if art is None:
             return False

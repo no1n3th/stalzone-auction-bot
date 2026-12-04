@@ -27,6 +27,7 @@ from utils.notify_card import (
     clamp_quality,
     footer_text,
 )
+from utils.rate_limiter import TokenBucket
 
 log = structlog.get_logger(__name__)
 
@@ -91,6 +92,7 @@ class DiscordNotifier(BaseNotifier):
         self._sent = 0
         self._failed = 0
         self.item_names: dict[str, str] = {}
+        self._hook_buckets: dict[str, TokenBucket] = {}
         # --- proxy pool (DPI bypass) for notification traffic only ---
         try:
             from aiohttp_socks import ProxyConnector, ProxyError
@@ -329,6 +331,9 @@ class DiscordNotifier(BaseNotifier):
             return True
         ok = True
         for hook in hooks:
+            await self._hook_buckets.setdefault(
+                hook, TokenBucket(capacity=5, refill_rate=2.5)
+            ).acquire()
             body = {"embeds": [payload["embed"]], "allowed_mentions": {"parse": []}}
             attempts_left = 2  # up to 2 real retries after 429/5xx before DLQ
             net_attempts = max(1, len(self.rotator.proxies)) if self.rotator.enabled else 1
@@ -369,7 +374,7 @@ class DiscordNotifier(BaseNotifier):
                             self._sent += 1
                 except self.NETWORK_ERRORS as exc:
                     net_attempts -= 1
-                    if self.rotator.enabled and net_attempts >= 0:
+                    if self.rotator.enabled and net_attempts > 0:
                         await self._rotate_proxy(f"{type(exc).__name__}: {exc}")
                         continue
                     log.error("discord_send_error", error=str(exc))

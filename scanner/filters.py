@@ -197,7 +197,7 @@ class ProfitFilter(Filter):
             nxt0 = self._next_competitor(lot, ctx)
             if nxt0 is not None:
                 net_next0 = profit_pct(nxt0, lot.price, ctx.fee)
-                if net_next0 < max(3.0, threshold * 0.5):
+                if net_next0 < competitor_gate(threshold):
                     return False
             target = avg_own if avg_own is not None else avg0
             if target is not None and profit_pct(target, lot.price, ctx.fee) >= threshold:
@@ -217,7 +217,7 @@ class ProfitFilter(Filter):
         nxt = self._next_competitor(lot, ctx)
         if nxt is not None:
             net_next = profit_pct(nxt, lot.price, ctx.fee)
-            if net_next < max(3.0, threshold * 0.5):
+            if net_next < competitor_gate(threshold):
                 return False
         return (
             own_avg_usable
@@ -299,7 +299,12 @@ class ProfitFilter(Filter):
         if nxt is None:
             return False
         net = profit_pct(nxt, lot.price, ctx.fee)
-        return net > 0.0 and net >= threshold
+        return net > 0.0 and net >= competitor_gate(threshold)
+
+
+def competitor_gate(threshold: float) -> float:
+    """Minimum net profit (%) required against the next same-level competitor."""
+    return max(3.0, float(threshold) * 0.5)
 
 
 def default_chain() -> list[Filter]:

@@ -11,8 +11,9 @@ from urllib.parse import quote
 from pydantic import SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-DEFAULT_BASE_API_URL = "https://stalcraft.net"
-DEMO_BASE_API_URL = "https://eapi.stalcraft.net"
+PROD_BASE_API_URL = "https://eapi.stalcraft.net"
+DEMO_BASE_API_URL = "https://dapi.stalcraft.net"
+DEFAULT_BASE_API_URL = PROD_BASE_API_URL
 EXBO_TOKEN_URL = "https://exbo.net"
 
 
@@ -45,6 +46,7 @@ class Settings(BaseSettings):
     client_secret: SecretStr = SecretStr("")
     auth_method: Literal["secret", "token"] = "secret"
     exbo_url: str = EXBO_TOKEN_URL
+    api_demo_mode: bool = False
     api_compatibility: Literal["stalzone", "stalcraft"] = "stalzone"
     auction_lots_path_tpl: str = "/auction/{item}/lots"
     auction_history_path_tpl: str = "/auction/{item}/history"
@@ -56,6 +58,8 @@ class Settings(BaseSettings):
     # --- Rate limiting ---
     rate_limit_capacity: int = 400
     rate_limit_window_sec: int = 60
+    scan_budget_reserve: float = 20.0
+    history_budget_reserve: float = 10.0
 
     # --- Scanner ---
     liquid_interval_sec: int = 60
@@ -147,12 +151,17 @@ class Settings(BaseSettings):
     oom_watchdog_mb: int = 50
     oom_check_interval_sec: float = 30
     metrics_enabled: bool = True
+    metrics_http_enabled: bool = True
+    metrics_http_host: str = "127.0.0.1"
+    metrics_http_port: int = 9100
     items_db_refresh_hours: int = 24
     items_db_path: str = "data/items_db.json"
+    dynamic_artifacts_path: str = "data/dynamic_artifacts.json"
     items_db_sha_cache_path: str = "data/items_db_sha.json"
     artifacts_config_path: str = "config/artifacts.yaml"
     seasons_config_path: str = "config/seasons.yaml"
     config_reload_interval_sec: float = 30
+    shutdown_grace_sec: float = 45.0
 
     @field_validator("region")
     @classmethod
@@ -164,11 +173,28 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _validate_sample_vs_ring_cap(self) -> Settings:
+        if "monotonic_min_samples" not in self.model_fields_set and self.monotonic_min_samples == 0:
+            self.monotonic_min_samples = self.min_sample_size
         if self.min_sample_size > self.history_rows_per_item:
             raise ValueError(
                 f"min_sample_size ({self.min_sample_size}) cannot exceed "
                 f"history_rows_per_item ({self.history_rows_per_item})"
             )
+        try:
+            raw_eq = json.loads(self.liquid_earnings_by_quality_json)
+            if not isinstance(raw_eq, dict):
+                raise ValueError("liquid_earnings_by_quality_json must be a JSON object")
+            for k, v in raw_eq.items():
+                int(k)
+                float(v)
+        except Exception as exc:
+            raise ValueError(f"invalid liquid_earnings_by_quality_json: {exc}") from exc
+        try:
+            raw_wh = json.loads(self.discord_extra_webhooks_json)
+            if not isinstance(raw_wh, list):
+                raise ValueError("discord_extra_webhooks_json must be a JSON list")
+        except Exception as exc:
+            raise ValueError(f"invalid discord_extra_webhooks_json: {exc}") from exc
         return self
 
     @property
@@ -186,11 +212,8 @@ class Settings(BaseSettings):
         primary = self.discord_webhook_url.get_secret_value()
         if primary:
             hooks.append(primary)
-        try:
-            extra = json.loads(self.discord_extra_webhooks_json)
-            hooks.extend(str(h) for h in extra if h)
-        except json.JSONDecodeError:
-            pass
+        extra = json.loads(self.discord_extra_webhooks_json)
+        hooks.extend(str(h) for h in extra if h)
         return hooks
 
     @property
@@ -237,7 +260,7 @@ class Settings(BaseSettings):
 
     @property
     def is_demo_mode(self) -> bool:
-        return self.base_api_url.rstrip("/").lower() == DEMO_BASE_API_URL.lower()
+        return bool(self.api_demo_mode)
 
     def validate_api_credentials(self) -> None:
         if self.is_demo_mode:
@@ -247,8 +270,7 @@ class Settings(BaseSettings):
                 "CLIENT_ID / CLIENT_SECRET are not set: register an application "
                 "with the Stalzone API Management Telegram bot (/newapp, EXBO account), "
                 "put Client-Id and Client-Secret into .env. "
-                f"For a smoke test without registration use the demo API: "
-                f"BASE_API_URL={DEMO_BASE_API_URL} with public demo tokens."
+                "For a smoke test without registration set API_DEMO_MODE=true in .env."
             )
 
     def resolve_path(self, p: str) -> Path:
@@ -262,6 +284,39 @@ class Settings(BaseSettings):
         return f"/{self.region}" + self.auction_history_path_tpl.format(
             item=quote(item_id, safe="")
         )
+
+    @property
+    def api_group(self) -> dict[str, object]:
+        return {
+            "base_api_url": self.base_api_url,
+            "region": self.region,
+            "auth_method": self.auth_method,
+            "api_demo_mode": self.api_demo_mode,
+        }
+
+    @property
+    def scanner_group(self) -> dict[str, object]:
+        return {
+            "liquid_interval_sec": self.liquid_interval_sec,
+            "scan_batch_size": self.scan_batch_size,
+            "min_sample_size": self.min_sample_size,
+        }
+
+    @property
+    def notifications_group(self) -> dict[str, object]:
+        return {
+            "notify_cooldown_min": self.notify_cooldown_min,
+            "notify_batch_size": self.notify_batch_size,
+            "chart_enabled": self.chart_enabled,
+        }
+
+    @property
+    def db_group(self) -> dict[str, object]:
+        return {
+            "database_url": self.database_url,
+            "db_pool_size": self.db_pool_size,
+            "db_busy_timeout_ms": self.db_busy_timeout_ms,
+        }
 
 
 @lru_cache

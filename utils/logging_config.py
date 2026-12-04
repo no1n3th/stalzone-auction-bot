@@ -125,6 +125,24 @@ def configure_logging(settings: Any, level: str = "INFO") -> None:
                 event_dict[key] = mask_sensitive(value, secrets)
         return event_dict
 
+    class _SecretMaskFilter(logging.Filter):
+        def filter(self, record: logging.LogRecord) -> bool:
+            if isinstance(record.msg, str):
+                record.msg = mask_text(record.msg, secrets)
+            if record.args:
+                if isinstance(record.args, tuple):
+                    record.args = tuple(
+                        mask_text(a, secrets) if isinstance(a, str) else a for a in record.args
+                    )
+                elif isinstance(record.args, dict):
+                    record.args = {
+                        k: (mask_text(v, secrets) if isinstance(v, str) else v)
+                        for k, v in record.args.items()
+                    }
+            if isinstance(record.exc_text, str):
+                record.exc_text = mask_text(record.exc_text, secrets)
+            return True
+
     handlers: list[logging.Handler] = [logging.StreamHandler(sys.stdout)]
     try:
         log_dir = Path("logs")
@@ -136,6 +154,9 @@ def configure_logging(settings: Any, level: str = "INFO") -> None:
     except OSError:
         pass
 
+    mask_filter = _SecretMaskFilter()
+    for h in handlers:
+        h.addFilter(mask_filter)
     logging.basicConfig(
         format="%(message)s",
         handlers=handlers,

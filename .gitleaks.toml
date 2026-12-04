@@ -1,0 +1,12 @@
+title = "stalzone-auction-bot gitleaks config"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Allow redaction placeholders and test fixtures"
+paths = [
+  '''^\.env\.example$''',
+  '''^tests/''',
+  '''^reports/''',
+]

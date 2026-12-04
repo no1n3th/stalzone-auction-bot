@@ -27,3 +27,5 @@ make_code_dump.ps1
 secrets/
 data/*.bak*
 .coverage
+
+data/dynamic_artifacts.json

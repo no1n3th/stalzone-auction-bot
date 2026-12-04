@@ -33,10 +33,16 @@ from typing import Any
 import aiohttp
 import structlog
 
+from config.icons import (
+    ARTEFACT_ICON_DIR,
+    ARTEFACT_ICON_PREFIX,
+    ARTEFACT_SUBCATEGORIES,
+    artifact_icon_url,
+    icon_category_for_id,
+)
+from config.icons import icon_url_for as _notify_icon_url_for
 from config.settings import Settings
 from utils.circuit_breaker import CircuitBreaker, CircuitOpenError
-from utils.notify_card import ARTEFACT_ICON_DIR, ARTEFACT_ICON_PREFIX
-from utils.notify_card import icon_url_for as _notify_icon_url_for
 from utils.rate_limiter import TokenBucket
 
 log = structlog.get_logger(__name__)
@@ -245,20 +251,31 @@ class StalzoneClient:
         return list(data or [])
 
     async def get_history(self, item_id: str, limit: int = 200) -> list[dict[str, Any]]:
-        """GET /{region}/auction/{item_id}/history (case-sensitive item id)."""
-        limit = max(1, min(limit, 200))
-        data = await self._get_json(
-            self.settings.auction_history_path(item_id),
-            params={"limit": limit, "additional": "true"},
-        )
-        if isinstance(data, dict):
-            if "prices" not in data and "data" not in data:
-                if self.metrics is not None:
-                    self.metrics.inc("api_payload_unexpected")
-                raise RuntimeError("unexpected payload shape")
-            prices: list[dict[str, Any]] = data.get("prices", data.get("data")) or []
-            return list(prices)
-        return list(data or [])
+        """GET /{region}/auction/{item_id}/history with offset paging up to ``limit`` (F-19)."""
+        target = max(1, min(int(limit), 1000))
+        out: list[dict[str, Any]] = []
+        offset = 0
+        while len(out) < target:
+            page_limit = min(200, target - len(out))
+            params: dict[str, Any] = {"limit": page_limit, "additional": "true"}
+            if offset > 0:
+                params["offset"] = offset
+            data = await self._get_json(self.settings.auction_history_path(item_id), params=params)
+            if isinstance(data, dict):
+                if "prices" not in data and "data" not in data:
+                    if self.metrics is not None:
+                        self.metrics.inc("api_payload_unexpected")
+                    raise RuntimeError("unexpected payload shape")
+                page = list(data.get("prices", data.get("data")) or [])
+            else:
+                page = list(data or [])
+            if not page:
+                break
+            out.extend(page)
+            if len(page) < page_limit:
+                break
+            offset += len(page)
+        return out[:target]
 
     # ---------- items db (EXBO-Studio/stalzone-database) ----------
     #: artefact icons live under global/icons/artefact/<sub_category>/<id>.png
@@ -484,7 +501,7 @@ class StalzoneClient:
         not_modified = False
         try:
             headers = {"Accept": "application/vnd.github+json"}
-            if old_etag:
+            if old_etag and cached_db:
                 headers["If-None-Match"] = old_etag
             async with self.session.get(
                 GITHUB_TREE_API,
@@ -563,6 +580,10 @@ class StalzoneClient:
         else:
             updated = await self._download_changed_items(downloads, cached_db, artefact_icons)
 
+        tree_ids = {k.split("\x00", 1)[0] for k in new_sha}
+        if tree_ids and updated >= len(downloads):
+            for stale in [i for i in list(cached_db) if i not in tree_ids]:
+                cached_db.pop(stale, None)
         dest.parent.mkdir(parents=True, exist_ok=True)
         for item_id, icon_path in artefact_icons.items():
             raw_entry = cached_db.get(item_id)
@@ -617,9 +638,6 @@ def _fallback_artefact_icon_url(item_id: str, category_path: str = "") -> str:
     generic ``other_arts`` folder. Never returns a guessed ``amulet`` path:
     the URL always points at one of the five real artefact sub-categories.
     """
-    from scanner.engine import icon_category_for_id
-    from utils.notify_card import ARTEFACT_SUBCATEGORIES, artifact_icon_url
-
     sub = ""
     parts = [p for p in str(category_path or "").split("/") if p]
     if "artefact" in parts:
