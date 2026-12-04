@@ -180,6 +180,21 @@ class Settings(BaseSettings):
                 f"min_sample_size ({self.min_sample_size}) cannot exceed "
                 f"history_rows_per_item ({self.history_rows_per_item})"
             )
+        try:
+            raw_eq = json.loads(self.liquid_earnings_by_quality_json)
+            if not isinstance(raw_eq, dict):
+                raise ValueError("liquid_earnings_by_quality_json must be a JSON object")
+            for k, v in raw_eq.items():
+                int(k)
+                float(v)
+        except Exception as exc:
+            raise ValueError(f"invalid liquid_earnings_by_quality_json: {exc}") from exc
+        try:
+            raw_wh = json.loads(self.discord_extra_webhooks_json)
+            if not isinstance(raw_wh, list):
+                raise ValueError("discord_extra_webhooks_json must be a JSON list")
+        except Exception as exc:
+            raise ValueError(f"invalid discord_extra_webhooks_json: {exc}") from exc
         return self
 
     @property
@@ -197,11 +212,8 @@ class Settings(BaseSettings):
         primary = self.discord_webhook_url.get_secret_value()
         if primary:
             hooks.append(primary)
-        try:
-            extra = json.loads(self.discord_extra_webhooks_json)
-            hooks.extend(str(h) for h in extra if h)
-        except json.JSONDecodeError:
-            pass
+        extra = json.loads(self.discord_extra_webhooks_json)
+        hooks.extend(str(h) for h in extra if h)
         return hooks
 
     @property
@@ -272,6 +284,39 @@ class Settings(BaseSettings):
         return f"/{self.region}" + self.auction_history_path_tpl.format(
             item=quote(item_id, safe="")
         )
+
+    @property
+    def api_group(self) -> dict[str, object]:
+        return {
+            "base_api_url": self.base_api_url,
+            "region": self.region,
+            "auth_method": self.auth_method,
+            "api_demo_mode": self.api_demo_mode,
+        }
+
+    @property
+    def scanner_group(self) -> dict[str, object]:
+        return {
+            "liquid_interval_sec": self.liquid_interval_sec,
+            "scan_batch_size": self.scan_batch_size,
+            "min_sample_size": self.min_sample_size,
+        }
+
+    @property
+    def notifications_group(self) -> dict[str, object]:
+        return {
+            "notify_cooldown_min": self.notify_cooldown_min,
+            "notify_batch_size": self.notify_batch_size,
+            "chart_enabled": self.chart_enabled,
+        }
+
+    @property
+    def db_group(self) -> dict[str, object]:
+        return {
+            "database_url": self.database_url,
+            "db_pool_size": self.db_pool_size,
+            "db_busy_timeout_ms": self.db_busy_timeout_ms,
+        }
 
 
 @lru_cache

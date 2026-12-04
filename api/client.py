@@ -33,10 +33,16 @@ from typing import Any
 import aiohttp
 import structlog
 
+from config.icons import (
+    ARTEFACT_ICON_DIR,
+    ARTEFACT_ICON_PREFIX,
+    ARTEFACT_SUBCATEGORIES,
+    artifact_icon_url,
+    icon_category_for_id,
+)
+from config.icons import icon_url_for as _notify_icon_url_for
 from config.settings import Settings
 from utils.circuit_breaker import CircuitBreaker, CircuitOpenError
-from utils.notify_card import ARTEFACT_ICON_DIR, ARTEFACT_ICON_PREFIX
-from utils.notify_card import icon_url_for as _notify_icon_url_for
 from utils.rate_limiter import TokenBucket
 
 log = structlog.get_logger(__name__)
@@ -632,9 +638,6 @@ def _fallback_artefact_icon_url(item_id: str, category_path: str = "") -> str:
     generic ``other_arts`` folder. Never returns a guessed ``amulet`` path:
     the URL always points at one of the five real artefact sub-categories.
     """
-    from scanner.engine import icon_category_for_id
-    from utils.notify_card import ARTEFACT_SUBCATEGORIES, artifact_icon_url
-
     sub = ""
     parts = [p for p in str(category_path or "").split("/") if p]
     if "artefact" in parts:

@@ -408,3 +408,28 @@ async def test_f12_f13_f17_f22_f23_phase2(tmp_path: Path, monkeypatch: pytest.Mo
     ):
         await asyncio.wait_for(oom_monitor_worker(c_oom, stop), timeout=2.0)
     assert stop.is_set()
+
+
+def test_f15_f16_icons_single_source_and_settings_json_validation() -> None:
+    import pytest
+    from pydantic import ValidationError
+
+    from config.icons import icon_category_for_id, normalize_icon_url
+    from config.settings import Settings
+    from scanner import engine as eng_mod
+    from utils import notify_card as nc_mod
+
+    assert eng_mod.icon_category_for_id is icon_category_for_id
+    assert nc_mod.normalize_icon_url is normalize_icon_url
+    assert icon_category_for_id("y5vw") == "biochemical"
+
+    with pytest.raises(ValidationError, match="liquid_earnings_by_quality_json"):
+        Settings(_env_file=None, liquid_earnings_by_quality_json="{broken")
+    with pytest.raises(ValidationError, match="discord_extra_webhooks_json"):
+        Settings(_env_file=None, discord_extra_webhooks_json='{"not": "list"}')
+
+    s_ok = Settings(_env_file=None)
+    assert s_ok.api_group["region"] == "RU"
+    assert s_ok.scanner_group["min_sample_size"] == 10
+    assert s_ok.notifications_group["chart_enabled"] is True
+    assert "database_url" in s_ok.db_group

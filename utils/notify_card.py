@@ -17,41 +17,66 @@ the configured display timezone (MSK, ``Europe/Moscow``, by default).
 
 from __future__ import annotations
 
-import re
 from datetime import UTC, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
-#: GitHub raw base for the EXBO stalzone-database icons tree
-#: (repo EXBO-Studio/stalzone-database, branch main).
-EXBO_REPO = "EXBO-Studio/stalzone-database"
-EXBO_REF = "main"
-#: Icons are NOT language-scoped: the verified live tree keeps them under
-#: ``global/icons/`` (a ``ru/icons/`` path 404s), e.g.
-#: ``global/icons/artefact/biochemical/y5vw.png``.
-EXBO_ICONS_BASE = f"https://raw.githubusercontent.com/{EXBO_REPO}/{EXBO_REF}/global/icons"
+from config.icons import (
+    _LEGACY_ICON_PREFIX as _LEGACY_ICON_PREFIX,
+)
+from config.icons import (
+    ARTEFACT_ICON_DIR as ARTEFACT_ICON_DIR,
+)
+from config.icons import (
+    ARTEFACT_ICON_PREFIX as ARTEFACT_ICON_PREFIX,
+)
+from config.icons import (
+    ARTEFACT_ICONS_RAW_BASE as ARTEFACT_ICONS_RAW_BASE,
+)
+from config.icons import (
+    ARTEFACT_SUBCATEGORIES as ARTEFACT_SUBCATEGORIES,
+)
+from config.icons import (
+    EXBO_ICONS_BASE as EXBO_ICONS_BASE,
+)
+from config.icons import (
+    EXBO_REF as EXBO_REF,
+)
+from config.icons import (
+    EXBO_REPO as EXBO_REPO,
+)
+from config.icons import (
+    ICONS_DIR as ICONS_DIR,
+)
+from config.icons import (
+    _normalize_icon_prefix as _normalize_icon_prefix,
+)
+from config.icons import (
+    artifact_icon_path as artifact_icon_path,
+)
+from config.icons import (
+    artifact_icon_url as artifact_icon_url,
+)
+from config.icons import (
+    icon_category_for_id as icon_category_for_id,
+)
+from config.icons import (
+    icon_path_for as icon_path_for,
+)
+from config.icons import (
+    icon_url_for as icon_url_for,
+)
+from config.icons import (
+    normalize_icon_url as normalize_icon_url,
+)
+from config.icons import (
+    resolve_artifact_icon_path as resolve_artifact_icon_path,
+)
 
-#: Canonical card timezone — live runs showed UTC times (13:06) instead of
-#: Moscow time (16:06); every footer now renders in MSK unless overridden.
 DEFAULT_DISPLAY_TZ = "Europe/Moscow"
 
 #: Artefact icon sub-categories inside ``global/icons/artefact/`` of the EXBO
 #: stalzone-database repo (folder name is singular: ``artefact``, not
-#: ``artefacts`` — using the wrong one made every artefact icon URL 404).
-ARTEFACT_SUBCATEGORIES: tuple[str, ...] = (
-    "biochemical",
-    "electrophysical",
-    "gravity",
-    "other_arts",
-    "thermal",
-)
-
-#: Repo-relative prefix for artefact icons: full paths look like
-#: ``global/icons/artefact/{sub_category}/{item_id}.png``.
-ARTEFACT_ICON_PREFIX = "artefact"
-#: Full repo-relative folder that holds all artefact icon sub-categories.
-ARTEFACT_ICON_DIR = f"global/icons/{ARTEFACT_ICON_PREFIX}"
-
 RARITY_MAP: dict[int, dict[str, Any]] = {
     0: {"name": "Обычный", "color": 0x95A5A6, "hex": "#95A5A6"},
     1: {"name": "Необычный", "color": 0x2ECC71, "hex": "#2ECC71"},
@@ -145,158 +170,6 @@ def _pct_str(value: float | int | None) -> str:
         return f"{float(value):.1f}"
     except (TypeError, ValueError):
         return "0.0"
-
-
-#: Legacy language-scoped icon prefix seen in older caches / DB rows.
-_LEGACY_ICON_PREFIX = "ru/icons/"
-#: Canonical (verified) icon folder of the repository.
-ICONS_DIR = "global/icons"
-
-
-def _normalize_icon_prefix(path: str) -> str:
-    """Rewrite legacy ``ru/icons/...`` paths to ``global/icons/...``."""
-    text = str(path or "").strip().lstrip("/")
-    if text.startswith(_LEGACY_ICON_PREFIX):
-        text = f"{ICONS_DIR}/{text[len(_LEGACY_ICON_PREFIX):]}"
-    elif text == "ru/icons":
-        text = ICONS_DIR
-    return text
-
-
-def icon_path_for(item_id: str, category_path: str = "") -> str:
-    """Full repo-relative icon path ``global/icons/<category>/<id>.png``.
-
-    Two live-run bugs are fixed here:
-
-    * there is NO default ``amulet`` folder — ``.../icons/amulet/y5vw.png``
-      returned 404 because artefact icons actually live under
-      ``global/icons/artefact/{sub_category}/{item_id}.png`` (singular
-      ``artefact``, five sub-categories: biochemical / electrophysical /
-      gravity / other_arts / thermal);
-    * icons are NOT language-scoped — the verified repository tree keeps
-      them under ``global/icons/``, so a legacy ``ru/icons/`` prefix coming
-      from an old cache is rewritten to ``global/icons/``.
-
-    The caller supplies the exact category path taken from the synced
-    repository tree; an empty category yields ``global/icons/{item_id}.png``
-    rather than a guessed (and broken) ``amulet`` path::
-
-        icon_path_for("y5vw", "artefact/biochemical")
-        -> "global/icons/artefact/biochemical/y5vw.png"
-    """
-    cat = _normalize_icon_prefix(category_path)
-    if cat.startswith(f"{ICONS_DIR}/"):
-        cat = cat[len(ICONS_DIR) + 1 :]
-    return f"{ICONS_DIR}/{cat}/{item_id}.png" if cat else f"{ICONS_DIR}/{item_id}.png"
-
-
-def icon_url_for(item_id: str, category_path: str = "") -> str:
-    """Icon URL in the EXBO stalzone-database GitHub repo (case-sensitive id).
-
-    Built verbatim from the exact repo-relative path — for artefacts
-    ``.../stalzone-database/main/global/icons/artefact/{sub_category}/{item_id}.png``.
-    No ``amulet`` fallback is applied: without a known category the id is
-    simply placed directly under ``global/icons/`` (the tree sync overwrites
-    such guesses with the real path as soon as it completes).
-    """
-    return f"https://raw.githubusercontent.com/{EXBO_REPO}/{EXBO_REF}/{icon_path_for(item_id, category_path)}"
-
-
-def artifact_icon_path(item_id: str, sub_category: str) -> str:
-    """Full repo-relative artefact icon path for one sub-category.
-
-    ``artifact_icon_path("y5vw", "biochemical")`` ->
-    ``"global/icons/artefact/biochemical/y5vw.png"``
-    """
-    return f"{ARTEFACT_ICON_DIR}/{sub_category}/{item_id}.png"
-
-
-#: Full raw base for artefact icons: every artefact icon URL is built as
-#: ``{ARTEFACT_ICONS_RAW_BASE}/{sub_category}/{item_id}.png`` directly from
-#: the ``icon_category`` declared in ``config/artifacts.yaml`` — no GitHub
-#: items-db sync has to complete first (icons work from millisecond zero).
-ARTEFACT_ICONS_RAW_BASE = (
-    f"https://raw.githubusercontent.com/{EXBO_REPO}/{EXBO_REF}/{ARTEFACT_ICON_DIR}"
-)
-
-
-def artifact_icon_url(item_id: str, sub_category: str) -> str:
-    """Direct raw artefact icon URL assembled from the sub-category folder.
-
-    ``artifact_icon_url("04yr", "biochemical")`` ->
-    ``https://raw.githubusercontent.com/EXBO-Studio/stalzone-database/main/
-    global/icons/artefact/biochemical/04yr.png``
-
-    The five valid sub-categories are ``biochemical`` / ``electrophysical`` /
-    ``gravity`` / ``other_arts`` / ``thermal``; an unknown/empty one falls
-    back to ``other_arts`` so the URL still points at a real repository
-    folder instead of producing a guaranteed 404.
-    """
-    sub = str(sub_category or "").strip().lower()
-    if sub not in ARTEFACT_SUBCATEGORIES:
-        sub = "other_arts"
-    return f"{ARTEFACT_ICONS_RAW_BASE}/{sub}/{item_id}.png"
-
-
-def resolve_artifact_icon_path(item_id: str, tree_paths: list[str] | set[str] | None = None) -> str:
-    """Locate the artefact icon path inside a GitHub tree blob listing.
-
-    Scans all blob paths under ``global/icons/artefact/`` (the verified repo
-    layout — NOT ``ru/icons/``, which 404s) for ``/{item_id}.png`` and returns
-    the exact repo-relative path found (e.g.
-    ``global/icons/artefact/biochemical/y5vw.png``). Falls back to probing the
-    five canonical sub-categories when the tree is unavailable or the file was
-    not matched.
-    """
-    suffix = f"/{item_id}.png"
-    prefix = f"{ARTEFACT_ICON_DIR}/"
-    tree_set = set(map(str, tree_paths)) if tree_paths else set()
-    for path in tree_paths or []:
-        text = str(path)
-        if text.startswith(prefix) and text.endswith(suffix):
-            middle = text[len(prefix) : -len(suffix)]
-            # exactly one sub-category directory between artefact/ and file
-            if middle and "/" not in middle:
-                return text
-    for sub in ARTEFACT_SUBCATEGORIES:
-        candidate = f"{prefix}{sub}{suffix}"
-        if not tree_paths or candidate in tree_set:
-            return candidate
-    return artifact_icon_path(item_id, ARTEFACT_SUBCATEGORIES[0])
-
-
-def normalize_icon_url(url: str | None, item_id: str = "") -> str:
-    """Rewrite any known DB icon URL to the canonical EXBO raw form.
-
-    Legacy ``.../ru/icons/<category>/<id>.png`` URLs (and stale ``amulet``
-    guesses) are normalised to ``.../global/icons/<category>/<id>.png`` so
-    Discord thumbnails / Telegram photos never point at a 404 path.
-    """
-    if not url:
-        return ""
-    text = str(url)
-    match = re.search(r"/icons/(?P<cat>.+?)/(?P<fid>[^/]+)\.png", text)
-    if match:
-        cat = match.group("cat")
-        if cat.strip("/").lower() == "amulet":
-            from scanner.engine import icon_category_for_id
-
-            fid_low = match.group("fid").lower()
-            return artifact_icon_url(fid_low, icon_category_for_id(fid_low))
-    if match and item_id:
-        url = icon_url_for(item_id, cat)
-        fid = match.group("fid")
-        if fid.lower() == str(item_id).lower() and fid != item_id:
-            # repo file name may differ from the API id by letter case
-            # (live bug: y5vw.png vs Y5VW); raw URLs are case-sensitive, so
-            # prefer the exact repository spelling for the file segment
-            url = url.replace(f"/{item_id}.png", f"/{fid}.png")
-        return url
-    # full repo-relative path stored in items_db ("icon_path")
-    rel = _normalize_icon_prefix(text) if not text.startswith("http") else text
-    if not text.startswith("http"):
-        return f"https://raw.githubusercontent.com/{EXBO_REPO}/{EXBO_REF}/{rel.lstrip('/')}"
-    return text.replace("/ru/icons/", "/global/icons/")
 
 
 LOT_CARD_TITLE = "Выгодный лот обнаружен"

@@ -441,5 +441,4 @@ def render_price_chart(
     fig.tight_layout()
     buf = io.BytesIO()
     fig.savefig(buf, format="png", facecolor=fig.get_facecolor())
-    fig.clear()
     return buf.getvalue()
