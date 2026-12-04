@@ -328,3 +328,10 @@ async def test_container_start_applies_timezone_to_footer(tmp_path) -> None:
     finally:
         await c.stop()
         set_default_timezone("Europe/Moscow")
+
+
+async def test_f50_rate_limiter_refill_rate_cap() -> None:
+    tb = TokenBucket(capacity=400, refill_rate=5.0)
+    for _ in range(20):
+        await tb.update_from_headers({"x-ratelimit-remaining": "400"})
+    assert tb.refill_rate <= 10.0

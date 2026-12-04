@@ -479,32 +479,14 @@ def test_n7_b4_b5_supply_chain_and_docker_configs() -> None:
     assert "ruff-format" not in hook_ids and "black" in hook_ids
 
 
-async def test_r11_n11_b2_b6_db13_n2_a1_regressions(tmp_path) -> None:
+async def test_n11_and_b2_repo_and_schema_drift(tmp_path) -> None:
     import asyncio
-    import json as _json
-    from datetime import UTC, datetime, timedelta
-    from types import SimpleNamespace
-    from unittest.mock import AsyncMock
 
     from alembic import command
     from alembic.config import Config
-    from sqlalchemy import create_engine, event, text
+    from sqlalchemy import create_engine, text
 
     import database.repositories.telegram as tg_repo_mod
-    from analytics.seasonality import SeasonEngine
-    from config.artifacts import ArtifactRegistry
-    from config.seasons import SeasonRegistry
-    from config.settings import Settings
-    from database.engine import Database
-    from database.repositories.history import HistoryRepository
-    from database.repositories.misc import MarketRepository
-    from metrics.metrics import MetricsCollector
-    from models.lot import Lot
-    from notify.discord import DiscordNotifier
-    from notify.feed import NotificationBus
-    from notify.telegram_bot import TelegramNotifier
-    from scanner.engine import AuctionScanner
-    from scanner.workers import meta_monitor_worker
     from tests.test_migrations_e2e import _strict_schema_diffs
 
     # N11: TelegramSubscriberRepository was NOT mutated globally
@@ -520,6 +502,31 @@ async def test_r11_n11_b2_b6_db13_n2_a1_regressions(tmp_path) -> None:
         conn.execute(text("CREATE INDEX ix_artificial_drift ON notifications (item_id)"))
     eng.dispose()
     assert _strict_schema_diffs(f"sqlite:///{drift_db.as_posix()}") != []
+
+
+async def test_b6_db13_n2_a1_e2e_regressions(tmp_path) -> None:
+    import asyncio
+    import json as _json
+    from datetime import UTC, datetime, timedelta
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from sqlalchemy import event
+
+    from analytics.seasonality import SeasonEngine
+    from config.artifacts import ArtifactRegistry
+    from config.seasons import SeasonRegistry
+    from config.settings import Settings
+    from database.engine import Database
+    from database.repositories.history import HistoryRepository
+    from database.repositories.misc import MarketRepository
+    from metrics.metrics import MetricsCollector
+    from models.lot import Lot
+    from notify.discord import DiscordNotifier
+    from notify.feed import NotificationBus
+    from notify.telegram_bot import TelegramNotifier
+    from scanner.engine import AuctionScanner
+    from scanner.workers import meta_monitor_worker
 
     # B6 SQL-listener WITH seeded DB history + market lots: exactly 1 GROUP BY query per item per pass
     db = Database(f"sqlite+aiosqlite:///{(tmp_path / 'r11.db').as_posix()}", run_migrations=True)

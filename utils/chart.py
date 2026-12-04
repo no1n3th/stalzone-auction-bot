@@ -213,16 +213,20 @@ def _as_ts(value: object) -> float | None:
     text = str(value or "").strip()
     if not text:
         return None
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=UTC)
+        return dt.timestamp()
+    except ValueError:
+        pass
     for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d"):
         try:
-            naive = datetime.strptime(text[: len(datetime.now().strftime(fmt))], fmt)
+            naive = datetime.strptime(text, fmt)
             return naive.replace(tzinfo=UTC).timestamp()
         except ValueError:
             continue
-    try:  # ISO with timezone / fractional seconds
-        return datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
-    except ValueError:
-        return None
+    return None
 
 
 def render_price_chart(

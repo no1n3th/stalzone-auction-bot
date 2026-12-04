@@ -889,6 +889,7 @@ class TelegramBot:
 
     async def _poll_until_stopped(self, stop: asyncio.Event) -> None:
         dispatcher = build_dispatcher(self.settings, self.container_ref)
+        net_retries = 0
         while not stop.is_set():
             watcher = asyncio.create_task(stop.wait(), name="telegram_stop_watch")
             polling = asyncio.create_task(
@@ -942,8 +943,10 @@ class TelegramBot:
             if tg_notifier is not None:
                 tg_notifier.bot = self._bot
                 tg_notifier.rotator = self.rotator
-            log.warning("telegram_polling_restarted", backoff_sec=2.0)
-            await asyncio.sleep(2.0)
+            backoff_sec = min(2.0 * (2**net_retries), 60.0)
+            net_retries += 1
+            log.warning("telegram_polling_restarted", backoff_sec=backoff_sec, attempt=net_retries)
+            await asyncio.sleep(backoff_sec)
 
     async def stop(self) -> None:
         if self._task is not None:

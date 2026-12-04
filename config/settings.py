@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import quote
 
 from pydantic import SecretStr, field_validator, model_validator
@@ -175,10 +176,22 @@ class Settings(BaseSettings):
             raise ValueError(f"unsupported region: {v}")
         return v
 
+    @model_validator(mode="before")
+    @classmethod
+    def _default_monotonic_min_samples(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            has_mono = any(k.lower() == "monotonic_min_samples" for k in data)
+            if not has_mono:
+                raw_min = next(
+                    (v for k, v in data.items() if k.lower() == "min_sample_size"),
+                    10,
+                )
+                with contextlib.suppress(TypeError, ValueError):
+                    data = {**data, "monotonic_min_samples": int(raw_min)}
+        return data
+
     @model_validator(mode="after")
     def _validate_sample_vs_ring_cap(self) -> Settings:
-        if "monotonic_min_samples" not in self.model_fields_set and self.monotonic_min_samples == 0:
-            self.monotonic_min_samples = self.min_sample_size
         if self.min_sample_size > self.history_rows_per_item:
             raise ValueError(
                 f"min_sample_size ({self.min_sample_size}) cannot exceed "

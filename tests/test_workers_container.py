@@ -1269,3 +1269,12 @@ async def test_f37_oom_watchdog_exit_code() -> None:
         await asyncio.wait_for(oom_monitor_worker(c, stop), timeout=2.0)
     assert exc_info.value.code == 75
     assert stop.is_set()
+
+
+def test_f35_as_ts_with_timezone_offset() -> None:
+    from datetime import UTC, datetime
+
+    from utils.chart import _as_ts
+
+    ts = _as_ts("2026-12-01T10:00:00+03:00")
+    assert ts == datetime(2026, 12, 1, 7, 0, tzinfo=UTC).timestamp()
