@@ -375,6 +375,42 @@ class AppContainer:
         await self.db.close()
         log.info("container_stopped")
 
+    async def _load_persisted_metrics(self) -> None:
+        from database.repositories.misc import MetaStateRepository
+        from utils.dbsession import read_session
+
+        with contextlib.suppress(Exception):
+            async with read_session(self.db) as session:
+                repo = MetaStateRepository(session)
+                keys = await repo.invalidated_keys(prefix="metric:")
+                saved: dict[str, float] = {}
+                for k in keys:
+                    raw = await repo.get(k)
+                    if raw is not None:
+                        with contextlib.suppress(ValueError):
+                            saved[k.split(":", 1)[1]] = float(raw)
+                if saved:
+                    self.metrics.restore_counters(saved)
+
+    async def _save_persisted_metrics(self) -> None:
+        from database.repositories.misc import MetaStateRepository
+        from utils.dbsession import write_session
+
+        if self.db.engine is None:
+            return
+        with contextlib.suppress(Exception):
+            snapshot = self.metrics.export_counters()
+            async with write_session(self.db) as session:
+                repo = MetaStateRepository(session)
+                for name, val in snapshot.items():
+                    if val > 0:
+                        await repo.set(f"metric:{name}", str(int(val) if val.is_integer() else val))
+
+    async def _metrics_persist_loop(self) -> None:
+        while not self.stop_event.is_set():
+            await workers.interruptible_sleep(30.0, self.stop_event)
+            await self._save_persisted_metrics()
+
     def _refresh_runtime_gauges(self) -> None:
         for n in self.notifiers:
             self.metrics.set_gauge(f"notify_queue_{n.channel}", float(n.queue_size))
