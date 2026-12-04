@@ -282,7 +282,6 @@ async def test_f04_f07_f08_f09_phase1_part1(tmp_path: Path) -> None:
 
 
 async def test_f10_f14_f19_f24_phase1_part2() -> None:
-    from unittest.mock import AsyncMock
 
     from api.client import StalzoneClient
     from config.settings import Settings
@@ -330,3 +329,82 @@ async def test_f10_f14_f19_f24_phase1_part2() -> None:
     cli = StalzoneClient(s, FakeSess())  # type: ignore[arg-type]
     res = await cli.get_history("y5vw", limit=500)
     assert len(res) == 350 and len(calls) == 2 and calls[1]["offset"] == 200
+
+
+async def test_f12_f13_f17_f22_f23_phase2(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import logging
+    from unittest.mock import AsyncMock, patch
+
+    from config.settings import Settings
+    from metrics.metrics import MetricsCollector
+    from notify.discord import DiscordNotifier
+    from notify.telegram_bot import TelegramNotifier
+    from scanner.workers import oom_monitor_worker
+    from utils.chart import aggregate_price_buckets, render_price_chart
+    from utils.logging_config import configure_logging
+
+    s = Settings(
+        _env_file=None,
+        notify_proxy_urls="socks5://user:SecretProxy99@127.0.0.1:1081",
+        telegram_bot_token="tok",
+        telegram_chat_ids="42",
+        discord_webhook_url="https://discord.com",
+        notify_send_interval_sec=0,
+    )
+    configure_logging(s, level="INFO")
+    rec = logging.LogRecord(
+        "aiohttp",
+        logging.ERROR,
+        "",
+        1,
+        "fail %s",
+        ("socks5://user:SecretProxy99@127.0.0.1:1081",),
+        None,
+    )
+    for h in logging.getLogger().handlers:
+        h.filter(rec)
+    assert "SecretProxy99" not in rec.getMessage()
+
+    sleeps: list[float] = []
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock(side_effect=sleeps.append))
+    tn = TelegramNotifier(s, bot=SimpleNamespace(send_message=AsyncMock(), send_photo=AsyncMock()))
+    await tn._send_one({"renderable": "m1", "chart_png": None})
+    await tn._send_one({"renderable": "m2", "chart_png": None})
+    assert any(d >= 0.9 for d in sleeps)
+
+    s_rot = s.model_copy(
+        update={"discord_proxy_urls": "socks5://127.0.0.1:1081,socks5://127.0.0.1:1082"}
+    )
+    calls = 0
+
+    def fail_post(*_a, **_kw):
+        nonlocal calls
+        calls += 1
+        raise OSError("drop")
+
+    dn = DiscordNotifier(s_rot, session=SimpleNamespace(post=fail_post))
+    if dn._proxy_session is not None:
+        await dn._proxy_session.close()
+        dn._proxy_session = None
+    dn._rebuild_proxy_session = lambda: None  # type: ignore[method-assign]
+    assert await dn._send_one({"embed": {"title": "T"}}) is False
+    assert calls == 2
+
+    pts = [(f"2026-11-{d:02d} 10:00:00", 100.0 + d, 2) for d in range(1, 6)]
+    buckets = aggregate_price_buckets(pts)
+    assert render_price_chart("T", pts, current_price=95.0, pre_buckets=buckets)[:4] == b"\x89PNG"  # type: ignore[index]
+
+    stop = asyncio.Event()
+    m = MetricsCollector(enabled=True)
+    m.observe("scan_duration_seconds", 0.12)
+    assert b"stalzone_scan_duration_seconds" in m.render()
+    c_oom = SimpleNamespace(
+        settings=s.model_copy(update={"oom_watchdog_mb": 100, "oom_check_interval_sec": 0.01}),
+        metrics=m,
+    )
+    with (
+        patch("scanner.workers.cgroup_memory_limit_bytes", return_value=100 * 1024 * 1024),
+        patch("scanner.workers.cgroup_memory_usage_bytes", return_value=50 * 1024 * 1024),
+    ):
+        await asyncio.wait_for(oom_monitor_worker(c_oom, stop), timeout=2.0)
+    assert stop.is_set()

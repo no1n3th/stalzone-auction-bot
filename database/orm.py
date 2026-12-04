@@ -154,7 +154,10 @@ class MarketSnapshotRow(Base, TimestampMixin):
 
 class NotificationRow(Base, TimestampMixin):
     __tablename__ = "notifications"
-    __table_args__ = (Index("ix_notifications_type", "event_type", "created_at"),)
+    __table_args__ = (
+        Index("ix_notifications_type", "event_type", "created_at"),
+        Index("ix_notifications_created_at", "created_at"),
+    )
 
     id: Mapped[int] = mapped_column(BigId, primary_key=True, autoincrement=True)
     event_type: Mapped[str] = mapped_column(String(32))

@@ -7,6 +7,8 @@ import contextlib
 import functools as _functools
 import json
 import re
+import time
+import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -168,6 +170,16 @@ class AuctionScanner:
         return normalize_icon_url(stored, item_id)
 
     async def scan_item(self, item_id: str) -> bool:
+        t0 = time.monotonic()
+        structlog.contextvars.bind_contextvars(scan_id=uuid.uuid4().hex[:8])
+        try:
+            return await self._scan_item_inner(item_id)
+        finally:
+            if hasattr(self.metrics, "observe"):
+                self.metrics.observe("scan_duration_seconds", time.monotonic() - t0)
+            structlog.contextvars.unbind_contextvars("scan_id")
+
+    async def _scan_item_inner(self, item_id: str) -> bool:
         art = self.registry.get(item_id)
         if art is None:
             return False

@@ -165,6 +165,11 @@ class TelegramNotifier(BaseNotifier):
             maxsize=settings.notify_queue_size
         )
         self.throttle = _SlidingWindowThrottle(settings.telegram_rate_per_sec)
+        self.per_chat_interval_sec: float = float(
+            getattr(settings, "telegram_per_chat_interval_sec", 1.05)
+        )
+        self._chat_last_send: dict[int, float] = {}
+        self._blocked_chats_until: dict[int, float] = {}
         self._sent = 0
         self._failed = 0
         #: item_id -> RU name map (wired by the container); empty DB keeps the
@@ -318,9 +323,17 @@ class TelegramNotifier(BaseNotifier):
             else await self.targets()
         )
         for chat_id in target_chats:
+            if self._blocked_chats_until.get(chat_id, 0.0) > time.monotonic():
+                continue
             attempts_left = 4  # initial + retries on transient flood errors
             net_attempts = max(1, len(self.rotator.proxies)) if self.rotator.enabled else 1
             while True:
+                if self.per_chat_interval_sec > 0:
+                    gap = self.per_chat_interval_sec - (
+                        time.monotonic() - self._chat_last_send.get(chat_id, 0.0)
+                    )
+                    if gap > 0:
+                        await asyncio.sleep(gap)
                 await self.throttle.acquire()
                 try:
                     if photo is not None:
@@ -379,6 +392,7 @@ class TelegramNotifier(BaseNotifier):
                             break
                     else:
                         await self.bot.send_message(chat_id, text, link_preview_options=None)
+                    self._chat_last_send[chat_id] = time.monotonic()
                     self._sent += 1
                     break
                 except network_errors as exc:
@@ -443,6 +457,7 @@ class TelegramNotifier(BaseNotifier):
         return ok
 
     async def _prune_blocked_chat(self, chat_id: int) -> None:
+        self._blocked_chats_until[chat_id] = time.monotonic() + 3600.0
         if self.subscribers_provider is None:
             return
         try:

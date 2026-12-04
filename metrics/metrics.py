@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 try:
-    from prometheus_client import CollectorRegistry, Counter, Gauge, generate_latest
+    from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram, generate_latest
 
     _HAVE_PROM = True
 except ImportError:  # pragma: no cover
@@ -38,6 +38,7 @@ class MetricsCollector:
                 for name in _METRICS
             }
             self._gauges: dict[str, Any] = {}
+            self._histograms: dict[str, Any] = {}
 
     def inc(self, name: str, value: float = 1.0) -> None:
         self._local[name] = self._local.get(name, 0.0) + value
@@ -56,6 +57,15 @@ class MetricsCollector:
                     f"stalzone_{name}", f"stalzone {name}", registry=self.registry
                 )
             self._gauges[name].set(value)
+
+    def observe(self, name: str, value: float) -> None:
+        self._local[name] = value
+        if self.enabled:
+            if name not in self._histograms:
+                self._histograms[name] = Histogram(
+                    f"stalzone_{name}", f"stalzone {name}", registry=self.registry
+                )
+            self._histograms[name].observe(value)
 
     def get(self, name: str) -> float:
         return self._local.get(name, 0.0)

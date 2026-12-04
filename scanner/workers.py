@@ -384,6 +384,7 @@ async def retention_worker(container: Any, stop: asyncio.Event) -> None:
 async def oom_monitor_worker(container: Any, stop: asyncio.Event) -> None:
     """Watchdog: warn when the process is within OOM_WATCHDOG_MB of the cgroup limit."""
     settings = container.settings
+    low_streak = 0
     while not stop.is_set():
         try:
             limit = cgroup_memory_limit_bytes()
@@ -392,11 +393,19 @@ async def oom_monitor_worker(container: Any, stop: asyncio.Event) -> None:
                 headroom_mb = (limit - usage) / (1024 * 1024)
                 container.metrics.set_gauge("memory_headroom_mb", headroom_mb)
                 if headroom_mb < settings.oom_watchdog_mb:
+                    low_streak += 1
                     log.error(
                         "oom_watchdog_low_memory",
                         headroom_mb=round(headroom_mb, 1),
                         limit_mb=round(limit / (1024 * 1024), 1),
+                        streak=low_streak,
                     )
+                    if low_streak >= 3:
+                        log.critical("oom_watchdog_triggering_restart", streak=low_streak)
+                        stop.set()
+                        return
+                else:
+                    low_streak = 0
         except Exception as exc:
             log.debug("oom_check_failed", error=str(exc))
         await interruptible_sleep(settings.oom_check_interval_sec, stop)
