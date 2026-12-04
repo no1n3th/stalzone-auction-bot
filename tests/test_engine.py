@@ -136,6 +136,28 @@ class TestScannerEngine:
         await scanner.scan_item("y5vw")  # must not raise
         assert metrics.get("lots_fetch_failed") == 1
 
+    async def test_f33_market_lots_cleared_on_api_failure(self, session_factory, tmp_path):
+        from scanner.providers import HistoryMetaProvider
+
+        settings = make_settings(tmp_path)
+        lots = [{"id": "l1", "buyoutPrice": 500, "amount": 1, "additional": {"qlt": 4, "ptn": 0}}]
+        scanner, _bus, _m = make_scanner(settings, session_factory, lots, tmp_path)
+        await scanner.scan_item("y5vw")
+        assert len(scanner.market_lots["y5vw"]) == 1
+
+        provider = HistoryMetaProvider(
+            scanner.db,
+            scanner.market_lots,
+            market_lots_ts=scanner._market_lots_ts,
+            max_age_sec=60.0,
+        )
+        assert provider.cheap_lots_count("y5vw", 4, 0, avg=1000.0, below_pct=25.0) == 1
+
+        scanner.client = SimpleNamespace(get_lots=AsyncMock(side_effect=RuntimeError("api down")))
+        assert await scanner.scan_item("y5vw") is False
+        assert scanner.market_lots["y5vw"] == []
+        assert provider.cheap_lots_count("y5vw", 4, 0, avg=1000.0, below_pct=25.0) == 0
+
     async def test_untracked_item_skipped(self, session_factory, tmp_path):
         settings = make_settings(tmp_path)
         scanner, _bus, metrics = make_scanner(settings, session_factory, [], tmp_path)

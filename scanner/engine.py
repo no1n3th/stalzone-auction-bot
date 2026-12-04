@@ -89,6 +89,7 @@ class AuctionScanner:
         self.preseason_provider = preseason_provider
         self.filters = default_chain()
         self.market_lots: dict[str, list[Lot]] = {}
+        self._market_lots_ts: dict[str, float] = {}
         self._market_snap_sig: dict[str, tuple[tuple[float, float, float, int], ...]] = (
             {}
         )  # shared with meta worker
@@ -164,6 +165,8 @@ class AuctionScanner:
         try:
             raw_lots = await self.client.get_lots(item_id, limit=self.settings.scan_limit)
         except Exception as exc:
+            self.market_lots[item_id] = []
+            self._market_lots_ts.pop(item_id, None)
             self.metrics.inc("lots_fetch_failed")
             log.warning("lots_fetch_failed", item_id=item_id, error=str(exc))
             return False
@@ -192,6 +195,7 @@ class AuctionScanner:
                         self.metrics.inc("lot_upgrade_inferred_from_title")
             lots.append(lot)
         self.market_lots[item_id] = lots
+        self._market_lots_ts[item_id] = time.monotonic()
 
         # group market minimums per (quality, upgrade) + all live prices
         market_min: dict[tuple[int, int], float] = {}
@@ -479,16 +483,8 @@ class AuctionScanner:
                 history = HistoryRepository(
                     session, rows_per_item=self.settings.history_rows_per_item
                 )
-                try:
-                    points = await history.sale_points(
-                        lot.item_id, lot.quality, lot.upgrade, days=30
-                    )
-                except AttributeError:  # pragma: no cover - defensive for stubs
-                    points = []
-                if not points:
-                    daily = await history.daily_avg(lot.item_id, lot.quality, lot.upgrade, days=30)
-                    points = [(d, p, v) for d, p, v in daily]  # type: ignore[misc]
-            buckets = aggregate_price_buckets(points)  # type: ignore[arg-type]
+                points = await history.sale_points(lot.item_id, lot.quality, lot.upgrade, days=30)
+            buckets = aggregate_price_buckets(points)
             if len(buckets) < MIN_CHART_BUCKETS:
                 return None
             title = self.chart_title(
@@ -500,7 +496,7 @@ class AuctionScanner:
                 return await asyncio.to_thread(
                     render_price_chart,
                     title,
-                    buckets,  # type: ignore[arg-type]
+                    buckets,
                     lot.price,
                     None,
                     rarity_hex(lot.quality),

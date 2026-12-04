@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import json
 import math
+import sys
 from collections.abc import Set as ABSet
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -225,11 +226,25 @@ async def meta_monitor_worker(container: Any, stop: asyncio.Event) -> None:
         meta_enter_surge_pct=settings.meta_enter_surge_pct,
         fast_adapt_weight=settings.fast_adapt_weight,
     )
+
+    def _max_snapshot_age(item_id: str) -> float:
+        sched = getattr(container, "scheduler", None)
+        if sched is not None and hasattr(sched, "effective_interval"):
+            return max(60.0, float(sched.effective_interval(item_id)) * 2.0)
+        return max(
+            120.0,
+            float(settings.liquid_interval_sec)
+            * float(settings.illiquid_interval_multiplier)
+            * 2.0,
+        )
+
     provider = HistoryMetaProvider(
         container.db,
         container.scanner.market_lots,
         rows_per_item=settings.history_rows_per_item,
         use_robust_windows=getattr(settings, "analytics_use_robust_windows", False),
+        market_lots_ts=getattr(container.scanner, "_market_lots_ts", None),
+        max_age_sec=_max_snapshot_age,
     )
     store = _ConfigSeasonStateStore(container.db)
     while not stop.is_set():
@@ -358,6 +373,9 @@ async def retention_worker(container: Any, stop: asyncio.Event) -> None:
                 await MetaStateRepository(session).prune_prefix_older_than(
                     "notify:", max(60, int(getattr(settings, "meta_notify_cooldown_min", 180)) * 2)
                 )
+                from database.repositories.telegram import SubscribeRateLimitRepository
+
+                await SubscribeRateLimitRepository(session).cleanup(900.0)
             if orphan_dead > 0 and getattr(container, "metrics", None) is not None:
                 container.metrics.inc("dlq_dead_total", orphan_dead)
 
@@ -401,9 +419,9 @@ async def oom_monitor_worker(container: Any, stop: asyncio.Event) -> None:
                         streak=low_streak,
                     )
                     if low_streak >= 3:
-                        log.critical("oom_watchdog_triggering_restart", streak=low_streak)
+                        log.critical("oom_watchdog_exit", exit_code=75, streak=low_streak)
                         stop.set()
-                        return
+                        sys.exit(75)
                 else:
                     low_streak = 0
         except Exception as exc:

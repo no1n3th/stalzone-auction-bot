@@ -89,8 +89,11 @@ class TokenBucket:
                         target = self.base_refill_rate * 0.5
                     else:
                         target = self.base_refill_rate
-                    # smooth exponential approach, never a hard jump
-                    self.refill_rate += (target - self.refill_rate) * 0.3
+                    # smooth exponential approach, never a hard jump, capped at 2x base
+                    self.refill_rate = min(
+                        self.refill_rate + (target - self.refill_rate) * 0.3,
+                        self.base_refill_rate * 2.0,
+                    )
             except (TypeError, ValueError):
                 pass
             try:

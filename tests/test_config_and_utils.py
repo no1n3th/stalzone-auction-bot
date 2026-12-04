@@ -41,12 +41,12 @@ class TestArtifactsConfig:
         assert reg.base_threshold_pct("y5vw") == 50.0  # D
         assert reg.base_threshold_pct("zzzz") == 50.0  # unknown -> D fallback
         # effective threshold = tier base x liquidity matrix «Quality × Upgrade»
-        assert reg.threshold_for("ljn2", 4, 1000.0, upgrade=0) == pytest.approx(5.5)  # 5 x 1.1
-        assert reg.threshold_for("jky6", 3, 1000.0, upgrade=15) == pytest.approx(9.0)  # 10 x 0.9
-        assert reg.threshold_for("jky6", 2, 1000.0, upgrade=5) == pytest.approx(13.5)  # 10 x 1.35
-        assert reg.threshold_for("qo59", 0, 1000.0, upgrade=10) == pytest.approx(45.0)  # 18 x 2.5
-        assert reg.threshold_for("zy7y", 3, 1000.0, upgrade=13) == pytest.approx(40.5)  # 30 x 1.35
-        assert reg.threshold_for("zzzz", 4, 1000.0, upgrade=7) == pytest.approx(75.0)  # 50 x 1.5
+        assert reg.threshold_for("ljn2", 4, upgrade=0) == pytest.approx(5.5)  # 5 x 1.1
+        assert reg.threshold_for("jky6", 3, upgrade=15) == pytest.approx(9.0)  # 10 x 0.9
+        assert reg.threshold_for("jky6", 2, upgrade=5) == pytest.approx(13.5)  # 10 x 1.35
+        assert reg.threshold_for("qo59", 0, upgrade=10) == pytest.approx(45.0)  # 18 x 2.5
+        assert reg.threshold_for("zy7y", 3, upgrade=13) == pytest.approx(40.5)  # 30 x 1.35
+        assert reg.threshold_for("zzzz", 4, upgrade=7) == pytest.approx(75.0)  # 50 x 1.5
 
     def test_liquidity_matrix(self):
         lm = liquidity_multiplier
@@ -173,6 +173,14 @@ class TestLotModel:
         a = Lot(item_id="x", price=100, lot_id="1")
         b = Lot(item_id="x", price=100, lot_id="2")
         assert a.signature != b.signature
+
+    def test_f26_lot_quality_range_validation(self):
+        with pytest.raises(ValueError):
+            Lot.from_api("y5vw", {"buyoutPrice": 100, "additional": {"qlt": 99}})
+        with pytest.raises(ValueError):
+            Lot.from_api("y5vw", {"buyoutPrice": 100, "additional": {"qlt": -1}})
+        with pytest.raises(ValueError):
+            Lot(item_id="y5vw", price=100, quality=6)
 
 
 class TestTokenBucket:
@@ -320,3 +328,10 @@ async def test_container_start_applies_timezone_to_footer(tmp_path) -> None:
     finally:
         await c.stop()
         set_default_timezone("Europe/Moscow")
+
+
+async def test_f50_rate_limiter_refill_rate_cap() -> None:
+    tb = TokenBucket(capacity=400, refill_rate=5.0)
+    for _ in range(20):
+        await tb.update_from_headers({"x-ratelimit-remaining": "400"})
+    assert tb.refill_rate <= 10.0

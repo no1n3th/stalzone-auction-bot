@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import quote
 
 from pydantic import SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from scanner.pricing import LIQUID_EARNINGS_BY_QUALITY_PCT
 
 PROD_BASE_API_URL = "https://eapi.stalcraft.net"
 DEMO_BASE_API_URL = "https://dapi.stalcraft.net"
@@ -67,7 +70,9 @@ class Settings(BaseSettings):
     illiquid_default_weight: float = 6.67
     scan_batch_size: int = 8
     fee_pct: float = 5.0
-    liquid_earnings_by_quality_json: str = '{"0": 10, "1": 12, "2": 16, "3": 14, "4": 18, "5": 23}'
+    liquid_earnings_by_quality_json: str = json.dumps(
+        {str(k): int(v) for k, v in LIQUID_EARNINGS_BY_QUALITY_PCT.items()}
+    )
     min_sample_size: int = 10
     mid_low_multiplier: float = 1.01
     mid_high_multiplier: float = 0.80
@@ -171,10 +176,22 @@ class Settings(BaseSettings):
             raise ValueError(f"unsupported region: {v}")
         return v
 
+    @model_validator(mode="before")
+    @classmethod
+    def _default_monotonic_min_samples(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            has_mono = any(k.lower() == "monotonic_min_samples" for k in data)
+            if not has_mono:
+                raw_min = next(
+                    (v for k, v in data.items() if k.lower() == "min_sample_size"),
+                    10,
+                )
+                with contextlib.suppress(TypeError, ValueError):
+                    data = {**data, "monotonic_min_samples": int(raw_min)}
+        return data
+
     @model_validator(mode="after")
     def _validate_sample_vs_ring_cap(self) -> Settings:
-        if "monotonic_min_samples" not in self.model_fields_set and self.monotonic_min_samples == 0:
-            self.monotonic_min_samples = self.min_sample_size
         if self.min_sample_size > self.history_rows_per_item:
             raise ValueError(
                 f"min_sample_size ({self.min_sample_size}) cannot exceed "

@@ -78,6 +78,7 @@ class DiscordNotifier(BaseNotifier):
         session: aiohttp.ClientSession,
         dlq_factory: DLQFactory | None = None,
         template_path: Path | None = None,
+        metrics: Any = None,
     ) -> None:
         self.settings = settings
         self.session = session
@@ -101,7 +102,9 @@ class DiscordNotifier(BaseNotifier):
             self._proxy_connector_cls: Any = ProxyConnector
         except ImportError:  # aiohttp-socks not installed -> direct only
             self._proxy_connector_cls = None
-        self.rotator = ProxyRotator(settings.get_discord_proxies(), channel=self.channel)
+        self.rotator = ProxyRotator(
+            settings.get_discord_proxies(), channel=self.channel, metrics=metrics
+        )
         self._proxy_session: aiohttp.ClientSession | None = None
         if self.rotator.enabled and self._proxy_connector_cls is not None:
             self._rebuild_proxy_session()

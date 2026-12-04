@@ -405,8 +405,10 @@ async def test_f12_f13_f17_f22_f23_phase2(tmp_path: Path, monkeypatch: pytest.Mo
     with (
         patch("scanner.workers.cgroup_memory_limit_bytes", return_value=100 * 1024 * 1024),
         patch("scanner.workers.cgroup_memory_usage_bytes", return_value=50 * 1024 * 1024),
+        pytest.raises(SystemExit) as oom_exc,
     ):
         await asyncio.wait_for(oom_monitor_worker(c_oom, stop), timeout=2.0)
+    assert oom_exc.value.code == 75
     assert stop.is_set()
 
 

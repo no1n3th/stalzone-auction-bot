@@ -295,3 +295,23 @@ def test_build_items_from_zip_rejects_oversized_uncompressed_entry() -> None:
     client = StalzoneClient(s, None)  # type: ignore[arg-type]
     with pytest.raises(RuntimeError, match="uncompressed size exceeds limit"):
         client._build_items_from_zip(buf.getvalue(), {})
+
+
+async def test_f34_items_db_sync_zero_updated_logs_warning(tmp_path: Any, caplog: Any) -> None:
+    import logging
+
+    s = make_settings()
+    tree = {
+        "tree": [
+            {"path": "ru/items/artefact/thermal/KVUn.json", "type": "blob", "sha": "aaa"},
+        ]
+    }
+    session = FakeSession([FakeResp(200, tree), FakeResp(500)])
+    client = StalzoneClient(s, session)  # type: ignore[arg-type]
+    dest = tmp_path / "items_db.json"
+    with caplog.at_level(logging.WARNING):
+        cnt, new_ids = await client.sync_items_db(dest, sha_cache_path=tmp_path / "sha.json")
+    assert (cnt, new_ids) == (0, [])
+    assert any(
+        "items_db_sync_zero_updated_fallback_local" in rec.getMessage() for rec in caplog.records
+    )

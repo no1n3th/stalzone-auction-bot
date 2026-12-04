@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+from collections.abc import Callable
 from collections.abc import Set as ABSet
 from typing import Any
 
@@ -22,11 +24,15 @@ class HistoryMetaProvider:
         market_lots: dict[str, list[Lot]],
         rows_per_item: int = 50,
         use_robust_windows: bool = False,
+        market_lots_ts: dict[str, float] | None = None,
+        max_age_sec: Callable[[str], float] | float | None = None,
     ) -> None:
         self.db = db
         self.market_lots = market_lots
         self.rows_per_item = rows_per_item
         self.use_robust_windows = use_robust_windows
+        self.market_lots_ts = market_lots_ts
+        self.max_age_sec = max_age_sec
 
     async def window_avg(
         self, item_id: str, quality: int, upgrade: int, hours: int, offset_hours: int = 0
@@ -57,6 +63,17 @@ class HistoryMetaProvider:
         self, item_id: str, quality: int, upgrade: int, avg: float, below_pct: float
     ) -> int:
         """Active lots cheaper than avg*(1-below_pct/100) — from the in-memory snapshot."""
+        if self.market_lots_ts is not None and self.max_age_sec is not None:
+            ts = self.market_lots_ts.get(item_id)
+            if ts is None:
+                return 0
+            limit = (
+                float(self.max_age_sec(item_id))
+                if callable(self.max_age_sec)
+                else float(self.max_age_sec)
+            )
+            if time.monotonic() - ts > limit:
+                return 0
         threshold = avg * (1.0 - below_pct / 100.0)
         return sum(
             1

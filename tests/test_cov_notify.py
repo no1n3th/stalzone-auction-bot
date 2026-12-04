@@ -136,3 +136,45 @@ async def test_telegram_bot_lifecycle_and_polling_restart(monkeypatch: pytest.Mo
     await bot_wrapper.run_forever()
     assert calls == 2
     assert fake_aiogram_bot.session.close.await_count >= 1
+
+
+async def test_f39_proxy_rotation_metric() -> None:
+    from metrics.metrics import MetricsCollector
+    from notify.proxy_pool import ProxyRotator
+
+    m = MetricsCollector(enabled=True)
+    rot = ProxyRotator(
+        "socks5://127.0.0.1:1081,socks5://127.0.0.1:1082", channel="discord", metrics=m
+    )
+    await rot.rotate("timeout")
+    assert m.get("dpi_bypass_switches") == 1.0
+    assert b"stalzone_dpi_bypass_switches" in m.render()
+
+
+async def test_f46_telegram_polling_backoff_on_network_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    s = _settings(telegram_bot_token="tok")
+    stop = asyncio.Event()
+    bot_wrapper = TelegramBot(s, SimpleNamespace(stop_event=stop, notifiers=[], metrics=None))
+    monkeypatch.setattr(
+        bot_wrapper,
+        "_make_bot",
+        lambda: SimpleNamespace(session=SimpleNamespace(close=AsyncMock())),
+    )
+    calls = 0
+
+    async def fake_poll(_bot, **_kw):
+        nonlocal calls
+        calls += 1
+        if calls <= 3:
+            raise TelegramNetworkError(method=SendMessage(chat_id=1, text="x"), message="drop")
+        stop.set()
+
+    sleeps: list[float] = []
+    monkeypatch.setattr(
+        "notify.telegram_bot.build_dispatcher", lambda *_a: SimpleNamespace(start_polling=fake_poll)
+    )
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock(side_effect=sleeps.append))
+    await bot_wrapper.run_forever()
+    assert sleeps == [2.0, 4.0, 8.0]

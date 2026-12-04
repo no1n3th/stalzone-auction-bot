@@ -456,3 +456,55 @@ async def test_telegram_notifier_returns_false_until_bot_ready() -> None:
     bot_box[0] = FakeBot()
     assert await notifier._send_one({"renderable": "early", "chart_png": None}) is True
     assert sent == ["early"]
+
+
+async def test_f30_subscribe_rate_limit_persists_across_restart(tmp_path) -> None:
+    from aiogram.filters import CommandObject
+    from aiogram.types import Chat, User
+
+    from database.engine import Database
+
+    db = Database(f"sqlite+aiosqlite:///{(tmp_path / 'f30.db').as_posix()}", run_migrations=True)
+    await db.connect()
+    try:
+        s = make_settings()
+        answers: list[str] = []
+
+        def _make_msg(uid: int):
+            return type(
+                "M",
+                (),
+                {
+                    "chat": Chat(id=uid, type="private"),
+                    "from_user": User(id=uid, is_bot=False, first_name="U"),
+                    "answer": staticmethod(
+                        lambda text, **_kw: answers.append(text) or asyncio.sleep(0)
+                    ),
+                    "delete": staticmethod(lambda: asyncio.sleep(0)),
+                },
+            )()
+
+        dp1 = build_dispatcher(s, type("C", (), {"db": db, "notifiers": []})())
+        h1 = next(
+            h.callback for h in dp1.message.handlers if h.callback.__name__ == "cmd_subscribe"
+        )
+        for _ in range(5):
+            await h1(
+                message=_make_msg(777001), command=CommandObject(command="subscribe", args="bad")
+            )
+
+        dp2 = build_dispatcher(s, type("C", (), {"db": db, "notifiers": []})())
+        h2 = next(
+            h.callback for h in dp2.message.handlers if h.callback.__name__ == "cmd_subscribe"
+        )
+        answers.clear()
+        await h2(
+            message=_make_msg(777001), command=CommandObject(command="subscribe", args="s3cret")
+        )
+        assert (
+            answers
+            and "\u0421\u043b\u0438\u0448\u043a\u043e\u043c \u043c\u043d\u043e\u0433\u043e"
+            in answers[0]
+        )
+    finally:
+        await db.close()

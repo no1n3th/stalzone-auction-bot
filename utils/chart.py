@@ -17,6 +17,7 @@ from __future__ import annotations
 import io
 import itertools
 import math
+from collections.abc import Sequence
 from datetime import UTC, datetime
 
 import matplotlib
@@ -64,7 +65,7 @@ Y_AXIS_PAD_RATIO = 0.10
 
 
 def aggregate_price_buckets(
-    daily: list[tuple[object, float, int]],
+    daily: Sequence[tuple[object, float, int]],
 ) -> list[tuple[datetime, float, int]]:
     """Adaptively group ``(timestamp, avg_price, volume)`` rows into buckets.
 
@@ -212,21 +213,25 @@ def _as_ts(value: object) -> float | None:
     text = str(value or "").strip()
     if not text:
         return None
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=UTC)
+        return dt.timestamp()
+    except ValueError:
+        pass
     for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d"):
         try:
-            naive = datetime.strptime(text[: len(datetime.now().strftime(fmt))], fmt)
+            naive = datetime.strptime(text, fmt)
             return naive.replace(tzinfo=UTC).timestamp()
         except ValueError:
             continue
-    try:  # ISO with timezone / fractional seconds
-        return datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
-    except ValueError:
-        return None
+    return None
 
 
 def render_price_chart(
     item_label: str,
-    daily: list[tuple[object, float, int]],
+    daily: Sequence[tuple[object, float, int]],
     current_price: float | None = None,
     current_time: object | None = None,
     rarity_color: str = "#3498DB",

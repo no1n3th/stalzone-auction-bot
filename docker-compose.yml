@@ -48,6 +48,7 @@ services:
     container_name: stalzone-backup
     profiles: ["backup"]
     restart: unless-stopped
+    mem_limit: 256m
     volumes:
       - stalzone-data:/data
       - stalzone-backups:/backups

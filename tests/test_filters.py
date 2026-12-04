@@ -475,3 +475,18 @@ def test_sample_size_filter_threshold_10_vs_9() -> None:
     )
     assert flt.check(lot, ctx_9) is False
     assert flt.check(lot, ctx_10) is True
+
+
+def test_f31_profit_filter_uses_market_group_only() -> None:
+    import inspect
+
+    import scanner.filters as flt_mod
+
+    assert "engine_context" not in inspect.getsource(flt_mod)
+    ctx = make_ctx(
+        avg_cache={(2, 0): 1000.0},
+        samples={(2, 0): 10},
+        market_min={(2, 0): 700.0},
+        market_group={(2, 0): [700.0, 1200.0]},
+    )
+    assert ProfitFilter._own_level_prices(ctx, lot(price=700.0)) == [700.0, 1200.0]
