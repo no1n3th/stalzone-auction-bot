@@ -45,6 +45,7 @@ class Settings(BaseSettings):
     client_secret: SecretStr = SecretStr("")
     auth_method: Literal["secret", "token"] = "secret"
     exbo_url: str = EXBO_TOKEN_URL
+    api_demo_mode: bool = False
     api_compatibility: Literal["stalzone", "stalcraft"] = "stalzone"
     auction_lots_path_tpl: str = "/auction/{item}/lots"
     auction_history_path_tpl: str = "/auction/{item}/history"
@@ -153,6 +154,7 @@ class Settings(BaseSettings):
     artifacts_config_path: str = "config/artifacts.yaml"
     seasons_config_path: str = "config/seasons.yaml"
     config_reload_interval_sec: float = 30
+    shutdown_grace_sec: float = 45.0
 
     @field_validator("region")
     @classmethod
@@ -237,7 +239,7 @@ class Settings(BaseSettings):
 
     @property
     def is_demo_mode(self) -> bool:
-        return self.base_api_url.rstrip("/").lower() == DEMO_BASE_API_URL.lower()
+        return bool(self.api_demo_mode)
 
     def validate_api_credentials(self) -> None:
         if self.is_demo_mode:
@@ -247,8 +249,7 @@ class Settings(BaseSettings):
                 "CLIENT_ID / CLIENT_SECRET are not set: register an application "
                 "with the Stalzone API Management Telegram bot (/newapp, EXBO account), "
                 "put Client-Id and Client-Secret into .env. "
-                f"For a smoke test without registration use the demo API: "
-                f"BASE_API_URL={DEMO_BASE_API_URL} with public demo tokens."
+                "For a smoke test without registration set API_DEMO_MODE=true in .env."
             )
 
     def resolve_path(self, p: str) -> Path:

@@ -1108,7 +1108,6 @@ async def test_container_start_fails_fast_on_missing_prod_credentials(tmp_path) 
 
     s = Settings(
         _env_file=None,
-        base_api_url="https://stalcraft.net",
         client_id="",
         client_secret="",
         database_url=f"sqlite+aiosqlite:///{tmp_path / 't4.db'}",

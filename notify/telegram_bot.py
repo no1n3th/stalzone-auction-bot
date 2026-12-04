@@ -341,6 +341,10 @@ class TelegramNotifier(BaseNotifier):
                         except network_errors:
                             raise  # route problem: rotate proxy & retry below
                         except Exception as exc:
+                            from aiogram.exceptions import TelegramRetryAfter
+
+                            if isinstance(exc, TelegramRetryAfter):
+                                raise
                             # Telegram failed to fetch the remote icon (live
                             # bug: sendPhoto with an external raw.githubusercontent
                             # URL was rejected by TG servers and the whole
@@ -358,6 +362,10 @@ class TelegramNotifier(BaseNotifier):
                             except network_errors:
                                 raise  # route problem: rotate proxy & retry
                             except Exception as fallback_exc:
+                                from aiogram.exceptions import TelegramRetryAfter
+
+                                if isinstance(fallback_exc, TelegramRetryAfter):
+                                    raise
                                 log.error(
                                     "telegram_text_fallback_failed",
                                     chat_id=chat_id,
