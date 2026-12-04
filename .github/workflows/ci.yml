@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "feat/**"]
+  pull_request:
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-dev.txt
+      - name: Ruff & Black
+        run: |
+          ruff check .
+          black --check .
+      - name: Mypy strict
+        run: mypy .
+      - name: Pytest (coverage >= 85%)
+        run: pytest --cov-fail-under=85
+
+  pg16:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: stalzone
+          POSTGRES_PASSWORD: stalzone
+          POSTGRES_DB: stalzone
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd="pg_isready -U stalzone -d stalzone"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-dev.txt
+      - name: PostgreSQL 16 E2E migrations & concurrency
+        env:
+          TEST_POSTGRES_URL: postgresql+asyncpg://stalzone:stalzone@127.0.0.1:55432/stalzone
+        run: pytest -m slow -k "postgresql or pg16" --no-cov

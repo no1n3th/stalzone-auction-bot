@@ -657,10 +657,13 @@ class TestContainer:
 
         src = Path(__file__).resolve().parent.parent
         shutil.copytree(src / "config", tmp_path / "config")
-        shutil.copytree(src / "data", tmp_path / "data")
+        shutil.copytree(
+            src / "data", tmp_path / "data", ignore=shutil.ignore_patterns("dynamic_artifacts.json")
+        )
         shutil.copytree(src / "migrations", tmp_path / "migrations")
         shutil.copy(src / "alembic.ini", tmp_path / "alembic.ini")
 
+        from config.artifacts import ArtifactRegistry
         from config.settings import Settings
         from utils.container import AppContainer
 
@@ -676,7 +679,9 @@ class TestContainer:
         container = AppContainer(settings)
         await container.start(with_workers=False)
         assert container.artifacts is not None
-        assert len(container.artifacts) == 104
+        assert len(container.artifacts) == len(
+            ArtifactRegistry(tmp_path / "config" / "artifacts.yaml")
+        )
         assert container.scheduler is not None
         await container.stop()
 

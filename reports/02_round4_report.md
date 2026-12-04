@@ -1,0 +1,7 @@
+# Round 4 Completion Report (F-01 .. F-25)
+
+All 25 audit findings from PROMPT_10_OF_10.md have been implemented and verified on branch feat/round-4-10of10:
+- Phase 0 (P0): F-01 (eapi.stalcraft.net prod default + explicit API_DEMO_MODE + scripts/smoke_api.py), F-02 (.gitleaks.toml + SECURITY.md), F-03 (stop_grace_period: 60s + budgeted drain), F-05 (/metrics and /healthz HTTP server), F-06 (TelegramRetryAfter propagation in icon photo branch).
+- Phase 1 (P1): F-04 (dynamic_artifacts.json atomic persistence), F-07 (items_db 304-guard and deleted tree pruning), F-08 (orphan DLQ and old notify:* retention), F-09 (fair budget loop), F-10 (competitor_gate), F-11 (monotonic_min_samples default), F-14 (fresh first rate-limit hint), F-19 (get_history pagination), F-24 (unified robust pipeline in window_avg).
+- Phase 2 (P1/P2): F-12 (stdlib LogRecord secret masking + scan_id), F-13 (per-chat 1.05s TG pacing + Discord webhook bucket + net_attempts > 0), F-17 (migration 014_notifications_created_at), F-22 (pre_buckets single-pass chart), F-23 (OOM watchdog 3-strike restart), Prometheus histograms.
+- Phase 3-5: F-15 (config/icons.py), F-16 (startup JSON validation + settings group facades), F-18 (.github/workflows/ci.yml), F-20 (/healthz Docker healthcheck), F-21 (Hypothesis property tests), F-25 (SECURITY.md, docs/ARCHITECTURE.md, docs/RUNBOOK.md).

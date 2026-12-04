@@ -433,3 +433,46 @@ def test_f15_f16_icons_single_source_and_settings_json_validation() -> None:
     assert s_ok.scanner_group["min_sample_size"] == 10
     assert s_ok.notifications_group["chart_enabled"] is True
     assert "database_url" in s_ok.db_group
+
+
+def test_f21_hypothesis_invariants_on_pricing_and_profit_filter() -> None:
+    from hypothesis import given, settings
+    from hypothesis import strategies as st
+
+    from config.artifacts import ArtifactConfig
+    from models.lot import Lot
+    from scanner.filters import ProfitFilter, ScanContext
+    from scanner.pricing import profit_pct, profit_with_fee
+
+    @given(
+        buyout=st.integers(min_value=1, max_value=500_000_000),
+        ref=st.floats(
+            min_value=1.0, max_value=500_000_000.0, allow_nan=False, allow_infinity=False
+        ),
+        fee=st.floats(min_value=0.0, max_value=50.0, allow_nan=False, allow_infinity=False),
+    )
+    @settings(max_examples=80)
+    def _prop_profit(buyout: int, ref: float, fee: float) -> None:
+        np_val = profit_with_fee(ref, buyout, fee / 100.0)
+        pct_val = profit_pct(ref, buyout, fee / 100.0)
+        if np_val < 0:
+            assert pct_val < 0
+        elif np_val > 0:
+            assert pct_val > 0
+
+    _prop_profit()
+
+    # Sharpened lot without own stats MUST NEVER pass ProfitFilter even with huge stock avg
+    pf = ProfitFilter()
+    art = ArtifactConfig(item_id="y5vw", name="S", tier="D")
+    lot = Lot(item_id="y5vw", lot_id="1", price=100, quality=4, upgrade=5)
+    ctx = ScanContext(
+        artifact=art,
+        fee=0.05,
+        fee_pct=5.0,
+        earnings_by_quality={4: 18.0},
+        avg_cache={(4, 0): 10_000_000.0},
+        samples={(4, 0): 100, (4, 5): 0},
+        min_sample_size=10,
+    )
+    assert pf.check(lot, ctx) is False
