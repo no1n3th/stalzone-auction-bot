@@ -50,3 +50,26 @@ def test_db19_robust_avg_golden(
         assert actual is None
     else:
         assert actual == pytest.approx(expected)
+
+
+async def test_n3_container_start_discord_only(tmp_path) -> None:
+    from config.settings import Settings
+    from utils.container import AppContainer
+
+    s = Settings(
+        _env_file=None,
+        client_id="cid",
+        client_secret="csec",
+        database_url=f"sqlite+aiosqlite:///{(tmp_path / 'n3_disc.db').as_posix()}",
+        discord_webhook_url="https://discord.com",
+        telegram_bot_token="",
+        metrics_enabled=False,
+    )
+    c = AppContainer(s)
+    await c.start(with_workers=False)
+    try:
+        assert len(c.notifiers) == 1
+        assert c.notifiers[0].channel == "discord"
+        assert c.notifiers[0].item_names == c.item_names
+    finally:
+        await c.stop()
