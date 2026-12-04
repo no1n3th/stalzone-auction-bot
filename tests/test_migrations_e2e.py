@@ -12,23 +12,37 @@ from alembic.autogenerate import compare_metadata
 from alembic.config import Config
 from alembic.runtime.migration import MigrationContext
 from sqlalchemy import create_engine, inspect, text
+from sqlalchemy.ext.asyncio import create_async_engine
 
 from database.orm import Base
+
+
+def _compare_sync(conn) -> list:
+    mc = MigrationContext.configure(
+        conn,
+        opts={
+            "target_metadata": Base.metadata,
+            "compare_type": True,
+            "compare_server_default": True,
+        },
+    )
+    return compare_metadata(mc, Base.metadata)
+
+
+async def _strict_schema_diffs_async(async_url: str) -> list:
+    eng = create_async_engine(async_url)
+    try:
+        async with eng.connect() as conn:
+            return await conn.run_sync(_compare_sync)
+    finally:
+        await eng.dispose()
 
 
 def _strict_schema_diffs(sync_url: str) -> list:
     eng = create_engine(sync_url)
     try:
         with eng.connect() as conn:
-            mc = MigrationContext.configure(
-                conn,
-                opts={
-                    "target_metadata": Base.metadata,
-                    "compare_type": True,
-                    "compare_server_default": True,
-                },
-            )
-            return compare_metadata(mc, Base.metadata)
+            return _compare_sync(conn)
     finally:
         eng.dispose()
 
@@ -131,8 +145,7 @@ async def test_alembic_migrations_postgresql16() -> None:
     cfg = Config("alembic.ini")
     cfg.set_main_option("sqlalchemy.url", pg_url)
     await asyncio.to_thread(command.upgrade, cfg, "head")
-    sync_pg = pg_url.replace("postgresql+asyncpg://", "postgresql://")
-    assert _strict_schema_diffs(sync_pg) == []
+    assert await _strict_schema_diffs_async(pg_url) == []
 
 
 @pytest.mark.slow

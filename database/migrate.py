@@ -3,20 +3,24 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import sys
 
 from alembic import command
-from sqlalchemy import create_engine
+from sqlalchemy.ext.asyncio import create_async_engine
 
 from config.settings import get_settings
 from database.engine import Database, normalize_dsn
 from migrations.preflight import check_history_constraints
 
 
-def _sync_dsn(async_dsn: str) -> str:
-    return async_dsn.replace("sqlite+aiosqlite://", "sqlite://").replace(
-        "postgresql+asyncpg://", "postgresql://"
-    )
+async def _run_preflight(async_dsn: str) -> dict[str, int]:
+    eng = create_async_engine(async_dsn)
+    try:
+        async with eng.connect() as conn:
+            return await conn.run_sync(check_history_constraints)
+    finally:
+        await eng.dispose()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -29,12 +33,7 @@ def main(argv: list[str] | None = None) -> int:
     cfg = Database._alembic_config(dsn)
 
     if args.action == "preflight":
-        eng = create_engine(_sync_dsn(dsn))
-        try:
-            with eng.connect() as conn:
-                violations = check_history_constraints(conn)
-        finally:
-            eng.dispose()
+        violations = asyncio.run(_run_preflight(dsn))
         return 1 if violations else 0
 
     if args.action == "check":

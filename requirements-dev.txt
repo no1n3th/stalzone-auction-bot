@@ -13,3 +13,4 @@ types-aiofiles
 pip-tools>=7.4
 pre-commit>=3.7
 uv>=0.5
+psycopg[binary]>=3.2
