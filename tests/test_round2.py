@@ -472,8 +472,15 @@ def test_n7_b4_b5_supply_chain_and_docker_configs() -> None:
     assert 'ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]' in df
     ep = Path("docker/entrypoint.sh").read_text(encoding="utf-8")
     assert "DB_PASSWORD_FILE" in ep and "exec python main.py" in ep
-    pc = Path(".pre-commit-config.yaml").read_text(encoding="utf-8")
-    assert "astral-sh/ruff-pre-commit" in pc and "psf/black" in pc
+    import re
+
+    import yaml
+
+    pc_doc = yaml.safe_load(Path(".pre-commit-config.yaml").read_text(encoding="utf-8"))
+    remote_repos = [r["repo"] for r in pc_doc["repos"] if r["repo"] != "local"]
+    assert all(re.fullmatch(r"https://github\.com/[\w.-]+/[\w.-]+", u) for u in remote_repos)
+    hook_ids = [h["id"] for r in pc_doc["repos"] for h in r["hooks"]]
+    assert "ruff-format" not in hook_ids and "black" in hook_ids
 
 
 async def test_r11_n11_b2_b6_db13_n2_a1_regressions(tmp_path) -> None:
