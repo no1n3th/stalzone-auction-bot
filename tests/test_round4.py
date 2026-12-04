@@ -72,14 +72,16 @@ async def test_f06_telegram_icon_photo_retry_after_propagates_and_recovers(
         async def send_photo(self, chat_id: int, **_kw):
             nonlocal calls
             calls += 1
-            raise TelegramRetryAfter(
-                method=SendPhoto(chat_id=chat_id, photo="x"), message="flood", retry_after=0.05
-            )
+            if calls == 1:
+                raise TelegramRetryAfter(
+                    method=SendPhoto(chat_id=chat_id, photo="x"), message="flood", retry_after=0.05
+                )
+            raise RuntimeError("tg cannot fetch url")
 
         async def send_message(self, chat_id: int, text: str, **_kw):
             nonlocal calls
             calls += 1
-            if calls == 2:
+            if calls == 3:
                 raise TelegramRetryAfter(
                     method=SendMessage(chat_id=chat_id, text=text),
                     message="flood",
@@ -98,4 +100,4 @@ async def test_f06_telegram_icon_photo_retry_after_propagates_and_recovers(
     }
     ok = await tn._send_one({"renderable": card, "chart_png": None})
     assert ok is True
-    assert calls == 3
+    assert calls == 4

@@ -318,7 +318,7 @@ class TelegramNotifier(BaseNotifier):
             else await self.targets()
         )
         for chat_id in target_chats:
-            attempts_left = 3  # initial + retries on transient flood errors
+            attempts_left = 4  # initial + retries on transient flood errors
             net_attempts = max(1, len(self.rotator.proxies)) if self.rotator.enabled else 1
             while True:
                 await self.throttle.acquire()
