@@ -84,6 +84,10 @@ class AppContainer:
         self.started_at = time.time()
 
         self.artifacts = ArtifactRegistry(s.resolve_path(s.artifacts_config_path))
+        dyn_path = s.resolve_path(
+            getattr(s, "dynamic_artifacts_path", "data/dynamic_artifacts.json")
+        )
+        self.artifacts.load_dynamic(dyn_path)
         self.seasons_registry = SeasonRegistry(s.resolve_path(s.seasons_config_path))
         self.seasons = SeasonEngine(
             self.seasons_registry,
@@ -92,7 +96,22 @@ class AppContainer:
             dip_buy_pct=s.season_dip_buy_pct,
             fast_adapt_weight=s.fast_adapt_weight,
         )
-        self.item_names = load_items_db_cache(s.resolve_path(s.items_db_path))
+        full_items_db = load_items_db_full(s.resolve_path(s.items_db_path))
+        self.item_names = {
+            iid: str(m.get("name") or iid) for iid, m in full_items_db.items()
+        } or load_items_db_cache(s.resolve_path(s.items_db_path))
+        if s.auto_track_new_items and full_items_db:
+            from config.artifacts import ArtifactConfig
+
+            if any(
+                self.artifacts.add(
+                    ArtifactConfig(item_id=iid, name=str(m.get("name") or iid), category="illiquid")
+                )
+                for iid, m in full_items_db.items()
+                if "artefact" in str(m.get("category") or "").split("/")
+                and self.artifacts.get(iid) is None
+            ):
+                self.artifacts.dump_dynamic(dyn_path)
         # icons come from the full items db (name/category/icon_url per id)
         self.item_icons = {
             iid: (str(meta.get("icon_path") or "") or str(meta.get("icon_url") or ""))
@@ -244,7 +263,9 @@ class AppContainer:
 
         async def acquire_budget() -> bool:
             assert self.rate_limiter is not None
-            ok = self.rate_limiter.has_headroom(reserve=20.0)
+            ok = self.rate_limiter.has_headroom(
+                reserve=float(getattr(s, "scan_budget_reserve", 20.0))
+            )
             if not ok:
                 self.metrics.inc("scheduler_deferred")
             return ok

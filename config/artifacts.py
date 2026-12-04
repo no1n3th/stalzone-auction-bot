@@ -17,8 +17,10 @@ Liquidity tier system (5 tiers: S, A, B, C, D + fallback):
 
 from __future__ import annotations
 
+import json
 import os
 import re
+import tempfile
 from pathlib import Path
 from typing import Literal
 
@@ -204,6 +206,46 @@ class ArtifactsFile(BaseModel):
             return {str(k).strip().upper(): val for k, val in v.items()}
         return v
 
+    def dump_dynamic(self, path: Path) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = [art.model_dump(mode="json") for art in self._dynamic.values()]
+        text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+        fd, tmp_name = tempfile.mkstemp(
+            dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp"
+        )
+        tmp_path = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(text)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp_path, path)
+        finally:
+            if tmp_path.exists():
+                try:
+                    tmp_path.unlink()
+                except OSError:
+                    pass
+
+    def load_dynamic(self, path: Path) -> int:
+        if not path.exists():
+            return 0
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return 0
+        if not isinstance(raw, list):
+            return 0
+        loaded = 0
+        for entry in raw:
+            if isinstance(entry, dict):
+                try:
+                    if self.add(ArtifactConfig.model_validate(entry)):
+                        loaded += 1
+                except Exception:
+                    continue
+        return loaded
+
     @property
     def liquid(self) -> list[ArtifactConfig]:
         return [a for a in self.artifacts if a.effective_category() == "liquid"]
@@ -330,6 +372,46 @@ class ArtifactRegistry:
             return False
         self._by_id[item_id] = cur.model_copy(update={"icon_category": sub})
         return True
+
+    def dump_dynamic(self, path: Path) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = [art.model_dump(mode="json") for art in self._dynamic.values()]
+        text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+        fd, tmp_name = tempfile.mkstemp(
+            dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp"
+        )
+        tmp_path = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(text)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp_path, path)
+        finally:
+            if tmp_path.exists():
+                try:
+                    tmp_path.unlink()
+                except OSError:
+                    pass
+
+    def load_dynamic(self, path: Path) -> int:
+        if not path.exists():
+            return 0
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return 0
+        if not isinstance(raw, list):
+            return 0
+        loaded = 0
+        for entry in raw:
+            if isinstance(entry, dict):
+                try:
+                    if self.add(ArtifactConfig.model_validate(entry)):
+                        loaded += 1
+                except Exception:
+                    continue
+        return loaded
 
     @property
     def liquid(self) -> list[ArtifactConfig]:

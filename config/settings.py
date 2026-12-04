@@ -58,6 +58,8 @@ class Settings(BaseSettings):
     # --- Rate limiting ---
     rate_limit_capacity: int = 400
     rate_limit_window_sec: int = 60
+    scan_budget_reserve: float = 20.0
+    history_budget_reserve: float = 10.0
 
     # --- Scanner ---
     liquid_interval_sec: int = 60
@@ -154,6 +156,7 @@ class Settings(BaseSettings):
     metrics_http_port: int = 9100
     items_db_refresh_hours: int = 24
     items_db_path: str = "data/items_db.json"
+    dynamic_artifacts_path: str = "data/dynamic_artifacts.json"
     items_db_sha_cache_path: str = "data/items_db_sha.json"
     artifacts_config_path: str = "config/artifacts.yaml"
     seasons_config_path: str = "config/seasons.yaml"

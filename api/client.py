@@ -484,7 +484,7 @@ class StalzoneClient:
         not_modified = False
         try:
             headers = {"Accept": "application/vnd.github+json"}
-            if old_etag:
+            if old_etag and cached_db:
                 headers["If-None-Match"] = old_etag
             async with self.session.get(
                 GITHUB_TREE_API,
@@ -563,6 +563,10 @@ class StalzoneClient:
         else:
             updated = await self._download_changed_items(downloads, cached_db, artefact_icons)
 
+        tree_ids = {k.split("\x00", 1)[0] for k in new_sha}
+        if tree_ids and updated >= len(downloads):
+            for stale in [i for i in list(cached_db) if i not in tree_ids]:
+                cached_db.pop(stale, None)
         dest.parent.mkdir(parents=True, exist_ok=True)
         for item_id, icon_path in artefact_icons.items():
             raw_entry = cached_db.get(item_id)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -136,3 +137,145 @@ async def test_f05_metrics_and_healthz_http_endpoints(tmp_path: Path) -> None:
                 assert doc["ok"] is True
     finally:
         await c.stop()
+
+
+async def test_f04_f07_f08_f09_phase1_part1(tmp_path: Path) -> None:
+    import json
+    from datetime import UTC, datetime, timedelta
+
+    from api.client import StalzoneClient
+    from config.artifacts import ArtifactRegistry
+    from config.settings import Settings
+    from database.engine import Database
+    from database.repositories.misc import DLQRepository, MetaStateRepository
+    from scanner.workers import _hot_register_new_items
+
+    # F-04: dump_dynamic / load_dynamic persistence across restart
+    art_yaml = tmp_path / "artifacts.yaml"
+    dyn_json = tmp_path / "dynamic_artifacts.json"
+    art_yaml.write_text(
+        'artifacts:\n  - {item_id: "y5vw", name: "Скорлупа", tier: "D"}\n', encoding="utf-8"
+    )
+    items_json = tmp_path / "items_db.json"
+    items_json.write_text(
+        json.dumps({"dyn_art": {"name": "Динамический", "category": "artefact/thermal"}}),
+        encoding="utf-8",
+    )
+    reg = ArtifactRegistry(art_yaml)
+    s = Settings(
+        _env_file=None,
+        database_url="sqlite+aiosqlite:///:memory:",
+        items_db_path=str(items_json),
+        dynamic_artifacts_path=str(dyn_json),
+    )
+    c = SimpleNamespace(
+        settings=s,
+        artifacts=reg,
+        item_names={"dyn_art": "Динамический"},
+        scheduler=None,
+        scanner=None,
+    )
+    _hot_register_new_items(c, ["dyn_art"])
+    assert dyn_json.is_file()
+
+    reg_restarted = ArtifactRegistry(art_yaml)
+    assert reg_restarted.get("dyn_art") is None
+    assert reg_restarted.load_dynamic(dyn_json) == 1
+    assert reg_restarted.get("dyn_art") is not None
+
+    # F-07: (a) 304 ignored when cached_db is empty; (b) deleted tree item pruned from cache
+    dest = tmp_path / "sync_items.json"
+    sha_f = tmp_path / "sync_sha.json"
+    etag_f = sha_f.with_suffix(".etag")
+    etag_f.write_text('"stale-etag"', encoding="utf-8")
+
+    class FakeResp:
+        def __init__(self, status: int, body=None, headers=None):
+            self.status = status
+            self._body = body
+            self.headers = headers or {}
+
+        def raise_for_status(self):
+            if self.status >= 400:
+                raise RuntimeError(f"http {self.status}")
+
+        async def json(self, **_kw):
+            return self._body
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+    seen_headers: list[dict] = []
+
+    class FakeSess:
+        def __init__(self, resps):
+            self._resps = list(resps)
+
+        def get(self, url, headers=None, **_kw):
+            seen_headers.append(dict(headers or {}))
+            if url.endswith(".zip"):
+                return FakeResp(404)
+            return self._resps.pop(0)
+
+    tree_1 = {
+        "truncated": False,
+        "tree": [
+            {"type": "blob", "path": "ru/items/artefact/thermal/a1.json", "sha": "s1"},
+            {"type": "blob", "path": "ru/items/artefact/thermal/a2.json", "sha": "s2"},
+        ],
+    }
+    sess1 = FakeSess(
+        [
+            FakeResp(200, tree_1, {"ETag": '"e2"'}),
+            FakeResp(200, {"name": {"lines": {"ru": "A1"}}}),
+            FakeResp(200, {"name": {"lines": {"ru": "A2"}}}),
+        ]
+    )
+    cli1 = StalzoneClient(s, sess1)  # type: ignore[arg-type]
+    cnt1, new1 = await cli1.sync_items_db(dest, sha_cache_path=sha_f)
+    assert "If-None-Match" not in seen_headers[0]
+    assert cnt1 == 2 and sorted(new1) == ["a1", "a2"]
+
+    # Now a2 is removed from GitHub tree -> pruned from cached_db
+    tree_2 = {
+        "truncated": False,
+        "tree": [{"type": "blob", "path": "ru/items/artefact/thermal/a1.json", "sha": "s1"}],
+    }
+    sess2 = FakeSess([FakeResp(200, tree_2, {"ETag": '"e3"'})])
+    cli2 = StalzoneClient(s, sess2)  # type: ignore[arg-type]
+    cnt2, _ = await cli2.sync_items_db(dest, sha_cache_path=sha_f)
+    assert cnt2 == 1
+    assert set(json.loads(dest.read_text(encoding="utf-8"))) == {"a1"}
+
+    # F-08: orphan DLQ pending & old notify:* meta_state pruning
+    db = Database(f"sqlite+aiosqlite:///{(tmp_path / 'f08.db').as_posix()}", run_migrations=True)
+    await db.connect()
+    try:
+        from sqlalchemy import update
+
+        from database.orm import DLQRow, MetaStateRow
+
+        async with db.session(write=True) as ses:
+            dlq = DLQRepository(ses)
+            r_tg = await dlq.add("telegram", {"x": 1})
+            r_dc = await dlq.add("discord", {"x": 2})
+            old_ts = datetime.now(UTC) - timedelta(days=10)
+            await ses.execute(
+                update(DLQRow).where(DLQRow.id.in_([r_tg.id, r_dc.id])).values(created_at=old_ts)
+            )
+            pruned_orphan = await dlq.prune_orphan_pending(["discord"], older_than_days=7)
+            assert pruned_orphan == 1
+            assert await dlq.count_pending() == 1
+            assert await dlq.count_dead() == 1
+
+            ms = MetaStateRepository(ses)
+            await ms.set("notify:dump:y5vw:4:0", "old")
+            await ms.set("invalid:y5vw:4:0", "keep")
+            await ses.execute(update(MetaStateRow).values(updated_at=old_ts))
+            assert await ms.prune_prefix_older_than("notify:", older_than_minutes=360) == 1
+            assert await ms.get("invalid:y5vw:4:0") == "keep"
+    finally:
+        await db.close()

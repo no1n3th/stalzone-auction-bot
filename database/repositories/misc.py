@@ -224,6 +224,27 @@ class DLQRepository:
         )
         return int(getattr(res, "rowcount", 0) or 0)
 
+    async def prune_orphan_pending(
+        self, active_channels: Sequence[str], older_than_days: int = 7
+    ) -> int:
+        cutoff = _utcnow() - timedelta(days=older_than_days)
+        active = list(active_channels)
+        conds = [DLQRow.done.is_(False), DLQRow.status == "pending", DLQRow.created_at < cutoff]
+        if active:
+            conds.append(~DLQRow.channel.in_(active))
+        res = await self.session.execute(
+            update(DLQRow)
+            .where(*conds)
+            .values(
+                status="dead",
+                done=True,
+                locked_until=None,
+                dead_at=_utcnow(),
+                last_error="channel_disabled_retention",
+            )
+        )
+        return int(getattr(res, "rowcount", 0) or 0)
+
     async def cleanup_dead(self, older_than_days: int = 14) -> int:
         cutoff = _utcnow() - timedelta(days=older_than_days)
         res = await self.session.execute(
@@ -270,6 +291,15 @@ class MetaStateRepository:
 
     async def delete(self, key: str) -> None:
         await self.session.execute(delete(MetaStateRow).where(MetaStateRow.key == key))
+
+    async def prune_prefix_older_than(self, prefix: str, older_than_minutes: int) -> int:
+        cutoff = _utcnow() - timedelta(minutes=older_than_minutes)
+        res = await self.session.execute(
+            delete(MetaStateRow).where(
+                MetaStateRow.key.like(f"{prefix}%"), MetaStateRow.updated_at < cutoff
+            )
+        )
+        return int(getattr(res, "rowcount", 0) or 0)
 
     async def invalidated_keys(self, prefix: str = "invalid:") -> ABSet[str]:
         rows = await self.session.scalars(
