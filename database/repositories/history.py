@@ -128,27 +128,15 @@ def validate_history_row(
     price: float,
     amount: int,
     created_at: datetime | None,
-) -> tuple[bool, float]:
-    """Validate numeric/date bounds and round fractional prices to whole roubles (DB-18)."""
+) -> bool:
+    """Validate numeric/date bounds before DB insert (DB-03c; no price rounding)."""
     if not item_id or len(item_id) > 32:
-        return False, 0.0
+        return False
     if not (0 <= quality <= 5) or not (0 <= upgrade <= 15):
-        return False, 0.0
+        return False
     if not math.isfinite(price) or price <= 0 or price > 10_000_000_000:
-        return False, 0.0
-    if amount < 1 or created_at is None:
-        return False, 0.0
-    rounded_price = float(round(price))
-    if rounded_price <= 0:
-        return False, 0.0
-    if not math.isclose(price, rounded_price, rel_tol=0.0, abs_tol=1e-6):
-        log.debug(
-            "history_row_fractional_price_rounded",
-            item_id=item_id,
-            raw=price,
-            rounded=rounded_price,
-        )
-    return True, rounded_price
+        return False
+    return not (amount < 1 or created_at is None)
 
 
 def _dialect_insert(session: AsyncSession) -> Any:
@@ -224,8 +212,7 @@ class HistoryRepository:
             except (KeyError, TypeError, ValueError):
                 self._inc_invalid()
                 continue
-            ok, clean_price = validate_history_row(item_id, quality, upgrade, price, amount, dt)
-            if not ok:
+            if not validate_history_row(item_id, quality, upgrade, price, amount, dt):
                 self._inc_invalid()
                 continue
             by_item.setdefault(item_id, []).append(
@@ -233,7 +220,7 @@ class HistoryRepository:
                     "item_id": item_id,
                     "quality": quality,
                     "upgrade": upgrade,
-                    "price": clean_price,
+                    "price": price,
                     "amount": max(1, amount),
                     "source": str(r.get("source", "history")),
                     "created_at": dt,
@@ -360,8 +347,7 @@ class HistoryRepository:
             except (KeyError, TypeError, ValueError):
                 self._inc_invalid()
                 continue
-            ok, clean_price = validate_history_row(item_id, quality, upgrade, price, amount, dt)
-            if not ok:
+            if not validate_history_row(item_id, quality, upgrade, price, amount, dt):
                 self._inc_invalid()
                 continue
             tiers.add((item_id, quality, upgrade))
@@ -370,7 +356,7 @@ class HistoryRepository:
                     "item_id": item_id,
                     "quality": quality,
                     "upgrade": upgrade,
-                    "price": clean_price,
+                    "price": price,
                     "amount": max(1, amount),
                     "source": str(r.get("source", "history")),
                     "created_at": dt,
