@@ -353,3 +353,28 @@ async def test_n10_db06_writers_use_write_flag_and_batched_retention(tmp_path) -
         assert len(flags) >= 6 and all(flags)
     finally:
         await db.close()
+
+
+async def test_db09_robust_windows_flag_off_vs_on(session) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from config.settings import Settings
+    from database.repositories.history import HistoryRepository
+
+    s = Settings(_env_file=None, database_url="sqlite+aiosqlite:///:memory:")
+    assert s.analytics_use_robust_windows is False
+
+    repo = HistoryRepository(session)
+    now = datetime.now(UTC)
+    for i, (p, amt) in enumerate([(100.0, 2), (105.0, 1), (95.0, 1), (5000.0, 1)]):
+        await repo.add_sale("r_win", 4, 0, p, amount=amt, created_at=now - timedelta(minutes=i + 1))
+
+    # Flag OFF -> legacy SQL avg includes 5000x outlier
+    avg_off = await repo.window_avg("r_win", 4, 0, hours=24, use_robust=False)
+    assert avg_off is not None and avg_off > 1000.0
+
+    # Flag ON -> outlier clipped, weighted avg by amount: (100*2 + 105*1 + 95*1) / 4 = 100.0
+    avg_on = await repo.window_avg("r_win", 4, 0, hours=24, use_robust=True)
+    assert avg_on == pytest.approx(100.0)
+    spread_on = await repo.window_spread_pct("r_win", 4, 0, hours=24, use_robust=True)
+    assert spread_on == pytest.approx(10.0)

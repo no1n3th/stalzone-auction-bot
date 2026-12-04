@@ -75,6 +75,7 @@ class Settings(BaseSettings):
     history_retention_days: int = 90
     history_sync_interval_sec: float = 900
     monotonic_min_samples: int = 0
+    analytics_use_robust_windows: bool = False
 
     # --- Meta analytics ---
     meta_monitor_enabled: bool = False

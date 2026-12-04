@@ -221,7 +221,10 @@ async def meta_monitor_worker(container: Any, stop: asyncio.Event) -> None:
         fast_adapt_weight=settings.fast_adapt_weight,
     )
     provider = HistoryMetaProvider(
-        container.db, container.scanner.market_lots, rows_per_item=settings.history_rows_per_item
+        container.db,
+        container.scanner.market_lots,
+        rows_per_item=settings.history_rows_per_item,
+        use_robust_windows=getattr(settings, "analytics_use_robust_windows", False),
     )
     store = _ConfigSeasonStateStore(container.db)
     while not stop.is_set():

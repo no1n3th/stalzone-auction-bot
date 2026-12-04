@@ -139,7 +139,11 @@ class AppContainer:
         if self.db.session_factory is not None:
             self.analytics = AnalyticsEngine(self.db.session_factory)
 
-        preseason = HistoryPreseasonAvgProvider(self.db, rows_per_item=s.history_rows_per_item)
+        preseason = HistoryPreseasonAvgProvider(
+            self.db,
+            rows_per_item=s.history_rows_per_item,
+            use_robust_windows=s.analytics_use_robust_windows,
+        )
         self.scanner = AuctionScanner(
             settings=s,
             db=self.db,

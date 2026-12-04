@@ -52,6 +52,15 @@ def _is_outlier(price: float, median: float) -> bool:
     return price > OUTLIER_HIGH_MULT * median or price < OUTLIER_LOW_MULT * median
 
 
+def _clip_gross_outliers(pairs: list[tuple[float, int]]) -> list[tuple[float, int]]:
+    """Shared first-pass lower-median outlier filter (0.25x..2.5x)."""
+    if len(pairs) <= 1:
+        return list(pairs)
+    vals = sorted(p for p, _ in pairs)
+    med_lo = vals[(len(vals) - 1) // 2]
+    return [pa for pa in pairs if not _is_outlier(pa[0], med_lo)] or list(pairs)
+
+
 def _robust_avg(prices: list[float], amounts: list[int] | None = None) -> float | None:
     """Outlier-resistant average price for one ``(item, quality, upgrade)`` group.
 
@@ -70,9 +79,7 @@ def _robust_avg(prices: list[float], amounts: list[int] | None = None) -> float 
     pairs = [(float(p), max(1, int(a))) for p, a in zip(prices, amounts, strict=True)]
     if n == 1:
         return pairs[0][0]
-    vals = sorted(p for p, _ in pairs)
-    med_lo = vals[(len(vals) - 1) // 2]
-    pairs = [pa for pa in pairs if not _is_outlier(pa[0], med_lo)] or pairs
+    pairs = _clip_gross_outliers(pairs)
     vals = sorted(p for p, _ in pairs)
     med = _percentile(vals, 0.5)
     if n <= 3:
@@ -468,11 +475,28 @@ class HistoryRepository:
         upgrade: int,
         hours: int,
         offset_hours: int = 0,
+        use_robust: bool = False,
     ) -> float | None:
         """Avg over [now-offset-hours, now-offset] window."""
         now = datetime.now(UTC)
         end = now - timedelta(hours=offset_hours)
         start = end - timedelta(hours=hours)
+        if use_robust:
+            rows = (
+                await self.session.execute(
+                    select(AuctionHistoryRow.price, AuctionHistoryRow.amount).where(
+                        AuctionHistoryRow.item_id == item_id,
+                        AuctionHistoryRow.quality == quality,
+                        AuctionHistoryRow.upgrade == upgrade,
+                        AuctionHistoryRow.created_at >= start,
+                        AuctionHistoryRow.created_at < end,
+                    )
+                )
+            ).all()
+            if not rows:
+                return None
+            pairs = _clip_gross_outliers([(float(p), max(1, int(a or 1))) for p, a in rows])
+            return float(_wavg(pairs))
         value = await self.session.scalar(
             select(func.avg(AuctionHistoryRow.price)).where(
                 AuctionHistoryRow.item_id == item_id,
@@ -504,11 +528,30 @@ class HistoryRepository:
         )
 
     async def window_spread_pct(
-        self, item_id: str, quality: int, upgrade: int, hours: int
+        self, item_id: str, quality: int, upgrade: int, hours: int, use_robust: bool = False
     ) -> float | None:
         """(max-min)/avg * 100 over the last `hours` — stabilization check."""
         now = datetime.now(UTC)
         start = now - timedelta(hours=hours)
+        if use_robust:
+            rows = (
+                await self.session.execute(
+                    select(AuctionHistoryRow.price, AuctionHistoryRow.amount).where(
+                        AuctionHistoryRow.item_id == item_id,
+                        AuctionHistoryRow.quality == quality,
+                        AuctionHistoryRow.upgrade == upgrade,
+                        AuctionHistoryRow.created_at >= start,
+                    )
+                )
+            ).all()
+            if not rows:
+                return None
+            pairs = _clip_gross_outliers([(float(p), max(1, int(a or 1))) for p, a in rows])
+            avg = _wavg(pairs)
+            if avg <= 0:
+                return None
+            prices = [p for p, _ in pairs]
+            return (max(prices) - min(prices)) / avg * 100.0
         row = (
             await self.session.execute(
                 select(

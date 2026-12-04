@@ -9,6 +9,7 @@ from database.engine import Database
 from database.repositories.history import HistoryRepository
 from database.repositories.misc import MetaStateRepository
 from models.lot import Lot
+from scanner.pricing import LIQUID_EARNINGS_BY_QUALITY_PCT
 
 
 def _db_write_session(db: Any) -> Any:
@@ -16,9 +17,6 @@ def _db_write_session(db: Any) -> Any:
         return db.session(write=True)
     except TypeError:
         return db.session()
-
-
-from scanner.pricing import LIQUID_EARNINGS_BY_QUALITY_PCT
 
 
 class HistoryMetaProvider:
@@ -29,17 +27,21 @@ class HistoryMetaProvider:
         db: Database,
         market_lots: dict[str, list[Lot]],
         rows_per_item: int = 50,
+        use_robust_windows: bool = False,
     ) -> None:
         self.db = db
         self.market_lots = market_lots
         self.rows_per_item = rows_per_item
+        self.use_robust_windows = use_robust_windows
 
     async def window_avg(
         self, item_id: str, quality: int, upgrade: int, hours: int, offset_hours: int = 0
     ) -> float | None:
         async with self.db.session() as session:
             repo = HistoryRepository(session, rows_per_item=self.rows_per_item)
-            return await repo.window_avg(item_id, quality, upgrade, hours, offset_hours)
+            return await repo.window_avg(
+                item_id, quality, upgrade, hours, offset_hours, use_robust=self.use_robust_windows
+            )
 
     async def window_count(
         self, item_id: str, quality: int, upgrade: int, hours: int, offset_hours: int = 0
@@ -53,7 +55,9 @@ class HistoryMetaProvider:
     ) -> float | None:
         async with self.db.session() as session:
             repo = HistoryRepository(session, rows_per_item=self.rows_per_item)
-            return await repo.window_spread_pct(item_id, quality, upgrade, hours)
+            return await repo.window_spread_pct(
+                item_id, quality, upgrade, hours, use_robust=self.use_robust_windows
+            )
 
     def cheap_lots_count(
         self, item_id: str, quality: int, upgrade: int, avg: float, below_pct: float
@@ -91,9 +95,12 @@ class DbMetaStateStore:
 class HistoryPreseasonAvgProvider:
     """Avg price before the current season started (for dip-buy signals)."""
 
-    def __init__(self, db: Database, rows_per_item: int = 50) -> None:
+    def __init__(
+        self, db: Database, rows_per_item: int = 50, use_robust_windows: bool = False
+    ) -> None:
         self.db = db
         self.rows_per_item = rows_per_item
+        self.use_robust_windows = use_robust_windows
 
     async def avg_before(
         self, item_id: str, quality: int, upgrade: int, hours_back: int, season_hours: int
@@ -101,7 +108,12 @@ class HistoryPreseasonAvgProvider:
         async with self.db.session() as session:
             repo = HistoryRepository(session, rows_per_item=self.rows_per_item)
             return await repo.window_avg(
-                item_id, quality, upgrade, hours=hours_back, offset_hours=season_hours
+                item_id,
+                quality,
+                upgrade,
+                hours=hours_back,
+                offset_hours=season_hours,
+                use_robust=self.use_robust_windows,
             )
 
 
