@@ -75,6 +75,14 @@ class Lot(BaseModel):
     def _positive_amount(cls, v: int) -> int:
         return max(1, int(v))
 
+    @field_validator("quality")
+    @classmethod
+    def _quality_range(cls, v: int) -> int:
+        q = int(v)
+        if not (0 <= q <= 5):
+            raise ValueError(f"quality must be in 0..5, got {q}")
+        return q
+
     @property
     def unit_price(self) -> float:
         return self.price / self.amount

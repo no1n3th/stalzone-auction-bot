@@ -89,6 +89,7 @@ class AuctionScanner:
         self.preseason_provider = preseason_provider
         self.filters = default_chain()
         self.market_lots: dict[str, list[Lot]] = {}
+        self._market_lots_ts: dict[str, float] = {}
         self._market_snap_sig: dict[str, tuple[tuple[float, float, float, int], ...]] = (
             {}
         )  # shared with meta worker
@@ -164,6 +165,8 @@ class AuctionScanner:
         try:
             raw_lots = await self.client.get_lots(item_id, limit=self.settings.scan_limit)
         except Exception as exc:
+            self.market_lots[item_id] = []
+            self._market_lots_ts.pop(item_id, None)
             self.metrics.inc("lots_fetch_failed")
             log.warning("lots_fetch_failed", item_id=item_id, error=str(exc))
             return False
@@ -192,6 +195,7 @@ class AuctionScanner:
                         self.metrics.inc("lot_upgrade_inferred_from_title")
             lots.append(lot)
         self.market_lots[item_id] = lots
+        self._market_lots_ts[item_id] = time.monotonic()
 
         # group market minimums per (quality, upgrade) + all live prices
         market_min: dict[tuple[int, int], float] = {}

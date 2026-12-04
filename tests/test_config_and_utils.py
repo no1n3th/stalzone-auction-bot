@@ -174,6 +174,14 @@ class TestLotModel:
         b = Lot(item_id="x", price=100, lot_id="2")
         assert a.signature != b.signature
 
+    def test_f26_lot_quality_range_validation(self):
+        with pytest.raises(ValueError):
+            Lot.from_api("y5vw", {"buyoutPrice": 100, "additional": {"qlt": 99}})
+        with pytest.raises(ValueError):
+            Lot.from_api("y5vw", {"buyoutPrice": 100, "additional": {"qlt": -1}})
+        with pytest.raises(ValueError):
+            Lot(item_id="y5vw", price=100, quality=6)
+
 
 class TestTokenBucket:
     async def test_try_acquire(self):

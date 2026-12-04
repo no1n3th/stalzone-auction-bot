@@ -225,11 +225,25 @@ async def meta_monitor_worker(container: Any, stop: asyncio.Event) -> None:
         meta_enter_surge_pct=settings.meta_enter_surge_pct,
         fast_adapt_weight=settings.fast_adapt_weight,
     )
+
+    def _max_snapshot_age(item_id: str) -> float:
+        sched = getattr(container, "scheduler", None)
+        if sched is not None and hasattr(sched, "effective_interval"):
+            return max(60.0, float(sched.effective_interval(item_id)) * 2.0)
+        return max(
+            120.0,
+            float(settings.liquid_interval_sec)
+            * float(settings.illiquid_interval_multiplier)
+            * 2.0,
+        )
+
     provider = HistoryMetaProvider(
         container.db,
         container.scanner.market_lots,
         rows_per_item=settings.history_rows_per_item,
         use_robust_windows=getattr(settings, "analytics_use_robust_windows", False),
+        market_lots_ts=getattr(container.scanner, "_market_lots_ts", None),
+        max_age_sec=_max_snapshot_age,
     )
     store = _ConfigSeasonStateStore(container.db)
     while not stop.is_set():
