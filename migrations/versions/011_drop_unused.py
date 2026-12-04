@@ -28,15 +28,24 @@ def upgrade() -> None:
     bind = op.get_bind()
     insp = sa.inspect(bind)
     existing = set(insp.get_table_names())
+    empty_tables: list[str] = []
+    non_empty: list[str] = []
     for tbl in _TABLES:
         if tbl not in existing:
             continue
         cnt = int(bind.execute(sa.text(f"SELECT COUNT(*) FROM {tbl}")).scalar() or 0)
         if cnt == 0:
-            op.drop_table(tbl)
-            log.info("011_drop_unused dropped empty table %s", tbl)
+            empty_tables.append(tbl)
         else:
-            log.warning("011_drop_unused skipped non-empty table %s (rows=%d)", tbl, cnt)
+            non_empty.append(f"{tbl}(rows={cnt})")
+    if non_empty:
+        raise RuntimeError(
+            "011_drop_unused refused to drop legacy tables when non-empty tables exist: "
+            + ", ".join(non_empty)
+        )
+    for tbl in empty_tables:
+        op.drop_table(tbl)
+        log.info("011_drop_unused dropped empty table %s", tbl)
 
 
 def downgrade() -> None:

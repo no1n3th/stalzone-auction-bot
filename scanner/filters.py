@@ -142,8 +142,7 @@ class ProfitFilter(Filter):
     A sharpened lot WITHOUT enough own sale statistics (``avg_own is None``
     or ``ctx.sample(q, lvl) < ctx.min_sample_size``) is never judged by the
     stock (+0) average and never auto-passed through the legacy P_ref rule:
-    it can pass ONLY via a profitable next live competitor of the very same
-    ``(quality, upgrade)`` group; with no such competitor the lot is rejected.
+    it is rejected unconditionally until ``min_sample_size`` own sales exist.
     """
 
     def check(self, lot: Lot, ctx: ScanContext) -> bool:
@@ -163,9 +162,8 @@ class ProfitFilter(Filter):
             # stock (+0) average — live runs produced junk notifications like
             # "Каблук (+7)" за 111 111 руб. with "База: 0 шт." and "Нет
             # конкурентов". target for the direct evaluation is ONLY avg_own
-            # with samples >= min_sample_size; otherwise the lot passes only
-            # via a profitable next competitor of the very same (q, lvl), and
-            # is rejected outright when no such competitor exists.
+            # with samples >= min_sample_size; otherwise the lot is rejected
+            # outright (SampleSizeFilter and ProfitFilter both require own stats).
             if (
                 own_avg_usable
                 and avg_own is not None

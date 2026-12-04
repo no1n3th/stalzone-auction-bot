@@ -276,13 +276,14 @@ def normalize_icon_url(url: str | None, item_id: str = "") -> str:
         return ""
     text = str(url)
     match = re.search(r"/icons/(?P<cat>.+?)/(?P<fid>[^/]+)\.png", text)
-    if match and item_id:
+    if match:
         cat = match.group("cat")
         if cat.strip("/").lower() == "amulet":
             from scanner.engine import icon_category_for_id
 
             fid_low = match.group("fid").lower()
             return artifact_icon_url(fid_low, icon_category_for_id(fid_low))
+    if match and item_id:
         url = icon_url_for(item_id, cat)
         fid = match.group("fid")
         if fid.lower() == str(item_id).lower() and fid != item_id:

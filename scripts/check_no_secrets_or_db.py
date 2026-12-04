@@ -17,6 +17,13 @@ def check_staged_paths(paths: list[str]) -> list[str]:
         norm = raw.replace("\\", "/").strip()
         if not norm:
             continue
+        base = norm.rsplit("/", 1)[-1]
+        if (base == ".env" or base.startswith(".env.")) and base != ".env.example":
+            errors.append(f"blocked secret env file: {norm}")
+            continue
+        if norm.startswith("secrets/") or "/secrets/" in norm:
+            errors.append(f"blocked secret file: {norm}")
+            continue
         if _BLOCKED_RE.search(norm):
             errors.append(f"blocked db/backup file: {norm}")
             continue

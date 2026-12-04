@@ -241,6 +241,9 @@ class Database:
                             with contextlib.suppress(Exception):
                                 self.metrics.set_gauge("db_write_tx_duration_ms", elapsed_ms)
                         if elapsed_ms > 2000.0:
+                            if self.metrics is not None and hasattr(self.metrics, "inc"):
+                                with contextlib.suppress(Exception):
+                                    self.metrics.inc("slow_write_tx")
                             log.warning("slow_write_tx", duration_ms=round(elapsed_ms, 1))
 
     @asynccontextmanager

@@ -356,3 +356,4 @@ async def test_db06_sqlite_concurrent_writers_zero_locked_errors(tmp_path: Path)
     await db.close()
     assert errors == []
     assert m.get("db_write_tx_duration_ms") < 1000.0
+    assert m.get("slow_write_tx") == 0.0

@@ -395,7 +395,7 @@ async def test_n14_and_013_drop_guard(tmp_path) -> None:
             )
         )
     eng.dispose()
-    with pytest.raises(RuntimeError, match="013_drop_guard"):
+    with pytest.raises(RuntimeError, match=r"011_drop_unused|013_drop_guard"):
         await asyncio.to_thread(command.upgrade, cfg, "head")
 
 
@@ -665,3 +665,45 @@ def test_g6_env_example_covers_all_settings_fields() -> None:
     expected_keys = {name.upper() for name in Settings.model_fields}
     missing = expected_keys - present_keys
     assert missing == set(), f"Missing keys in .env.example: {sorted(missing)}"
+
+
+def test_new2_new5_new7_entrypoint_and_secrets_hook() -> None:
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    from config.settings import ConfigurationError, Settings
+    from scripts.check_no_secrets_or_db import check_staged_paths
+    from utils.notify_card import normalize_icon_url
+
+    ep = Path("docker/entrypoint.sh").read_text(encoding="utf-8")
+    assert "\r\n" not in ep
+    assert "urllib.parse" in ep and "quote(" in ep and '\\"' not in ep
+    assert "non-PostgreSQL" in ep and "not found" in ep
+    py_block = ep.split("python - <<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+    env_test = dict(
+        os.environ, DB_PASS="p@ss:w/o#r?d", DB_USER="u", DB_HOST="db", DB_PORT="5432", DB_NAME="s"
+    )
+    out = subprocess.check_output([sys.executable, "-c", py_block], env=env_test, text=True).strip()
+    assert out == "postgresql+asyncpg://u:p%40ss%3Aw%2Fo%23r%3Fd@db:5432/s"
+
+    # NEW-5: default settings without credentials fail fast (not silent demo mode)
+    from config.settings import DEFAULT_BASE_API_URL, DEMO_BASE_API_URL
+
+    assert DEFAULT_BASE_API_URL != DEMO_BASE_API_URL
+    s_default = Settings(
+        _env_file=None, base_api_url=DEFAULT_BASE_API_URL, client_id="", client_secret=""
+    )
+    with pytest.raises(ConfigurationError):
+        s_default.validate_api_credentials()
+
+    # NEW-7: hook blocks .env and secrets/* while allowing .env.example
+    assert check_staged_paths([".env", "secrets/db_password.txt", ".env.example"]) == [
+        "blocked secret env file: .env",
+        "blocked secret file: secrets/db_password.txt",
+    ]
+
+    # Legacy amulet URL without item_id still maps via curated map
+    legacy = "/".join(["https:", "", "stalzone.com", "items", "icons", "amulet", "y5vw.png"])
+    assert normalize_icon_url(legacy).endswith("/global/icons/artefact/biochemical/y5vw.png")

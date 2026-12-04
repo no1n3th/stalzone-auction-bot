@@ -11,7 +11,7 @@ from urllib.parse import quote
 from pydantic import SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-DEFAULT_BASE_API_URL = "https://eapi.stalcraft.net"
+DEFAULT_BASE_API_URL = "https://stalcraft.net"
 DEMO_BASE_API_URL = "https://eapi.stalcraft.net"
 EXBO_TOKEN_URL = "https://exbo.net"
 
