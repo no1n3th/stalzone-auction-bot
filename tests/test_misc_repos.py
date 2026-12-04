@@ -83,7 +83,9 @@ class TestDLQ:
         assert await repo.cleanup_dead(older_than_days=14) == 0
 
         old = datetime.now(UTC) - timedelta(days=15)
-        await session.execute(update(DLQRow).where(DLQRow.id == row.id).values(created_at=old))
+        await session.execute(
+            update(DLQRow).where(DLQRow.id == row.id).values(created_at=old, dead_at=old)
+        )
         assert await repo.cleanup_dead(older_than_days=14) == 1
 
 

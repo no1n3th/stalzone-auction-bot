@@ -347,7 +347,7 @@ async def test_db06_sqlite_concurrent_writers_zero_locked_errors(tmp_path: Path)
     )
     tasks = [asyncio.create_task(writer(w)) for w in range(8)]
     ret_task = asyncio.create_task(retention_worker(ret_container, stop))
-    await asyncio.sleep(3.0)
+    await asyncio.sleep(float(os.environ.get("STRESS_SECONDS", "3.0")))
     stop.set()
     await asyncio.gather(*tasks, ret_task)
     await db.close()

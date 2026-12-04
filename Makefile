@@ -1,4 +1,4 @@
-.PHONY: install dev test lint typecheck check docker docker-prod
+.PHONY: install dev test test-pg lint typecheck check docker docker-prod
 
 install:        ## Установить python-зависимости
 	pip install -r requirements.txt -r requirements-dev.txt
@@ -23,3 +23,6 @@ docker:         ## Сборка и запуск (SQLite)
 
 docker-prod:    ## Сборка и запуск (PostgreSQL)
 	docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+
+test-pg:        ## E2E-тесты на PostgreSQL 16 (Docker)
+	TEST_POSTGRES_URL=postgresql+asyncpg://stalzone:stalzone@127.0.0.1:55432/stalzone pytest -m slow -k postgresql
