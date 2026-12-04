@@ -207,6 +207,7 @@ class DLQRepository:
             "status": "dead",
             "done": True,
             "locked_until": None,
+            "dead_at": _utcnow(),
         }
         if last_error:
             values["last_error"] = mask_url_credentials(str(last_error))[:500]
