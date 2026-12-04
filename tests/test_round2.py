@@ -113,3 +113,49 @@ async def test_n5_validate_history_row_bool_and_fractional_prices(session) -> No
     )
     assert inserted == 2
     assert await repo.sample_size("y5vw", 4, 0) == 2
+
+
+async def test_n6_wrap_season_no_january_duplicate_and_current_end() -> None:
+    from datetime import date
+
+    from analytics.seasonality import SeasonEngine
+    from config.seasons import SeasonConfig, SeasonRegistry
+    from models.events import EventType
+
+    winter = SeasonConfig(
+        name="winter", start="12-01", end="02-28", active=True, item_ids=("rn1z",)
+    )
+    assert winter.current_start(date(2027, 1, 10)) == date(2026, 12, 1)
+    assert winter.current_end(date(2027, 1, 10)) == date(2027, 2, 28)
+
+    reg = SeasonRegistry.__new__(SeasonRegistry)
+    reg._seasons = [winter]
+    engine = SeasonEngine(reg, prewarn_days=7)
+
+    class MemStore:
+        def __init__(self) -> None:
+            self.data: dict[str, str] = {}
+
+        async def get(self, key: str) -> str | None:
+            return self.data.get(key)
+
+        async def set(self, key: str, value: str) -> None:
+            self.data[key] = value
+
+        async def delete(self, key: str) -> None:
+            self.data.pop(key, None)
+
+        async def keys_with_prefix(self, prefix: str):
+            return {k for k in self.data if k.startswith(prefix)}
+
+    store = MemStore()
+    ev_dec = await engine.check_transitions(store, day=date(2026, 12, 1))
+    assert [e.event_type for e in ev_dec] == [EventType.SEASON_START]
+
+    ev_jan = await engine.check_transitions(store, day=date(2027, 1, 10))
+    assert ev_jan == []
+
+    ev_mar = await engine.check_transitions(store, day=date(2027, 3, 5))
+    assert [e.event_type for e in ev_mar] == [EventType.SEASON_END]
+    ev_mar2 = await engine.check_transitions(store, day=date(2027, 3, 6))
+    assert ev_mar2 == []

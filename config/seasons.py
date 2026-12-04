@@ -74,10 +74,19 @@ class SeasonConfig(BaseModel, frozen=True):
         return start_d
 
     def current_end(self, day: date) -> date:
-        _, end_d = self._dates(day.year)
-        if day > end_d and self.contains(day):
-            return self._dates(day.year + 1)[1]
-        return end_d
+        if self.contains(day):
+            return self._dates(self.current_start(day).year)[1]
+        return self._dates(day.year)[1]
+
+    def last_start(self, day: date) -> date:
+        """Most recent occurrence start <= day."""
+        start_cur, _ = self._dates(day.year)
+        return start_cur if start_cur <= day else self._dates(day.year - 1)[0]
+
+    def next_start(self, day: date) -> date:
+        """Nearest occurrence start >= day."""
+        start_cur, _ = self._dates(day.year)
+        return start_cur if start_cur >= day else self._dates(day.year + 1)[0]
 
 
 class SeasonsFile(BaseModel):

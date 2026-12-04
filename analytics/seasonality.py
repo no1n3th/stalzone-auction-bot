@@ -199,11 +199,11 @@ class SeasonEngine:
         """
         day = day or datetime.now(UTC).date()
         events: list[NotificationEvent] = []
-        year_tag = day.strftime("%Y")
         live_names = dict(item_names or {})
 
         for season in self.registry.upcoming(day, self.prewarn_days):
-            key = f"season:prewarn:{season.name}:{year_tag}"
+            pre_year = season.next_start(day).year
+            key = f"season:prewarn:{season.name}:{pre_year}"
             if await store.get(key) is None:
                 await store.set(key, day.isoformat())
                 events.append(
@@ -222,8 +222,13 @@ class SeasonEngine:
 
         active_names = {s.name for s in self.registry.active_at(day)}
         for season in self.registry.all():
-            start_key = f"season:start:{season.name}:{year_tag}"
-            end_key = f"season:end:{season.name}:{year_tag}"
+            occ_year = (
+                season.current_start(day).year
+                if season.name in active_names
+                else season.last_start(day).year
+            )
+            start_key = f"season:start:{season.name}:{occ_year}"
+            end_key = f"season:end:{season.name}:{occ_year}"
             if season.name in active_names:
                 if await store.get(start_key) is None:
                     await store.set(start_key, day.isoformat())
