@@ -4,11 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import sys
+from pathlib import Path
 
-import aiohttp
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
-from api.client import StalzoneClient
-from config.settings import get_settings
+import aiohttp  # noqa: E402
+
+from api.client import StalzoneClient  # noqa: E402
+from config.settings import get_settings  # noqa: E402
 
 
 async def _run(item_id: str) -> int:

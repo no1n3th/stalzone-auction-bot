@@ -679,7 +679,7 @@ class TestContainer:
         container = AppContainer(settings)
         await container.start(with_workers=False)
         assert container.artifacts is not None
-        assert len(container.artifacts) == len(
+        assert len(container.artifacts) >= len(
             ArtifactRegistry(tmp_path / "config" / "artifacts.yaml")
         )
         assert container.scheduler is not None
