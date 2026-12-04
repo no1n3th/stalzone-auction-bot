@@ -279,7 +279,10 @@ def normalize_icon_url(url: str | None, item_id: str = "") -> str:
     if match and item_id:
         cat = match.group("cat")
         if cat.strip("/").lower() == "amulet":
-            return artifact_icon_url(match.group("fid").lower(), "")
+            from scanner.engine import icon_category_for_id
+
+            fid_low = match.group("fid").lower()
+            return artifact_icon_url(fid_low, icon_category_for_id(fid_low))
         url = icon_url_for(item_id, cat)
         fid = match.group("fid")
         if fid.lower() == str(item_id).lower() and fid != item_id:
@@ -320,7 +323,7 @@ def build_lot_card_fields(
     average would really be somebody else's (stock +0) number, so the card
     shows ``Н/Д (нет продаж)`` instead of a misleading price.
 
-    ``min_sample_size`` (ring-buffer size, 10 by default) gates the DB
+    ``min_sample_size`` (порог достаточности выборки ``Settings.min_sample_size``, 10 by default) gates the DB
     average: while a group collected fewer than ``min_sample_size`` sales,
     its ``avg_price`` is statistically meaningless and must not be rendered
     as a real baseline — the card shows ``Н/Д (нет продаж)`` at 0 rows and
@@ -350,11 +353,12 @@ def build_lot_card_fields(
         # buffer (1..min_sample_size-1 rows) renders its progress marker
         # "Н/Д (база: X/10)": the DB average is NOT used until min_sample_size (10)
         # sales are collected.
-        avg_value = (
-            "Н/Д (нет продаж)"
-            if samples <= 0
-            else f"Н/Д (база: {samples}/{int(min_sample_size or 0)})"
-        )
+        if samples <= 0:
+            avg_value = "Н/Д (нет продаж)"
+        elif min_sample_size is not None and int(min_sample_size) > 0:
+            avg_value = f"Н/Д (база: {samples}/{int(min_sample_size)})"
+        else:
+            avg_value = f"Н/Д (база: {samples} шт.)"
 
     # Upgraded lots (+1..+15) without their own sale history must NEVER get
     # the stock (+0) average rendered as their own profit line: live cards

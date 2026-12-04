@@ -441,7 +441,9 @@ def test_c3_d1_d6_n12_n13_hygiene_and_edge_cases() -> None:
     assert ScanContext.__dataclass_fields__["min_sample_size"].default == 10
     assert "p/a/ss" not in mask_url_credentials("socks5://user:p/a/ss@127.0.0.1:1081")
     assert check_staged_paths(["foo.bak2"]) == ["blocked db/backup file: foo.bak2"]
-    assert "/amulet/" not in normalize_icon_url("https://stalzone.com", "k3yv")
+    assert normalize_icon_url("https://stalzone.com", "y5vw").endswith(
+        "/global/icons/artefact/biochemical/y5vw.png"
+    )
 
     fields = {
         f["name"]: f["value"]
@@ -459,6 +461,22 @@ def test_c3_d1_d6_n12_n13_hygiene_and_edge_cases() -> None:
         )
     }
     assert fields["Средняя цена (БД)"] == "Н/Д (база: 7/10)"
+    fields_no_min = {
+        f["name"]: f["value"]
+        for f in build_lot_card_fields(
+            item_name="X",
+            upgrade=7,
+            quality=2,
+            price=500.0,
+            next_price=None,
+            avg_price=1000.0,
+            fee_pct=5.0,
+            db_records_count=7,
+            has_own_avg=False,
+            min_sample_size=None,
+        )
+    }
+    assert fields_no_min["Средняя цена (БД)"] == "Н/Д (база: 7 шт.)"
 
 
 def test_n7_b4_b5_supply_chain_and_docker_configs() -> None:
