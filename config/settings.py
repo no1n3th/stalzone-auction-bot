@@ -11,6 +11,8 @@ from urllib.parse import quote
 from pydantic import SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from scanner.pricing import LIQUID_EARNINGS_BY_QUALITY_PCT
+
 PROD_BASE_API_URL = "https://eapi.stalcraft.net"
 DEMO_BASE_API_URL = "https://dapi.stalcraft.net"
 DEFAULT_BASE_API_URL = PROD_BASE_API_URL
@@ -67,7 +69,9 @@ class Settings(BaseSettings):
     illiquid_default_weight: float = 6.67
     scan_batch_size: int = 8
     fee_pct: float = 5.0
-    liquid_earnings_by_quality_json: str = '{"0": 10, "1": 12, "2": 16, "3": 14, "4": 18, "5": 23}'
+    liquid_earnings_by_quality_json: str = json.dumps(
+        {str(k): int(v) for k, v in LIQUID_EARNINGS_BY_QUALITY_PCT.items()}
+    )
     min_sample_size: int = 10
     mid_low_multiplier: float = 1.01
     mid_high_multiplier: float = 0.80

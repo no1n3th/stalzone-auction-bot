@@ -42,7 +42,7 @@ class ScanContext:
     content_sent_checker: SentChecker | None = None
     #: registry-aware effective threshold (tier x upgrade multiplier); when
     #: provided it overrides the static per-artifact threshold in ProfitFilter
-    threshold_provider: Callable[[str, int, float, int], float] | None = None
+    threshold_provider: Callable[[str, int, int], float] | None = None
 
     def threshold_for(self, quality: int) -> float:
         return effective_threshold_pct(
@@ -52,10 +52,10 @@ class ScanContext:
             self.earnings_by_quality,
         )
 
-    def tier_threshold_for(self, item_id: str, quality: int, price: float, upgrade: int) -> float:
+    def tier_threshold_for(self, item_id: str, quality: int, upgrade: int) -> float:
         """Tier-based threshold with the +1..+14 illiquid-upgrade penalty."""
         if self.threshold_provider is not None:
-            return float(self.threshold_provider(item_id, quality, price, upgrade))
+            return float(self.threshold_provider(item_id, quality, upgrade))
         base = self.artifact.profit_threshold_pct
         if base is None:
             return self.threshold_for(quality)
@@ -149,7 +149,7 @@ class ProfitFilter(Filter):
         q, lvl = lot.quality, lot.upgrade
         # tier-aware effective threshold (registry provider wins when wired):
         # tier base x liquidity matrix «Quality × Upgrade» — NET of the fee
-        threshold = ctx.tier_threshold_for(lot.item_id, q, lot.price, lvl)
+        threshold = ctx.tier_threshold_for(lot.item_id, q, lvl)
         avg_own = self._own_avg(ctx, q, lvl)
         # The DB average only counts as a skip/pass reference once the ring
         # buffer for this exact (quality, upgrade) pair holds at least
@@ -202,9 +202,7 @@ class ProfitFilter(Filter):
             target = avg_own if avg_own is not None else avg0
             if target is not None and profit_pct(target, lot.price, ctx.fee) >= threshold:
                 return True
-            return lot.price <= p_ref(
-                avg0, ctx.fee, ctx.tier_threshold_for(lot.item_id, q, lot.price, 0)
-            )
+            return lot.price <= p_ref(avg0, ctx.fee, ctx.tier_threshold_for(lot.item_id, q, 0))
         # Sharpened lots WITH enough own sale statistics: judged ONLY by the
         # direct comparison against avg_own (the concrete (quality, upgrade)
         # average from the DB) and by the next live competitor of the very
@@ -255,16 +253,6 @@ class ProfitFilter(Filter):
         group = getattr(ctx, "market_group", None) or {}
         if key in group:
             return [float(p) for p in group[key] if float(p) > 0]
-        engine_ctx = getattr(ctx, "engine_context", None)
-        if engine_ctx is not None:
-            try:
-                return [
-                    float(lot_.price)
-                    for lot_ in engine_ctx.market_lots.get(lot.item_id, [])
-                    if (lot_.quality, lot_.upgrade) == key and lot_.price > 0
-                ]
-            except Exception:  # pragma: no cover - defensive
-                pass
         group_min = ctx.market_min.get(key)
         return [float(group_min)] if group_min is not None else []
 
@@ -276,8 +264,7 @@ class ProfitFilter(Filter):
         """
         key = (lot.quality, lot.upgrade)
         group_map = getattr(ctx, "market_group", None) or {}
-        engine_ctx = getattr(ctx, "engine_context", None)
-        if key not in group_map and engine_ctx is None:
+        if key not in group_map:
             return None
         rem = sorted(ProfitFilter._own_level_prices(ctx, lot))
         others = [p for p in rem if p > lot.price + 1e-9]

@@ -483,16 +483,8 @@ class AuctionScanner:
                 history = HistoryRepository(
                     session, rows_per_item=self.settings.history_rows_per_item
                 )
-                try:
-                    points = await history.sale_points(
-                        lot.item_id, lot.quality, lot.upgrade, days=30
-                    )
-                except AttributeError:  # pragma: no cover - defensive for stubs
-                    points = []
-                if not points:
-                    daily = await history.daily_avg(lot.item_id, lot.quality, lot.upgrade, days=30)
-                    points = [(d, p, v) for d, p, v in daily]  # type: ignore[misc]
-            buckets = aggregate_price_buckets(points)  # type: ignore[arg-type]
+                points = await history.sale_points(lot.item_id, lot.quality, lot.upgrade, days=30)
+            buckets = aggregate_price_buckets(points)
             if len(buckets) < MIN_CHART_BUCKETS:
                 return None
             title = self.chart_title(
@@ -504,7 +496,7 @@ class AuctionScanner:
                 return await asyncio.to_thread(
                     render_price_chart,
                     title,
-                    buckets,  # type: ignore[arg-type]
+                    buckets,
                     lot.price,
                     None,
                     rarity_hex(lot.quality),

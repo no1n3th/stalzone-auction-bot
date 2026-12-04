@@ -279,7 +279,7 @@ class ArtifactRegistry:
             return float(art.profit_threshold_pct)
         return float(spec.profit_threshold_pct)
 
-    def threshold_for(self, item_id: str, quality: int, price: float, upgrade: int = 0) -> float:
+    def threshold_for(self, item_id: str, quality: int, upgrade: int = 0) -> float:
         """Effective NET profit threshold (%) for one (quality, upgrade) pair.
 
         ``tier base threshold x liquidity_multiplier(quality, upgrade)`` —

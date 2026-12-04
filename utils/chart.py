@@ -17,6 +17,7 @@ from __future__ import annotations
 import io
 import itertools
 import math
+from collections.abc import Sequence
 from datetime import UTC, datetime
 
 import matplotlib
@@ -64,7 +65,7 @@ Y_AXIS_PAD_RATIO = 0.10
 
 
 def aggregate_price_buckets(
-    daily: list[tuple[object, float, int]],
+    daily: Sequence[tuple[object, float, int]],
 ) -> list[tuple[datetime, float, int]]:
     """Adaptively group ``(timestamp, avg_price, volume)`` rows into buckets.
 
@@ -226,7 +227,7 @@ def _as_ts(value: object) -> float | None:
 
 def render_price_chart(
     item_label: str,
-    daily: list[tuple[object, float, int]],
+    daily: Sequence[tuple[object, float, int]],
     current_price: float | None = None,
     current_time: object | None = None,
     rarity_color: str = "#3498DB",
