@@ -190,7 +190,6 @@ class DLQRepository:
             "attempts": DLQRow.attempts + 1,
             "next_retry_at": _utcnow() + timedelta(seconds=backoff_sec),
             "locked_until": None,
-            "dead_at": _utcnow(),
         }
         if payload is not None:
             values["payload"] = json.dumps(payload, ensure_ascii=False)
@@ -208,7 +207,6 @@ class DLQRepository:
             "status": "dead",
             "done": True,
             "locked_until": None,
-            "dead_at": _utcnow(),
         }
         if last_error:
             values["last_error"] = mask_url_credentials(str(last_error))[:500]

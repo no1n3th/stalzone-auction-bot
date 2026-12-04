@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import update
+from sqlalchemy import select, update
 
 from database.orm import DLQRow, NotificationRow, SentLotRow
 from database.repositories.misc import (
@@ -66,6 +66,7 @@ class TestDLQ:
             last_error="socks5://user:SecretPass123@127.0.0.1:1081 failed",
         )
         due2 = await repo.due(limit=10, channels=["discord"], lease_sec=300)
+        assert due2[0].dead_at is None
         assert len(due2) == 1
         assert '"chat_ids":' in due2[0].payload
         assert "SecretPass123" not in due2[0].last_error
@@ -77,6 +78,7 @@ class TestDLQ:
         repo = DLQRepository(session)
         row = await repo.add("discord", {"x": 1})
         await repo.mark_dead(row.id, last_error="poison")
+        assert (await session.scalar(select(DLQRow.dead_at).where(DLQRow.id == row.id))) is not None
         assert await repo.count_pending() == 0
         assert await repo.count_dead() == 1
         assert await repo.cleanup_done(older_than_hours=0) == 0
