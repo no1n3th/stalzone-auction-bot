@@ -27,7 +27,7 @@ COPY --chown=root:root utils ./utils
 COPY --chown=root:root templates ./templates
 COPY --chown=root:root alembic.ini main.py ./
 COPY --chown=root:root docker/entrypoint.sh /usr/local/bin/entrypoint.sh
-RUN chmod +x /usr/local/bin/entrypoint.sh
+RUN sed -i 's/\r$//' /usr/local/bin/entrypoint.sh && chmod +x /usr/local/bin/entrypoint.sh
 
 RUN mkdir -p /app/data /app/logs && chown -R app:app /app/data /app/logs
 

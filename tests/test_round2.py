@@ -609,3 +609,16 @@ async def test_r11_n11_b2_b6_db13_n2_a1_regressions(tmp_path) -> None:
         assert metrics.get("seasonal_events") == 1.0
     finally:
         await db.close()
+
+
+def test_g2_docker_entrypoint_url_quoting_and_crlf_guard() -> None:
+    from pathlib import Path
+
+    ep = Path("docker/entrypoint.sh").read_text(encoding="utf-8")
+    assert "\r\n" not in ep
+    assert "urllib.parse" in ep and "quote(" in ep
+    assert "non-PostgreSQL" in ep
+    df = Path("Dockerfile").read_text(encoding="utf-8")
+    assert "sed -i 's/\\r$//' /usr/local/bin/entrypoint.sh" in df
+    ga = Path(".gitattributes").read_text(encoding="utf-8")
+    assert "*.sh text eol=lf" in ga
