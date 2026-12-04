@@ -1278,3 +1278,30 @@ def test_f35_as_ts_with_timezone_offset() -> None:
 
     ts = _as_ts("2026-12-01T10:00:00+03:00")
     assert ts == datetime(2026, 12, 1, 7, 0, tzinfo=UTC).timestamp()
+
+
+async def test_metrics_persist_across_container_restart(tmp_path: Path) -> None:
+    from config.settings import Settings
+    from utils.container import AppContainer
+
+    dsn = f"sqlite+aiosqlite:///{(tmp_path / 'persist_m.db').as_posix()}"
+    s = Settings(
+        _env_file=None,
+        client_id="cid",
+        client_secret="csec",
+        database_url=dsn,
+        metrics_enabled=True,
+    )
+    c1 = AppContainer(s)
+    await c1.start(with_workers=False)
+    c1.metrics.inc("lots_fetched", 42)
+    c1.metrics.inc("lots_profitable", 3)
+    await c1.stop()
+
+    c2 = AppContainer(s)
+    await c2.start(with_workers=False)
+    try:
+        assert c2.metrics.get("lots_fetched") == 42.0
+        assert c2.metrics.get("lots_profitable") == 3.0
+    finally:
+        await c2.stop()

@@ -79,6 +79,7 @@ class AppContainer:
 
         set_default_timezone(s.timezone)
         await self.db.connect()
+        await self._load_persisted_metrics()
         from database.repositories.misc import SentLotsRepository
 
         async with self.db.session(write=True) as session:
@@ -309,6 +310,7 @@ class AppContainer:
             ("oom_monitor", lambda: workers.oom_monitor_worker(self, self.stop_event)),
             ("items_db", lambda: workers.items_db_worker(self, self.stop_event)),
             ("dlq_replay", lambda: workers.dlq_replay_worker(self, self.stop_event)),
+            ("metrics_persist", lambda: self._metrics_persist_loop()),
         ]
         tg_bot = self.telegram_bot
         if tg_bot is not None:
@@ -369,6 +371,7 @@ class AppContainer:
             with contextlib.suppress(Exception):
                 await self._metrics_runner.cleanup()
             self._metrics_runner = None
+        await self._save_persisted_metrics()
         await self.db.close()
         log.info("container_stopped")
 
