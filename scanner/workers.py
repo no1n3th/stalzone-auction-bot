@@ -200,6 +200,12 @@ async def _publish_events(container: Any, events: list[NotificationEvent]) -> No
     for event in events:
         if not await _meta_cooldown_allow(db, event, cooldown_min):
             continue
+        metrics = getattr(container, "metrics", None)
+        if metrics is not None and hasattr(metrics, "inc"):
+            m_name = (
+                "seasonal_events" if event.event_type.value.startswith("season") else "meta_events"
+            )
+            metrics.inc(m_name)
         name = container.item_names.get(event.item_id, event.item_id)
         await publish_and_fanout(container.bus, container.notifiers, event, item_name=name)
         await _meta_cooldown_stamp(db, event)
@@ -256,7 +262,6 @@ async def meta_monitor_worker(container: Any, stop: asyncio.Event) -> None:
                             if event is not None and getattr(
                                 container.settings, "season_notifications_enabled", False
                             ):
-                                container.metrics.inc("seasonal_events")
                                 await _publish_events(container, [event])
                         await meta_engine.check_stabilization(
                             provider, store, thresholds, art.item_id, quality, upgrade
@@ -267,7 +272,6 @@ async def meta_monitor_worker(container: Any, stop: asyncio.Event) -> None:
                         if enter is not None and getattr(
                             container.settings, "meta_monitor_enabled", False
                         ):
-                            container.metrics.inc("meta_events")
                             await _publish_events(container, [enter])
                     else:
                         events = await meta_engine.evaluate_group(
@@ -280,7 +284,6 @@ async def meta_monitor_worker(container: Any, stop: asyncio.Event) -> None:
                             suppress_meta=False,
                         )
                         if events:
-                            container.metrics.inc("meta_events", len(events))
                             await _publish_events(container, events)
                 except Exception as exc:
                     log.warning(
@@ -303,7 +306,6 @@ async def season_monitor_worker(container: Any, stop: asyncio.Event) -> None:
                 store, item_names=container.item_names
             )
             if events:
-                container.metrics.inc("seasonal_events", len(events))
                 await _publish_events(container, events)
         except Exception as exc:
             log.warning("season_monitor_failed", error=str(exc))

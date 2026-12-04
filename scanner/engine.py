@@ -171,20 +171,7 @@ class AuctionScanner:
             # case-sensitive: y5vw.png exists, Y5VW.png 404s), so normalise
             # the id segment of the directly-built raw URL.
             return artifact_icon_url(str(item_id).strip().lower(), sub_category)
-        url = normalize_icon_url(stored, item_id)
-        if item_id and item_id not in url:
-            # The repository file name may differ from the Stalzone API id by
-            # letter case (live bug: y5vw.png vs Y5VW): raw.githubusercontent
-            # URLs are case-sensitive, so rewrite the id segment to the exact
-            # API casing to avoid a 404 thumbnail.
-            # keep the EXACT repository file spelling (raw.githubusercontent
-            # is case-sensitive: y5vw.png exists, Y5VW.png 404s) — rewrite an
-            # API-cased id segment back to the stored tree path's casing
-            tail = url.rsplit("/", 1)[-1]
-            stem = tail[:-4] if tail.endswith(".png") else tail
-            if stem != item_id:
-                url = url[: -len(tail)] + f"{stem}.png"
-        return url
+        return normalize_icon_url(stored, item_id)
 
     async def scan_item(self, item_id: str) -> bool:
         art = self.registry.get(item_id)
@@ -211,7 +198,7 @@ class AuctionScanner:
             # (+0) got "Следующий лот" 11 999 999 from a Магма (+15)). Buyout
             # prices must always carry their real upgrade level.
             extra = raw.get("additional") or {}
-            ptn_absent = extra.get("ptn") is None and raw.get("upgrade") is None
+            ptn_absent = "ptn" not in extra and "upgrade" not in raw
             if ptn_absent and lot.upgrade <= 0:
                 with contextlib.suppress(Exception):
                     title = str(raw.get("title") or "")
@@ -425,6 +412,7 @@ class AuctionScanner:
                     has_own_avg=has_own_stats,
                     base_avg_price=base_avg_price,
                     no_db_sales=no_db_sales,
+                    min_sample_size=self.settings.min_sample_size,
                 ),
                 "footer": footer_text(db_records_count, datetime.now(UTC)),
             }

@@ -22,7 +22,7 @@ _SENSITIVE_KEYS = {"password", "token", "secret", "authorization", "api_key", "a
 
 # scheme://user:password@host[:port] -> mask the password part of proxy URLs.
 _URL_CREDENTIALS_RE = re.compile(
-    r"(?P<scheme>[a-zA-Z][a-zA-Z0-9+.\-]*://)(?P<user>[^:/@\s]+):(?P<password>[^@\s/]+)@"
+    r"(?P<scheme>[a-zA-Z][a-zA-Z0-9+.\-]*://)(?P<user>[^:/@\s]+):(?P<password>[^@\s]+)@"
 )
 
 

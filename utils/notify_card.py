@@ -277,7 +277,10 @@ def normalize_icon_url(url: str | None, item_id: str = "") -> str:
     text = str(url)
     match = re.search(r"/icons/(?P<cat>.+?)/(?P<fid>[^/]+)\.png", text)
     if match and item_id:
-        url = icon_url_for(item_id, match.group("cat"))
+        cat = match.group("cat")
+        if cat.strip("/").lower() == "amulet":
+            return artifact_icon_url(match.group("fid").lower(), "")
+        url = icon_url_for(item_id, cat)
         fid = match.group("fid")
         if fid.lower() == str(item_id).lower() and fid != item_id:
             # repo file name may differ from the API id by letter case
@@ -317,11 +320,11 @@ def build_lot_card_fields(
     average would really be somebody else's (stock +0) number, so the card
     shows ``Н/Д (нет продаж)`` instead of a misleading price.
 
-    ``min_sample_size`` (ring-buffer size, 50 by default) gates the DB
+    ``min_sample_size`` (ring-buffer size, 10 by default) gates the DB
     average: while a group collected fewer than ``min_sample_size`` sales,
     its ``avg_price`` is statistically meaningless and must not be rendered
     as a real baseline — the card shows ``Н/Д (нет продаж)`` at 0 rows and
-    ``Н/Д (база: X/50)`` for a partially filled buffer.
+    ``Н/Д (база: X/10)`` for a partially filled buffer.
     """
     fee_fmt = f"{fee_pct:g}"
     profit_next: float | None = None
@@ -345,7 +348,7 @@ def build_lot_card_fields(
         # (+0) group, never to this sharpening — show an explicit "no sales"
         # marker instead of somebody else's price. A partially filled ring
         # buffer (1..min_sample_size-1 rows) renders its progress marker
-        # "Н/Д (база: X/50)": the DB average is NOT used until exactly 50
+        # "Н/Д (база: X/10)": the DB average is NOT used until min_sample_size (10)
         # sales are collected.
         avg_value = (
             "Н/Д (нет продаж)"

@@ -62,8 +62,8 @@ class TestRingBuffer:
         ).all()
         assert sorted(float(p) for (p,) in rows) == [980.0, 1000.0, 1050.0]
 
-    async def test_ring_buffer_capacity_is_50(self, session):
-        repo = HistoryRepository(session)  # default rows_per_item == 50
+    async def test_ring_buffer_capacity_is_500(self, session):
+        repo = HistoryRepository(session)  # default rows_per_item == 500
         assert repo.rows_per_item == 500
         await _fill(repo, prices=list(range(1000, 1510)))  # 60 honest sales
         assert await repo.sample_size("a", 4, 0) == 500

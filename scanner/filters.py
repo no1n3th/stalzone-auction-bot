@@ -32,7 +32,7 @@ class ScanContext:
     #: judge mid upgrades against the next competitor of the very same level
     market_group: dict[tuple[int, int], list[float]] = field(default_factory=dict)
     invalidated: set[tuple[int, int]] = field(default_factory=set)
-    min_sample_size: int = 50
+    min_sample_size: int = 10
     mid_low_mult: float = 1.01
     mid_high_mult: float = 0.80
     mid_top_mult: float = 0.90
@@ -112,7 +112,7 @@ class DedupFilter(Filter):
 
 
 class SampleSizeFilter(Filter):
-    """Every tracked level requires at least min_sample_size (50) own sales."""
+    """Every tracked level requires at least min_sample_size (10) own sales."""
 
     def check(self, lot: Lot, ctx: ScanContext) -> bool:
         q, lvl = lot.quality, lot.upgrade
@@ -154,7 +154,7 @@ class ProfitFilter(Filter):
         avg_own = self._own_avg(ctx, q, lvl)
         # The DB average only counts as a skip/pass reference once the ring
         # buffer for this exact (quality, upgrade) pair holds at least
-        # min_sample_size (50) sales: below that it is statistically useless.
+        # min_sample_size (10) sales: below that it is statistically useless.
         own_samples = ctx.sample(q, lvl)
         own_avg_usable = avg_own is not None and own_samples >= ctx.min_sample_size
         if lot.upgrade > 0:

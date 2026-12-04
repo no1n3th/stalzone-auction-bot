@@ -249,198 +249,195 @@ def render_price_chart(
     if len(buckets) < MIN_CHART_BUCKETS:
         return None
     fig, ax = _new_canvas(figsize=(8, 4), dpi=110)
-    try:
-        pts: list[tuple[float, float, int]] = [
-            (dt.timestamp(), float(price), int(vol)) for dt, price, vol in buckets
-        ]
-        pts.sort(key=lambda p: p[0])
+    pts: list[tuple[float, float, int]] = [
+        (dt.timestamp(), float(price), int(vol)) for dt, price, vol in buckets
+    ]
+    pts.sort(key=lambda p: p[0])
 
-        ax2: Axes | None = None
-        xs: list[float] = []
-        if pts:
-            xs = [mdates.date2num(datetime.fromtimestamp(p[0], tz=UTC)) for p in pts]
-            prices = [p[1] for p in pts]
-            volumes = [p[2] for p in pts]
+    ax2: Axes | None = None
+    xs: list[float] = []
+    if pts:
+        xs = [mdates.date2num(datetime.fromtimestamp(p[0], tz=UTC)) for p in pts]
+        prices = [p[1] for p in pts]
+        volumes = [p[2] for p in pts]
 
-            ax.fill_between(xs, prices, alpha=0.15, color=rarity_color, zorder=2)
-            ax.plot(
-                xs,
-                prices,
+        ax.fill_between(xs, prices, alpha=0.15, color=rarity_color, zorder=2)
+        ax.plot(
+            xs,
+            prices,
+            marker="o",
+            color=rarity_color,
+            linewidth=1.8,
+            markersize=4,
+            zorder=4,
+            label="Средняя цена",
+        )
+
+        i_min, i_max = prices.index(min(prices)), prices.index(max(prices))
+        flat_prices = min(prices) == max(prices)
+        if flat_prices or i_min == i_max:
+            # One point / identical prices: a single combined marker on the
+            # clean average line — no triangles stacked on each other.
+            ax.scatter(
+                [xs[i_min]],
+                [prices[i_min]],
                 marker="o",
-                color=rarity_color,
-                linewidth=1.8,
-                markersize=4,
-                zorder=4,
-                label="Средняя цена",
+                color="#2ECC71",
+                s=70,
+                zorder=5,
+                label="Мин./макс. цена продажи",
             )
-
-            i_min, i_max = prices.index(min(prices)), prices.index(max(prices))
-            flat_prices = min(prices) == max(prices)
-            if flat_prices or i_min == i_max:
-                # One point / identical prices: a single combined marker on the
-                # clean average line — no triangles stacked on each other.
-                ax.scatter(
-                    [xs[i_min]],
-                    [prices[i_min]],
-                    marker="o",
-                    color="#2ECC71",
-                    s=70,
-                    zorder=5,
-                    label="Мин./макс. цена продажи",
-                )
-            else:
-                ax.scatter(
-                    [xs[i_max]],
-                    [prices[i_max]],
-                    marker="^",
-                    color="#E74C3C",
-                    s=70,
-                    zorder=5,
-                    label="Макс. цена продажи",
-                )
-                ax.scatter(
-                    [xs[i_min]],
-                    [prices[i_min]],
-                    marker="v",
-                    color="#2ECC71",
-                    s=70,
-                    zorder=5,
-                    label="Мин. цена продажи",
-                )
-
-            # Volume bar width: median gap between points x0.45, floored at one
-            # minute and hard-capped so a handful of clustered points never
-            # turns into one giant grey rectangle spanning the whole plot
-            # (live bug: single-day dumps rendered one screen-wide bar).
-            if len(xs) > 1:
-                gaps = sorted(b - a for a, b in itertools.pairwise(xs) if b > a)
-                step = gaps[len(gaps) // 2] if gaps else (xs[-1] - xs[0]) or 1.0
-            else:
-                step = 1.0
-            width = min(max(step * 0.45, 1.0 / 1440.0), MAX_BAR_WIDTH_DAYS)
-            ax2 = ax.twinx()
-            ax2.bar(
-                xs,
-                volumes,
-                width=width,
-                color=VOLUME_COLOR,
-                alpha=0.22,
-                zorder=1,
-                label="Объём продаж",
-            )
-            ax2.set_ylabel("Объём (шт.)", fontsize=8)
-            ax2.tick_params(labelsize=7)
-            ax2.set_ylim(bottom=0)
         else:
-            ax.text(
-                0.5,
-                0.5,
-                "История продаж пуста",
-                ha="center",
-                va="center",
-                transform=ax.transAxes,
-                fontsize=10,
-                color=TEXT_SECONDARY,
-            )
-
-        if current_price is not None:
-            raw_now = _as_ts(current_time)
-            if raw_now is not None:
-                now_ts = mdates.date2num(datetime.fromtimestamp(raw_now, tz=UTC))
-            elif xs:
-                now_ts = xs[-1]
-            else:
-                now_ts = mdates.date2num(datetime.now(UTC))
-            ax.axhline(
-                current_price,
-                color=CURRENT_LOT_COLOR,
-                linestyle="--",
-                linewidth=1.3,
-                zorder=3,
+            ax.scatter(
+                [xs[i_max]],
+                [prices[i_max]],
+                marker="^",
+                color="#E74C3C",
+                s=70,
+                zorder=5,
+                label="Макс. цена продажи",
             )
             ax.scatter(
-                [now_ts],
-                [current_price],
-                marker="D",
-                color=CURRENT_LOT_COLOR,
+                [xs[i_min]],
+                [prices[i_min]],
+                marker="v",
+                color="#2ECC71",
                 s=70,
-                zorder=6,
-                label="Текущий лот (выкуп)",
-            )
-            ax.annotate(
-                f"{round(current_price):,} руб.".replace(",", " "),
-                (now_ts, current_price),
-                textcoords="offset points",
-                xytext=(8, 6),
-                fontsize=8,
-                color=TEXT_PRIMARY,
-                fontweight="bold",
-                zorder=7,
-                bbox={
-                    "facecolor": CURRENT_LOT_COLOR,
-                    "edgecolor": "none",
-                    "alpha": 0.9,
-                    "boxstyle": "round,pad=0.25",
-                },
+                zorder=5,
+                label="Мин. цена продажи",
             )
 
-        ax.set_title(item_label, fontsize=11, fontweight="bold", pad=10)
-        ax.set_ylabel("Цена (₽)", fontsize=9)
-        ax.yaxis.set_major_formatter(
-            mticker.FuncFormatter(lambda v, _pos: f"{round(v):,}".replace(",", " "))
+        # Volume bar width: median gap between points x0.45, floored at one
+        # minute and hard-capped so a handful of clustered points never
+        # turns into one giant grey rectangle spanning the whole plot
+        # (live bug: single-day dumps rendered one screen-wide bar).
+        if len(xs) > 1:
+            gaps = sorted(b - a for a, b in itertools.pairwise(xs) if b > a)
+            step = gaps[len(gaps) // 2] if gaps else (xs[-1] - xs[0]) or 1.0
+        else:
+            step = 1.0
+        width = min(max(step * 0.45, 1.0 / 1440.0), MAX_BAR_WIDTH_DAYS)
+        ax2 = ax.twinx()
+        ax2.bar(
+            xs,
+            volumes,
+            width=width,
+            color=VOLUME_COLOR,
+            alpha=0.22,
+            zorder=1,
+            label="Объём продаж",
         )
-        # Y axis must NEVER start at zero (live bug: prices around 30M were
-        # flattened against a 0 baseline). Scale it to the real data range
-        # with ~10 % padding so price wiggles stay visible.
-        all_vals = [p[1] for p in pts]
-        if current_price is not None:
-            all_vals.append(float(current_price))
-        if all_vals:
-            lo, hi = min(all_vals), max(all_vals)
-            pad = max((hi - lo) * Y_AXIS_PAD_RATIO, max(hi * 0.03, 1.0))
-            ax.set_ylim(max(0.0, lo - pad), hi + pad)
-        if ax2 is not None:
-            ax.xaxis_date()
-            # Day-fraction span: < 48 h -> "%H:%M", otherwise unique "%d.%m".
-            # A custom locator/formatter pair guarantees no duplicated tick
-            # labels (live bug: "01.12 01.12 02.12 02.12 02.12").
-            data_span = (xs[-1] - xs[0]) if len(xs) > 1 else 0.0
-            fmt = "%H:%M" if 0 < data_span < 2.0 else "%d.%m"
-            ticks = _unique_tick_positions(xs, fmt)
-            ax.xaxis.set_major_locator(mticker.FixedLocator(ticks))
-            ax.xaxis.set_major_formatter(_UniqueDateFormatter(fmt))
-            ax.xaxis.set_minor_locator(mticker.NullLocator())
-            # Explicit xlim with ~8 % edge padding keeps markers/badges from
-            # being clipped while guaranteeing first/last X labels render.
-            if len(xs) > 1:
-                margin = (xs[-1] - xs[0]) * 0.08
-                ax.set_xlim(xs[0] - margin, xs[-1] + margin)
-            else:
-                ax.set_xlim(xs[0] - 0.5, xs[0] + 0.5)
-        ax.tick_params(labelsize=7)
-        ax.grid(True, which="major", linestyle="--", linewidth=0.5, color=GRID_COLOR, alpha=0.9)
-        ax.set_axisbelow(True)
-        _apply_dark_theme(fig, ax, ax2)
-        handles, labels = ax.get_legend_handles_labels()
-        if ax2 is not None:
-            h2, l2 = ax2.get_legend_handles_labels()
-            handles += h2
-            labels += l2
-        if handles:
-            legend = ax.legend(
-                handles,
-                labels,
-                fontsize=7,
-                loc="best",
-                facecolor=AXES_BG,
-                edgecolor=GRID_COLOR,
-                labelcolor=TEXT_SECONDARY,
-                framealpha=0.9,
-            )
-            legend.get_title().set_color(TEXT_SECONDARY)
-        fig.tight_layout()
-        buf = io.BytesIO()
-        fig.savefig(buf, format="png", facecolor=fig.get_facecolor())
-        return buf.getvalue()
-    finally:
-        pass
+        ax2.set_ylabel("Объём (шт.)", fontsize=8)
+        ax2.tick_params(labelsize=7)
+        ax2.set_ylim(bottom=0)
+    else:
+        ax.text(
+            0.5,
+            0.5,
+            "История продаж пуста",
+            ha="center",
+            va="center",
+            transform=ax.transAxes,
+            fontsize=10,
+            color=TEXT_SECONDARY,
+        )
+
+    if current_price is not None:
+        raw_now = _as_ts(current_time)
+        if raw_now is not None:
+            now_ts = mdates.date2num(datetime.fromtimestamp(raw_now, tz=UTC))
+        elif xs:
+            now_ts = xs[-1]
+        else:
+            now_ts = mdates.date2num(datetime.now(UTC))
+        ax.axhline(
+            current_price,
+            color=CURRENT_LOT_COLOR,
+            linestyle="--",
+            linewidth=1.3,
+            zorder=3,
+        )
+        ax.scatter(
+            [now_ts],
+            [current_price],
+            marker="D",
+            color=CURRENT_LOT_COLOR,
+            s=70,
+            zorder=6,
+            label="Текущий лот (выкуп)",
+        )
+        ax.annotate(
+            f"{round(current_price):,} руб.".replace(",", " "),
+            (now_ts, current_price),
+            textcoords="offset points",
+            xytext=(8, 6),
+            fontsize=8,
+            color=TEXT_PRIMARY,
+            fontweight="bold",
+            zorder=7,
+            bbox={
+                "facecolor": CURRENT_LOT_COLOR,
+                "edgecolor": "none",
+                "alpha": 0.9,
+                "boxstyle": "round,pad=0.25",
+            },
+        )
+
+    ax.set_title(item_label, fontsize=11, fontweight="bold", pad=10)
+    ax.set_ylabel("Цена (₽)", fontsize=9)
+    ax.yaxis.set_major_formatter(
+        mticker.FuncFormatter(lambda v, _pos: f"{round(v):,}".replace(",", " "))
+    )
+    # Y axis must NEVER start at zero (live bug: prices around 30M were
+    # flattened against a 0 baseline). Scale it to the real data range
+    # with ~10 % padding so price wiggles stay visible.
+    all_vals = [p[1] for p in pts]
+    if current_price is not None:
+        all_vals.append(float(current_price))
+    if all_vals:
+        lo, hi = min(all_vals), max(all_vals)
+        pad = max((hi - lo) * Y_AXIS_PAD_RATIO, max(hi * 0.03, 1.0))
+        ax.set_ylim(max(0.0, lo - pad), hi + pad)
+    if ax2 is not None:
+        ax.xaxis_date()
+        # Day-fraction span: < 48 h -> "%H:%M", otherwise unique "%d.%m".
+        # A custom locator/formatter pair guarantees no duplicated tick
+        # labels (live bug: "01.12 01.12 02.12 02.12 02.12").
+        data_span = (xs[-1] - xs[0]) if len(xs) > 1 else 0.0
+        fmt = "%H:%M" if 0 < data_span < 2.0 else "%d.%m"
+        ticks = _unique_tick_positions(xs, fmt)
+        ax.xaxis.set_major_locator(mticker.FixedLocator(ticks))
+        ax.xaxis.set_major_formatter(_UniqueDateFormatter(fmt))
+        ax.xaxis.set_minor_locator(mticker.NullLocator())
+        # Explicit xlim with ~8 % edge padding keeps markers/badges from
+        # being clipped while guaranteeing first/last X labels render.
+        if len(xs) > 1:
+            margin = (xs[-1] - xs[0]) * 0.08
+            ax.set_xlim(xs[0] - margin, xs[-1] + margin)
+        else:
+            ax.set_xlim(xs[0] - 0.5, xs[0] + 0.5)
+    ax.tick_params(labelsize=7)
+    ax.grid(True, which="major", linestyle="--", linewidth=0.5, color=GRID_COLOR, alpha=0.9)
+    ax.set_axisbelow(True)
+    _apply_dark_theme(fig, ax, ax2)
+    handles, labels = ax.get_legend_handles_labels()
+    if ax2 is not None:
+        h2, l2 = ax2.get_legend_handles_labels()
+        handles += h2
+        labels += l2
+    if handles:
+        legend = ax.legend(
+            handles,
+            labels,
+            fontsize=7,
+            loc="best",
+            facecolor=AXES_BG,
+            edgecolor=GRID_COLOR,
+            labelcolor=TEXT_SECONDARY,
+            framealpha=0.9,
+        )
+        legend.get_title().set_color(TEXT_SECONDARY)
+    fig.tight_layout()
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", facecolor=fig.get_facecolor())
+    return buf.getvalue()

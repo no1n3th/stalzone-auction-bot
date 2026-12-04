@@ -569,8 +569,6 @@ class StalzoneClient:
             if not isinstance(raw_entry, dict):
                 continue
             entry = raw_entry
-            if False:
-                continue
             entry["icon_path"] = icon_path
             entry["icon_url"] = f"{ITEMS_DB_RAW_BASE}/{icon_path}"
         await asyncio.to_thread(_atomic_write_json, dest, cached_db)

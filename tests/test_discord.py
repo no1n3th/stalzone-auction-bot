@@ -100,7 +100,7 @@ class TestEmbeds:
         embed = notifier.build_embed(lot, "X", None, None, None, db_records_count=7)
         fields = {f["name"]: f["value"] for f in embed["fields"]}
         # заточка без своей статистики: вместо чужой цены стока +0 — явный
-        # маркер. Ring buffer holds 7 of the required 50 sales, so the DB
+        # маркер. Ring buffer holds 7 of the required 10 sales, so the DB
         # average is NOT used yet and the card shows the progress marker.
         assert fields["Средняя цена (БД)"] == "Н/Д (база: 7/10)"
         assert fields["Профит от средней (-5%)"] == "Н/Д"

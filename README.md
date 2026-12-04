@@ -47,7 +47,7 @@ docker compose --profile byedpi up -d --build
 ```bash
 pip install -r requirements-dev.txt
 ruff check . && black --check . && mypy .    # линтеры, строгая типизация
-pytest                                       # 285 тестов, порог покрытия 85%
+pytest                                       # прогон тестов с порогом покрытия 85%
 ```
 
 ## Структура

@@ -454,7 +454,7 @@ class TestWorkers:
         assert plus0 == [100.0, 200.0]
         assert plus7 == [300.0]
 
-    def test_min_sample_size_default_is_50(self):
+    def test_min_sample_size_default_is_10(self):
         from config.settings import Settings
 
         s = Settings(_env_file=None, database_url="sqlite+aiosqlite:///:memory:")

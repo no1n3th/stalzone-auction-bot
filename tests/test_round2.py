@@ -426,3 +426,36 @@ async def test_n14_and_013_drop_guard(tmp_path) -> None:
     eng.dispose()
     with pytest.raises(RuntimeError, match="013_drop_guard"):
         await asyncio.to_thread(command.upgrade, cfg, "head")
+
+
+def test_c3_d1_d6_n12_n13_hygiene_and_edge_cases() -> None:
+    import inspect
+
+    from scanner.filters import ScanContext
+    from scripts.check_no_secrets_or_db import check_staged_paths
+    from utils import chart as chart_mod
+    from utils.logging_config import mask_url_credentials
+    from utils.notify_card import build_lot_card_fields, normalize_icon_url
+
+    assert "finally:" not in inspect.getsource(chart_mod.render_price_chart)
+    assert ScanContext.__dataclass_fields__["min_sample_size"].default == 10
+    assert "p/a/ss" not in mask_url_credentials("socks5://user:p/a/ss@127.0.0.1:1081")
+    assert check_staged_paths(["foo.bak2"]) == ["blocked db/backup file: foo.bak2"]
+    assert "/amulet/" not in normalize_icon_url("https://stalzone.com", "k3yv")
+
+    fields = {
+        f["name"]: f["value"]
+        for f in build_lot_card_fields(
+            item_name="X",
+            upgrade=7,
+            quality=2,
+            price=500.0,
+            next_price=None,
+            avg_price=1000.0,
+            fee_pct=5.0,
+            db_records_count=7,
+            has_own_avg=False,
+            min_sample_size=10,
+        )
+    }
+    assert fields["Средняя цена (БД)"] == "Н/Д (база: 7/10)"

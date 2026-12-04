@@ -7,7 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-_BLOCKED_RE = re.compile(r"(^|/)([^/]+\.(db|db-[^/]+|sqlite|sqlite3)|.+\.bak(\.[^/]+)?)$", re.I)
+_BLOCKED_RE = re.compile(r"(^|/)([^/]+\.(db|db-[^/]+|sqlite|sqlite3)|.+\.bak[^/]*)$", re.I)
 _MAX_DATA_BYTES = 1024 * 1024
 
 
