@@ -4,7 +4,9 @@ services:
     container_name: byedpi
     profiles: ["byedpi"]
     restart: unless-stopped
-    mem_limit: 128m
+    cpus: 0.5
+    cpuset: "0,1"
+    mem_limit: 256m
     dns:
       - 1.1.1.1
       - 8.8.8.8
