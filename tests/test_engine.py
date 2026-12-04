@@ -57,6 +57,7 @@ def make_settings(tmp_path) -> Settings:
         seasons_config_path="config/seasons.yaml",
         items_db_path="data/items_db.json",
         min_sample_size=3,
+        min_profit_rub=0.0,
         chart_enabled=False,
     )
 

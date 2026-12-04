@@ -639,7 +639,7 @@ async def test_n2_scan_item_discord_telegram_field_parity(tmp_path) -> None:
             encoding="utf-8",
         )
         reg = ArtifactRegistry(tmp_path / "arts.yaml")
-        s = Settings(_env_file=None, database_url=db.dsn, min_sample_size=10, chart_enabled=False)
+        s = Settings(_env_file=None, database_url=db.dsn, min_sample_size=10, min_profit_rub=0.0, chart_enabled=False)
         disc = DiscordNotifier(s, session=SimpleNamespace())
         tg = TelegramNotifier(s, bot=SimpleNamespace())
         raw_lots = [

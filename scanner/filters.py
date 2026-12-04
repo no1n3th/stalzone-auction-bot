@@ -14,6 +14,7 @@ from scanner.pricing import (
     effective_threshold_pct,
     p_ref,
     profit_pct,
+    profit_with_fee,
 )
 
 
@@ -35,6 +36,7 @@ class ScanContext:
     market_group: dict[tuple[int, int], list[float]] = field(default_factory=dict)
     invalidated: set[tuple[int, int]] = field(default_factory=set)
     min_sample_size: int = 10
+    min_profit_rub: float = 0.0
     mid_low_mult: float = 1.01
     mid_high_mult: float = 0.80
     mid_top_mult: float = 0.90
@@ -199,6 +201,7 @@ class ProfitFilter(Filter):
                 return False
             if profit_pct(avg0, lot.price, ctx.fee) <= 0.0:
                 return False
+            min_rub = float(getattr(ctx, "min_profit_rub", 0.0) or 0.0)
             nxt0 = self._next_competitor(lot, ctx)
             if nxt0 is not None:
                 net_next0 = profit_pct(nxt0, lot.price, ctx.fee)
@@ -211,9 +214,32 @@ class ProfitFilter(Filter):
                         net_next_pct=round(net_next0, 2),
                     )
                     return False
+                profit_next0_rub = profit_with_fee(nxt0, lot.price, ctx.fee)
+                if min_rub > 0.0 and profit_next0_rub < min_rub:
+                    log.info(
+                        "lot_rejected_min_profit",
+                        item_id=lot.item_id,
+                        price=lot.price,
+                        next_price=nxt0,
+                        profit_rub=round(profit_next0_rub, 2),
+                        min_profit_rub=min_rub,
+                    )
+                    return False
             target = avg_own if avg_own is not None else avg0
-            if target is not None and profit_pct(target, lot.price, ctx.fee) >= threshold:
-                return True
+            if target is not None:
+                profit_avg0_rub = profit_with_fee(target, lot.price, ctx.fee)
+                if min_rub > 0.0 and profit_avg0_rub < min_rub:
+                    log.info(
+                        "lot_rejected_min_profit",
+                        item_id=lot.item_id,
+                        price=lot.price,
+                        avg_price=target,
+                        profit_rub=round(profit_avg0_rub, 2),
+                        min_profit_rub=min_rub,
+                    )
+                    return False
+                if profit_pct(target, lot.price, ctx.fee) >= threshold:
+                    return True
             return lot.price <= p_ref(avg0, ctx.fee, ctx.tier_threshold_for(lot.item_id, q, 0))
         # Sharpened lots WITH enough own sale statistics: judged ONLY by the
         # direct comparison against avg_own (the concrete (quality, upgrade)
@@ -224,6 +250,7 @@ class ProfitFilter(Filter):
         # следующем лоте 495 555 руб. (-4.9% профита!) — such lots are now
         # rejected unless their own stats or a profitable same-level
         # competitor clear the raised liquidity-matrix threshold.
+        min_rub = float(getattr(ctx, "min_profit_rub", 0.0) or 0.0)
         nxt = self._next_competitor(lot, ctx)
         if nxt is not None:
             net_next = profit_pct(nxt, lot.price, ctx.fee)
@@ -236,11 +263,31 @@ class ProfitFilter(Filter):
                     net_next_pct=round(net_next, 2),
                 )
                 return False
-        return (
-            own_avg_usable
-            and avg_own is not None
-            and profit_pct(avg_own, lot.price, ctx.fee) >= threshold
-        )
+            profit_next_rub = profit_with_fee(nxt, lot.price, ctx.fee)
+            if min_rub > 0.0 and profit_next_rub < min_rub:
+                log.info(
+                    "lot_rejected_min_profit",
+                    item_id=lot.item_id,
+                    price=lot.price,
+                    next_price=nxt,
+                    profit_rub=round(profit_next_rub, 2),
+                    min_profit_rub=min_rub,
+                )
+                return False
+        if not (own_avg_usable and avg_own is not None):
+            return False
+        profit_avg_rub = profit_with_fee(avg_own, lot.price, ctx.fee)
+        if min_rub > 0.0 and profit_avg_rub < min_rub:
+            log.info(
+                "lot_rejected_min_profit",
+                item_id=lot.item_id,
+                price=lot.price,
+                avg_price=avg_own,
+                profit_rub=round(profit_avg_rub, 2),
+                min_profit_rub=min_rub,
+            )
+            return False
+        return profit_pct(avg_own, lot.price, ctx.fee) >= threshold
 
     @staticmethod
     def _own_avg(ctx: ScanContext, quality: int, upgrade: int) -> float | None:

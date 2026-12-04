@@ -70,6 +70,7 @@ class Settings(BaseSettings):
     illiquid_default_weight: float = 6.67
     scan_batch_size: int = 8
     fee_pct: float = 5.0
+    min_profit_rub: float = 5000.0
     liquid_earnings_by_quality_json: str = json.dumps(
         {str(k): int(v) for k, v in LIQUID_EARNINGS_BY_QUALITY_PCT.items()}
     )

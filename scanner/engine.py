@@ -283,6 +283,7 @@ class AuctionScanner:
             artifact=art,
             fee=self.settings.fee,
             fee_pct=self.settings.fee_pct,
+            min_profit_rub=getattr(self.settings, "min_profit_rub", 5000.0),
             earnings_by_quality=self.settings.liquid_earnings_by_quality,
             avg_cache=avg_cache,
             samples=samples,
