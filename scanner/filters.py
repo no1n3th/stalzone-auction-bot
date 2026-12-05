@@ -214,17 +214,6 @@ class ProfitFilter(Filter):
                         net_next_pct=round(net_next0, 2),
                     )
                     return False
-                profit_next0_rub = profit_with_fee(nxt0, lot.price, ctx.fee)
-                if min_rub > 0.0 and profit_next0_rub < min_rub:
-                    log.info(
-                        "lot_rejected_min_profit",
-                        item_id=lot.item_id,
-                        price=lot.price,
-                        next_price=nxt0,
-                        profit_rub=round(profit_next0_rub, 2),
-                        min_profit_rub=min_rub,
-                    )
-                    return False
             target = avg_own if avg_own is not None else avg0
             if target is not None:
                 profit_avg0_rub = profit_with_fee(target, lot.price, ctx.fee)
@@ -261,17 +250,6 @@ class ProfitFilter(Filter):
                     price=lot.price,
                     next_price=nxt,
                     net_next_pct=round(net_next, 2),
-                )
-                return False
-            profit_next_rub = profit_with_fee(nxt, lot.price, ctx.fee)
-            if min_rub > 0.0 and profit_next_rub < min_rub:
-                log.info(
-                    "lot_rejected_min_profit",
-                    item_id=lot.item_id,
-                    price=lot.price,
-                    next_price=nxt,
-                    profit_rub=round(profit_next_rub, 2),
-                    min_profit_rub=min_rub,
                 )
                 return False
         if not (own_avg_usable and avg_own is not None):
