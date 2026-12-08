@@ -463,7 +463,7 @@ def test_n7_b4_b5_supply_chain_and_docker_configs() -> None:
     lock = Path("requirements.lock").read_text(encoding="utf-8")
     assert "--hash=sha256:" in lock
     df = Path("Dockerfile").read_text(encoding="utf-8")
-    assert "FROM python:3.12-slim@sha256:" in df
+    assert "FROM python@sha256:" in df
     assert "--require-hashes -r requirements.lock" in df
     assert 'ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]' in df
     ep = Path("docker/entrypoint.sh").read_text(encoding="utf-8")

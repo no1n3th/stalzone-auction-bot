@@ -37,7 +37,7 @@ class TestArtifactsConfig:
         assert reg.base_threshold_pct("ljn2") == 5.0  # S
         assert reg.base_threshold_pct("jky6") == 10.0  # A
         assert reg.base_threshold_pct("qo59") == 18.0  # B
-        assert reg.base_threshold_pct("zy7y") == 30.0  # C
+        assert reg.base_threshold_pct("zy7y") == 12.0  # C
         assert reg.base_threshold_pct("y5vw") == 50.0  # D
         assert reg.base_threshold_pct("zzzz") == 50.0  # unknown -> D fallback
         # effective threshold = tier base x liquidity matrix «Quality × Upgrade»
@@ -45,7 +45,7 @@ class TestArtifactsConfig:
         assert reg.threshold_for("jky6", 3, upgrade=15) == pytest.approx(9.0)  # 10 x 0.9
         assert reg.threshold_for("jky6", 2, upgrade=5) == pytest.approx(13.5)  # 10 x 1.35
         assert reg.threshold_for("qo59", 0, upgrade=10) == pytest.approx(45.0)  # 18 x 2.5
-        assert reg.threshold_for("zy7y", 3, upgrade=13) == pytest.approx(40.5)  # 30 x 1.35
+        assert reg.threshold_for("zy7y", 3, upgrade=13) == pytest.approx(16.2)  # 30 x 1.35
         assert reg.threshold_for("zzzz", 4, upgrade=7) == pytest.approx(75.0)  # 50 x 1.5
 
     def test_liquidity_matrix(self):

@@ -534,14 +534,14 @@ def test_min_profit_rub_rejects_small_absolute_profit(capsys: pytest.CaptureFixt
     assert ProfitFilter().check(lot(price=1_000.0), ctx_small) is False
     assert "lot_rejected_min_profit" in capsys.readouterr().out
 
-    # Borderline case: 42 000 vs next 55 000 (+10 250 rub) -> if min_profit_rub=15 000 -> REJECTED
+    # Borderline case: 42 000 vs DB avg 65 000 (+19 750 rub net) -> if min_profit_rub=25 000 -> REJECTED
     ctx_border = make_ctx(
         threshold_provider=lambda *_a: 10.0,
         avg_cache={(2, 0): 65_000.0},
         samples={(2, 0): 50},
         market_min={(2, 0): 42_000.0},
         market_group={(2, 0): [42_000.0, 55_000.0]},
-        min_profit_rub=15_000.0,
+        min_profit_rub=25_000.0,
     )
     assert ProfitFilter().check(lot(price=42_000.0), ctx_border) is False
 

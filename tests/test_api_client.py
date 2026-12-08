@@ -261,3 +261,46 @@ async def test_client_raises_on_unexpected_payload_shape() -> None:
     with pytest.raises(RuntimeError, match="unexpected payload shape"):
         await c.get_lots("y5vw")
     assert m.get("api_payload_unexpected") == 1
+
+
+async def test_get_lots_passes_additional_true_and_smoke_check(monkeypatch) -> None:
+    captured_params: dict[str, object] = {}
+
+    class SpySession:
+        def get(self, url, params=None, headers=None, timeout=None):
+            captured_params.update(params or {})
+            return FakeResponse(
+                200,
+                {
+                    "total": 1,
+                    "lots": [
+                        {
+                            "itemId": "y5vw",
+                            "buyoutPrice": 1000,
+                            "additional": {"qlt": 4, "ptn": 0},
+                        }
+                    ],
+                },
+            )
+
+    client = make_client(SpySession())
+    lots = await client.get_lots("y5vw", limit=10)
+    assert captured_params["additional"] == "true"
+    assert lots[0]["additional"]["qlt"] == 4
+
+    from scripts import smoke_api
+
+    class FakeClientSession:
+        def __init__(self, *a, **kw):
+            pass
+
+        async def __aenter__(self):
+            return SpySession()
+
+        async def __aexit__(self, *a):
+            return False
+
+    monkeypatch.setenv("API_DEMO_MODE", "true")
+    monkeypatch.setattr(smoke_api.aiohttp, "ClientSession", FakeClientSession)
+    rc = await smoke_api._run("y5vw")
+    assert rc == 0

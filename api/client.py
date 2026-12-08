@@ -239,7 +239,7 @@ class StalzoneClient:
         limit = max(1, min(limit, 200))
         data = await self._get_json(
             self.settings.auction_lots_path(item_id),
-            params={"limit": limit, "sort": "buyout_price", "order": "asc"},
+            params={"limit": limit, "sort": "buyout_price", "order": "asc", "additional": "true"},
         )
         if isinstance(data, dict):
             if "lots" not in data and "data" not in data:

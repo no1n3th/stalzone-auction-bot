@@ -1,4 +1,4 @@
-"""Live API smoke check: fetches lots for one item id and prints HTTP status + top 2 lots."""
+"""Live API smoke check: fetches lots for one item id and verifies additional.qlt/ptn."""
 
 from __future__ import annotations
 
@@ -22,7 +22,21 @@ async def _run(item_id: str) -> int:
     async with aiohttp.ClientSession(trust_env=False) as session:
         client = StalzoneClient(s, session)
         lots = await client.get_lots(item_id, limit=5)
-        print(f"OK item={item_id} region={s.region} total_lots={len(lots)} top2={lots[:2]}")
+        has_additional = all(
+            isinstance(lot.get("additional"), dict)
+            and ("qlt" in lot["additional"] or "ptn" in lot["additional"])
+            for lot in lots
+        )
+        if lots and not has_additional:
+            print(
+                f"WARN item={item_id}: missing additional.qlt/ptn in {lots[:1]}",
+                file=sys.stderr,
+            )
+            return 2
+        print(
+            f"OK item={item_id} region={s.region} total_lots={len(lots)} "
+            f"additional_ok={has_additional} top2={lots[:2]}"
+        )
     return 0
 
 
