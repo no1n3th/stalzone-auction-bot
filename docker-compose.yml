@@ -58,3 +58,8 @@ volumes:
   stalzone-data:
   stalzone-logs:
   stalzone-backups:
+
+networks:
+  default:
+    driver_opts:
+      com.docker.network.driver.mtu: "1400"
