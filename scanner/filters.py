@@ -111,7 +111,9 @@ class DedupFilter(Filter):
     """
 
     def check(self, lot: Lot, ctx: ScanContext) -> bool:
-        if ctx.sent_checker is not None and ctx.sent_checker(lot.signature):
+        if ctx.sent_checker is not None and (
+            ctx.sent_checker(lot.signature) or ctx.sent_checker(lot.legacy_signature)
+        ):
             return False
         return not (
             ctx.content_sent_checker is not None and ctx.content_sent_checker(lot.content_signature)

@@ -63,6 +63,7 @@ class Lot(BaseModel):
     amount: int = 1
     quality: int = 0  # qlt 0..5
     upgrade: int = 0  # ptn 0..15
+    start_time: datetime | None = None
     end_time: datetime | None = None
 
     @field_validator("price", "start_price")
@@ -92,7 +93,52 @@ class Lot(BaseModel):
         return self.price
 
     @property
+    def duration_hours(self) -> float | None:
+        if self.start_time is None or self.end_time is None:
+            return None
+        start = self.start_time if self.start_time.tzinfo else self.start_time.replace(tzinfo=UTC)
+        end = self.end_time if self.end_time.tzinfo else self.end_time.replace(tzinfo=UTC)
+        return (end - start).total_seconds() / 3600.0
+
+    @property
+    def has_valid_duration(self) -> bool:
+        hours = self.duration_hours
+        if hours is None:
+            return True
+        return any(abs(hours - allowed) <= 0.1 for allowed in (6.0, 12.0, 24.0, 48.0))
+
+    @property
     def signature(self) -> str:
+        start_bucket = (
+            int(
+                (
+                    self.start_time
+                    if self.start_time.tzinfo
+                    else self.start_time.replace(tzinfo=UTC)
+                ).timestamp()
+            )
+            // 60
+            if self.start_time is not None
+            else 0
+        )
+        end_bucket = (
+            int(
+                (
+                    self.end_time if self.end_time.tzinfo else self.end_time.replace(tzinfo=UTC)
+                ).timestamp()
+            )
+            // 60
+            if self.end_time is not None
+            else 0
+        )
+        raw = (
+            f"{self.item_id}:{self.quality}:{self.upgrade}:"
+            f"{round(self.price)}:{self.amount}:{start_bucket}:{end_bucket}"
+        )
+        return hashlib.sha256(raw.encode()).hexdigest()[:32]
+
+    @property
+    def legacy_signature(self) -> str:
         raw = (
             f"{self.item_id}:{self.quality}:{self.upgrade}:{self.price}:{self.amount}:{self.lot_id}"
         )
@@ -132,7 +178,7 @@ class Lot(BaseModel):
         upgrade = parse_ptn(raw_ptn)
         if upgrade is None:
             raise ValueError(f"invalid ptn value: {raw_ptn!r}")
-        return cls(
+        lot = cls(
             item_id=item_id,
             lot_id=str(payload.get("id", payload.get("lotId", ""))),
             price=float(payload.get("buyoutPrice", payload.get("price", 0)) or 0),
@@ -140,5 +186,9 @@ class Lot(BaseModel):
             amount=int(payload.get("amount", 1) or 1),
             quality=int(extra.get("qlt", payload.get("quality", 0)) or 0),
             upgrade=upgrade,
+            start_time=_parse_dt(payload.get("startTime")),
             end_time=_parse_dt(payload.get("endTime")),
         )
+        if not lot.has_valid_duration:
+            raise ValueError(f"invalid lot duration: {lot.duration_hours!r}h")
+        return lot

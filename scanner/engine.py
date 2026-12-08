@@ -283,9 +283,18 @@ class AuctionScanner:
             meta_repo = MetaStateRepository(session)
             invalid_keys = await meta_repo.invalidated_keys()
             sent_repo = SentLotsRepository(session, cooldown_min=self.settings.notify_cooldown_min)
-            all_sigs = {lot.signature for lot in lots} | {lot.content_signature for lot in lots}
+            all_sigs = (
+                {lot.signature for lot in lots}
+                | {lot.legacy_signature for lot in lots}
+                | {lot.content_signature for lot in lots}
+            )
             claimed = await sent_repo.sent_set(all_sigs)
-            sent_sigs: set[str] = {lot.signature for lot in lots if lot.signature in claimed}
+            sent_sigs: set[str] = {
+                sig
+                for lot in lots
+                for sig in (lot.signature, lot.legacy_signature)
+                if sig in claimed
+            }
             sent_content_sigs: set[str] = {
                 lot.content_signature for lot in lots if lot.content_signature in claimed
             }

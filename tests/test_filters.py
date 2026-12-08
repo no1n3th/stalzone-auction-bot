@@ -555,3 +555,46 @@ def test_min_profit_rub_rejects_small_absolute_profit(capsys: pytest.CaptureFixt
         min_profit_rub=5_000.0,
     )
     assert ProfitFilter().check(lot(price=42_000.0), ctx_ok) is True
+
+
+def test_a2_lot_start_time_deterministic_signature_and_duration() -> None:
+    from datetime import UTC, datetime, timedelta
+
+    t0 = datetime(2026, 12, 8, 10, 0, tzinfo=UTC)
+    lot_a = Lot.from_api(
+        "y5vw",
+        {
+            "buyoutPrice": 120_000,
+            "amount": 1,
+            "startTime": t0.isoformat(),
+            "endTime": (t0 + timedelta(hours=24)).isoformat(),
+            "additional": {"qlt": 3, "ptn": 5},
+        },
+    )
+    lot_b = Lot.from_api(
+        "y5vw",
+        {
+            "id": "rotating-id-999",
+            "buyoutPrice": 120_000,
+            "amount": 1,
+            "startTime": t0.isoformat(),
+            "endTime": (t0 + timedelta(hours=24)).isoformat(),
+            "additional": {"qlt": 3, "ptn": 5},
+        },
+    )
+    assert lot_a.signature == lot_b.signature
+    assert lot_a.duration_hours == pytest.approx(24.0)
+
+    with pytest.raises(ValueError, match="invalid lot duration"):
+        Lot.from_api(
+            "y5vw",
+            {
+                "buyoutPrice": 120_000,
+                "startTime": t0.isoformat(),
+                "endTime": (t0 + timedelta(hours=5)).isoformat(),
+                "additional": {"qlt": 3, "ptn": 0},
+            },
+        )
+
+    ctx = make_ctx(sent_checker=lambda sig: sig == lot_b.legacy_signature)
+    assert DedupFilter().check(lot_b, ctx) is False

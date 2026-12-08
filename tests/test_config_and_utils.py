@@ -170,9 +170,20 @@ class TestLotModel:
         assert lot.is_expired
 
     def test_signature_unique(self):
-        a = Lot(item_id="x", price=100, lot_id="1")
-        b = Lot(item_id="x", price=100, lot_id="2")
-        assert a.signature != b.signature
+        from datetime import UTC, datetime, timedelta
+
+        t0 = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)
+        a = Lot(item_id="x", price=100, lot_id="1", start_time=t0, end_time=t0 + timedelta(hours=6))
+        b = Lot(item_id="x", price=100, lot_id="2", start_time=t0, end_time=t0 + timedelta(hours=6))
+        c = Lot(
+            item_id="x",
+            price=100,
+            lot_id="2",
+            start_time=t0 + timedelta(minutes=5),
+            end_time=t0 + timedelta(hours=6, minutes=5),
+        )
+        assert a.signature == b.signature
+        assert a.signature != c.signature
 
     def test_f26_lot_quality_range_validation(self):
         with pytest.raises(ValueError):
