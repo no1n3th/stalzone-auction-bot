@@ -341,8 +341,7 @@ class DiscordNotifier(BaseNotifier):
         if isinstance(raw_hashes, list) and raw_hashes:
             wanted = {str(x) for x in raw_hashes if x}
             hooks = [
-                h for h in all_hooks
-                if hashlib.sha256(h.encode("utf-8")).hexdigest()[:16] in wanted
+                h for h in all_hooks if hashlib.sha256(h.encode("utf-8")).hexdigest()[:16] in wanted
             ]
             if not hooks:
                 log.info("discord_no_matching_webhook_skip")
@@ -394,7 +393,9 @@ class DiscordNotifier(BaseNotifier):
                         if resp.status >= 400:
                             log.error("discord_send_failed", status=resp.status)
                             ok = False
-                            failed_hashes.append(hashlib.sha256(hook.encode("utf-8")).hexdigest()[:16])
+                            failed_hashes.append(
+                                hashlib.sha256(hook.encode("utf-8")).hexdigest()[:16]
+                            )
                         else:
                             self._sent += 1
                 except self.NETWORK_ERRORS as exc:

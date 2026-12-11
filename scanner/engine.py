@@ -388,7 +388,9 @@ class AuctionScanner:
                     monotonic_min_samples=getattr(self.settings, "monotonic_min_samples", 0),
                     min_created_at=nerf_dt,
                 )
-                raw_samples = await history.sample_sizes(item_id, min_created_at=nerf_dt, window_days=window_days)
+                raw_samples = await history.sample_sizes(
+                    item_id, min_created_at=nerf_dt, window_days=window_days
+                )
                 if self._cache_gen.get(item_id, 0) == gen0:
                     self._price_cache[item_id] = (
                         dict(avg_cache),
@@ -712,7 +714,9 @@ class AuctionScanner:
                         continue
                     try:
                         renderable = notifier.render_event(event, item_name=item_name)
-                        await notifier.enqueue(lot.signature, renderable, event.detected_at, chart_png)
+                        await notifier.enqueue(
+                            lot.signature, renderable, event.detected_at, chart_png
+                        )
                         delivered_any = True
                     except Exception as exc:
                         log.error(

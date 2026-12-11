@@ -1015,14 +1015,19 @@ async def test_evaluate_fresh_lots_respects_nerfed_at(
     settings = make_settings(tmp_path)
     now = datetime.now(UTC)
     nerf_time = now - timedelta(hours=1)
-    await seed_history(session, item_id="wglp", quality=3, upgrade=0, prices=[1_000_000.0] * 10)
+    from database.repositories.history import HistoryRepository
+
+    repo = HistoryRepository(session)
+    for i in range(10):
+        await repo.add_sale(
+            "wglp", 3, 0, 1_000_000.0, created_at=nerf_time - timedelta(hours=2, minutes=i)
+        )
     await session.commit()
 
     scanner, bus, _ = make_scanner(settings, session_factory, [], tmp_path)
     scanner.registry._by_id["wglp"] = ArtifactConfig(
         item_id="wglp", name="Kalina", tier="S", min_quality=2, nerfed_at=nerf_time
     )
-    scanner.market_group["wglp"] = {(3, 0): [900_000.0]}
     received: list = []
     bus.subscribe(lambda ev: received.append(ev) or _noop())
 

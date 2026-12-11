@@ -382,7 +382,7 @@ async def test_partial_webhook_failure_stores_hashes_and_replays_only_failed() -
     notifier = DiscordNotifier(
         make_settings(
             discord_webhook_url=hook_ok,
-            discord_extra_webhooks_json=json.dumps([hook_fail]),
+            discord_extra_webhooks=[hook_fail],
             notify_send_interval_sec=0,
         ),
         session=SimpleNamespace(post=post),
@@ -390,7 +390,7 @@ async def test_partial_webhook_failure_stores_hashes_and_replays_only_failed() -
     payload: dict = {"embed": {"title": "Test"}}
     ok = await notifier._send_one(payload)
     assert ok is False
-    assert sent_urls == [hook_ok, hook_fail]
+    assert sent_urls == [hook_ok, hook_fail, hook_fail]
     assert "webhooks" not in payload
     assert len(payload["webhook_hashes"]) == 1
     assert hook_fail not in json.dumps(payload)
