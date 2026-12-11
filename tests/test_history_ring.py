@@ -338,3 +338,14 @@ async def test_bulk_insert_drops_missing_created_at_and_chunked_anomaly_eviction
     ]
     await repo_big.bulk_insert(normal_rows + anom_rows)
     assert await repo_big.sample_size("chunk_item", 4, 0) == 600
+
+
+async def test_sample_sizes_respects_window_days(session) -> None:
+    repo = HistoryRepository(session)
+    now = datetime.now(UTC)
+    for i in range(5):
+        await repo.add_sale("win_art", 4, 0, 1000.0, created_at=now - timedelta(days=20, minutes=i))
+    for i in range(3):
+        await repo.add_sale("win_art", 4, 0, 1200.0, created_at=now - timedelta(days=1, minutes=i))
+    assert await repo.sample_size("win_art", 4, 0) == 8
+    assert (await repo.sample_sizes("win_art", window_days=7))[(4, 0)] == 3

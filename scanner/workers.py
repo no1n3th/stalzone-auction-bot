@@ -745,7 +745,7 @@ async def dlq_replay_worker(container: Any, stop: asyncio.Event) -> None:
                                     row.id,
                                     backoff_sec=60.0 * (row.attempts + 1),
                                     payload=parsed_payload,
-                                    last_error="replay_delivery_failed",
+                                    last_error=row.last_error or "replay_delivery_failed",
                                 )
                     except Exception as row_exc:
                         err_msg = f"{type(row_exc).__name__}: {row_exc}"
@@ -853,7 +853,9 @@ async def fresh_lots_worker(container: Any, stop: asyncio.Event) -> None:
                 unseen_raw.append(raw)
 
             if unseen_raw:
-                with contextlib.suppress(Exception):
+                try:
                     await scanner.evaluate_fresh_lots(item_id, unseen_raw)
+                except Exception as exc:
+                    log.warning("fresh_48h_eval_failed", item_id=item_id, error=str(exc))
 
         await interruptible_sleep(interval, stop)

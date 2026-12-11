@@ -363,3 +363,43 @@ class TestRateLimitRetry:
         assert notifier._failed == 1
         assert len(dlq) == 1
         assert dlq[0]["channel"] == "discord"
+
+
+async def test_partial_webhook_failure_stores_hashes_and_replays_only_failed() -> None:
+    import json
+
+    hook_ok = "https://discord.com"
+    hook_fail = "https://discord.com"
+    sent_urls: list[str] = []
+    fail_second = True
+
+    def post(url, *a, **kw):
+        sent_urls.append(url)
+        if url == hook_fail and fail_second:
+            return FakeResponse(500)
+        return FakeResponse(200)
+
+    notifier = DiscordNotifier(
+        make_settings(
+            discord_webhook_url=hook_ok,
+            discord_extra_webhooks_json=json.dumps([hook_fail]),
+            notify_send_interval_sec=0,
+        ),
+        session=SimpleNamespace(post=post),
+    )
+    payload: dict = {"embed": {"title": "Test"}}
+    ok = await notifier._send_one(payload)
+    assert ok is False
+    assert sent_urls == [hook_ok, hook_fail]
+    assert "webhooks" not in payload
+    assert len(payload["webhook_hashes"]) == 1
+    assert hook_fail not in json.dumps(payload)
+    assert hook_ok not in json.dumps(payload)
+
+    # Replay from DLQ sends ONLY to hook_fail, never duplicating hook_ok
+    sent_urls.clear()
+    fail_second = False
+    sent_cnt, failed_cnt = await notifier.replay_dlq([payload])
+    assert (sent_cnt, failed_cnt) == (1, 0)
+    assert sent_urls == [hook_fail]
+    assert "webhook_hashes" not in payload

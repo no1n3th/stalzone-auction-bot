@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 from collections.abc import Awaitable, Callable
 from datetime import datetime
@@ -335,11 +336,24 @@ class DiscordNotifier(BaseNotifier):
         attempts before the payload goes to the DLQ. HTTP 4xx/429 responses
         never rotate the strategy (429 is handled via retry_after above).
         """
-        hooks = self.settings.discord_webhooks
+        all_hooks = self.settings.discord_webhooks
+        raw_hashes = payload.get("webhook_hashes")
+        if isinstance(raw_hashes, list) and raw_hashes:
+            wanted = {str(x) for x in raw_hashes if x}
+            hooks = [
+                h for h in all_hooks
+                if hashlib.sha256(h.encode("utf-8")).hexdigest()[:16] in wanted
+            ]
+            if not hooks:
+                log.info("discord_no_matching_webhook_skip")
+                return True
+        else:
+            hooks = all_hooks
         if not hooks:
             log.info("discord_no_webhook_skip")
             return True
         ok = True
+        failed_hashes: list[str] = []
         for hook in hooks:
             await self._hook_buckets.setdefault(
                 hook, TokenBucket(capacity=5, refill_rate=2.5)
@@ -380,6 +394,7 @@ class DiscordNotifier(BaseNotifier):
                         if resp.status >= 400:
                             log.error("discord_send_failed", status=resp.status)
                             ok = False
+                            failed_hashes.append(hashlib.sha256(hook.encode("utf-8")).hexdigest()[:16])
                         else:
                             self._sent += 1
                 except self.NETWORK_ERRORS as exc:
@@ -389,7 +404,12 @@ class DiscordNotifier(BaseNotifier):
                         continue
                     log.error("discord_send_error", error=str(exc) or type(exc).__name__)
                     ok = False
+                    failed_hashes.append(hashlib.sha256(hook.encode("utf-8")).hexdigest()[:16])
                 break
+        if failed_hashes:
+            payload["webhook_hashes"] = failed_hashes
+        else:
+            payload.pop("webhook_hashes", None)
         return ok
 
     async def _send_batch(self, batch: list[dict[str, Any]]) -> None:

@@ -544,8 +544,8 @@ class TestClaimReleaseT5:
         scanner.notifiers = [OkNotifier()]
         await scanner.scan_item("y5vw")
         await scanner.drain()
-        # Post-publish enqueue failure preserves claim so bus/other channels are not double-published
-        assert len(sent) == 0
+        # When ALL notifiers fail to enqueue, claim is released so next scan can retry
+        assert len(sent) == 1
 
 
 async def test_permanent_api_error_negative_cache_and_registry_evict(
@@ -844,12 +844,12 @@ async def test_post_publish_failure_keeps_claim_and_nonblocking_chart(
     assert (time.monotonic() - t0) < 0.20
     await scanner.drain()
 
-    # Because publish already happened before enqueue failed, claim MUST stay intact
+    # Single failing notifier (delivered_any=False) releases claim so next scan retries
     received: list = []
     bus.subscribe(lambda ev: received.append(ev) or _noop())
     assert await scanner.scan_item("y5vw") is True
     await scanner.drain()
-    assert received == []
+    assert len(received) == 1
 
 
 async def test_price_cache_ttl_generation_race_and_immutable_context(
@@ -953,6 +953,90 @@ async def test_evaluate_fresh_lots_respects_invalidated_on_seasonal_item(
         }
     ]
     found = await scanner.evaluate_fresh_lots("rn1z", raw)
+    await scanner.drain()
+    assert found == 0
+    assert received == []
+
+
+async def test_partial_notifier_failure_isolates_channels_and_keeps_claim(
+    session, session_factory, tmp_path: Path
+) -> None:
+    settings = make_settings(tmp_path)
+    await seed_history(session, prices=[1_000_000.0] * 15)
+    await session.commit()
+    lots = [
+        {
+            "id": "lot-partial-ch",
+            "buyoutPrice": 400_000,
+            "amount": 1,
+            "additional": {"qlt": 5, "ptn": 0},
+        }
+    ]
+    scanner, _bus, _ = make_scanner(settings, session_factory, lots, tmp_path)
+
+    class BoomNotifier:
+        channel = "discord"
+
+        def render_event(self, ev, item_name=""):
+            return {"title": ev.title}
+
+        async def enqueue(self, *_a, **_kw):
+            raise RuntimeError("discord queue boom")
+
+    delivered: list[str] = []
+
+    class OkNotifier:
+        channel = "telegram"
+
+        def render_event(self, ev, item_name=""):
+            return "msg"
+
+        async def enqueue(self, key, *_a, **_kw):
+            delivered.append(key)
+
+    scanner.notifiers = [BoomNotifier(), OkNotifier()]  # type: ignore[list-item]
+    assert await scanner.scan_item("y5vw") is True
+    await scanner.drain()
+    assert len(delivered) == 1
+
+    # Because telegram succeeded, claim stays intact on next scan
+    assert await scanner.scan_item("y5vw") is True
+    await scanner.drain()
+    assert len(delivered) == 1
+
+
+async def test_evaluate_fresh_lots_respects_nerfed_at(
+    session, session_factory, tmp_path: Path
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from config.artifacts import ArtifactConfig
+
+    settings = make_settings(tmp_path)
+    now = datetime.now(UTC)
+    nerf_time = now - timedelta(hours=1)
+    await seed_history(session, item_id="wglp", quality=3, upgrade=0, prices=[1_000_000.0] * 10)
+    await session.commit()
+
+    scanner, bus, _ = make_scanner(settings, session_factory, [], tmp_path)
+    scanner.registry._by_id["wglp"] = ArtifactConfig(
+        item_id="wglp", name="Kalina", tier="S", min_quality=2, nerfed_at=nerf_time
+    )
+    scanner.market_group["wglp"] = {(3, 0): [900_000.0]}
+    received: list = []
+    bus.subscribe(lambda ev: received.append(ev) or _noop())
+
+    raw = [
+        {
+            "id": "fresh-nerfed-item",
+            "buyoutPrice": 400_000,
+            "amount": 1,
+            "startTime": (now - timedelta(seconds=20)).isoformat(),
+            "endTime": (now - timedelta(seconds=20) + timedelta(hours=48)).isoformat(),
+            "additional": {"qlt": 3, "ptn": 0},
+        }
+    ]
+    found = await scanner.evaluate_fresh_lots("wglp", raw)
     await scanner.drain()
     assert found == 0
     assert received == []

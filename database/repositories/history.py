@@ -417,14 +417,22 @@ class HistoryRepository:
         return (await self.sample_sizes(item_id)).get((quality, upgrade), 0)
 
     async def sample_sizes(
-        self, item_id: str, min_created_at: datetime | None = None
+        self,
+        item_id: str,
+        min_created_at: datetime | None = None,
+        window_days: int | None = None,
     ) -> dict[tuple[int, int], int]:
         stmt = select(
             AuctionHistoryRow.quality,
             AuctionHistoryRow.upgrade,
             func.count(AuctionHistoryRow.id),
         ).where(AuctionHistoryRow.item_id == item_id)
-        if min_created_at is not None:
+        if window_days:
+            since = datetime.now(UTC) - timedelta(days=window_days)
+            if min_created_at is not None:
+                since = max(since, _to_utc(min_created_at))
+            stmt = stmt.where(AuctionHistoryRow.created_at >= since)
+        elif min_created_at is not None:
             stmt = stmt.where(AuctionHistoryRow.created_at >= _to_utc(min_created_at))
         stmt = stmt.group_by(AuctionHistoryRow.quality, AuctionHistoryRow.upgrade)
         rows = await self.session.execute(stmt)

@@ -302,7 +302,7 @@ class AuctionScanner:
             max_seen_q = max(item_lot.quality for item_lot in lots)
             rl = getattr(self.client, "rate_limiter", None)
             if (
-                max_seen_q <= int(self.settings.global_max_quality)
+                max_seen_q < int(self.settings.global_max_quality)
                 and rl is not None
                 and await rl.try_acquire()
             ):
@@ -388,7 +388,7 @@ class AuctionScanner:
                     monotonic_min_samples=getattr(self.settings, "monotonic_min_samples", 0),
                     min_created_at=nerf_dt,
                 )
-                raw_samples = await history.sample_sizes(item_id, min_created_at=nerf_dt)
+                raw_samples = await history.sample_sizes(item_id, min_created_at=nerf_dt, window_days=window_days)
                 if self._cache_gen.get(item_id, 0) == gen0:
                     self._price_cache[item_id] = (
                         dict(avg_cache),
@@ -681,35 +681,51 @@ class AuctionScanner:
                 detected_at=detected_at,
                 lot_signature=lot.signature,
             )
-            published = True
-            await asyncio.shield(self._stamp_published(lot))
-            self.metrics.inc("mid_level_hits" if is_mid else "lots_profitable")
             await self.bus.publish(event)
+            delivered_any = not bool(self.notifiers)
 
             if self.notifiers:
                 discord = next((n for n in self.notifiers if isinstance(n, DiscordNotifier)), None)
                 if discord is not None:
-                    embed = discord.build_embed(
-                        lot,
-                        item_name=item_name,
-                        avg_price=card_avg,
-                        next_price=next_price,
-                        market_min=market_min,
-                        title=title_override,
-                        icon_url=icon_url,
-                        db_records_count=db_records_count,
-                        has_chart=chart_png is not None,
-                        detected_at=event.detected_at,
-                        base_avg_price=base_avg_price,
-                        has_own_avg=has_own_stats,
-                        lot_points=lot_pts,
-                    )
-                    await discord.enqueue(lot.signature, embed, event.detected_at, chart_png)
+                    try:
+                        embed = discord.build_embed(
+                            lot,
+                            item_name=item_name,
+                            avg_price=card_avg,
+                            next_price=next_price,
+                            market_min=market_min,
+                            title=title_override,
+                            icon_url=icon_url,
+                            db_records_count=db_records_count,
+                            has_chart=chart_png is not None,
+                            detected_at=event.detected_at,
+                            base_avg_price=base_avg_price,
+                            has_own_avg=has_own_stats,
+                            lot_points=lot_pts,
+                        )
+                        await discord.enqueue(lot.signature, embed, event.detected_at, chart_png)
+                        delivered_any = True
+                    except Exception as exc:
+                        log.error("discord_enqueue_failed", item_id=lot.item_id, error=str(exc))
                 for notifier in self.notifiers:
                     if notifier is discord:
                         continue
-                    renderable = notifier.render_event(event, item_name=item_name)
-                    await notifier.enqueue(lot.signature, renderable, event.detected_at, chart_png)
+                    try:
+                        renderable = notifier.render_event(event, item_name=item_name)
+                        await notifier.enqueue(lot.signature, renderable, event.detected_at, chart_png)
+                        delivered_any = True
+                    except Exception as exc:
+                        log.error(
+                            "notifier_enqueue_failed",
+                            channel=getattr(notifier, "channel", type(notifier).__name__),
+                            item_id=lot.item_id,
+                            error=str(exc),
+                        )
+            if not delivered_any:
+                raise RuntimeError("all_notifiers_enqueue_failed")
+            published = True
+            await asyncio.shield(self._stamp_published(lot))
+            self.metrics.inc("mid_level_hits" if is_mid else "lots_profitable")
             await asyncio.shield(self._stamp_queued(lot))
         except BaseException:
             if not published:
@@ -784,6 +800,7 @@ class AuctionScanner:
         window_days = self.seasons.history_window_days(item_id)
         adapt_weight = self.seasons.adapt_weight(item_id)
         seasonal = self.seasons.is_seasonal(item_id)
+        nerf_dt = _nerfed_cutoff(getattr(art, "nerfed_at", None))
         async with read_session(self.db) as session:
             history = HistoryRepository(
                 session,
@@ -795,8 +812,11 @@ class AuctionScanner:
                 window_days=window_days,
                 fast_adapt_weight=adapt_weight,
                 monotonic_min_samples=getattr(self.settings, "monotonic_min_samples", 0),
+                min_created_at=nerf_dt,
             )
-            raw_samples = await history.sample_sizes(item_id)
+            raw_samples = await history.sample_sizes(
+                item_id, min_created_at=nerf_dt, window_days=window_days
+            )
             samples = {k: raw_samples.get(k, 0) for k in set(list(avg_cache) + list(market_min))}
             invalid_keys = await MetaStateRepository(session).invalidated_keys()
             sent_repo = SentLotsRepository(session, cooldown_min=self.settings.notify_cooldown_min)
@@ -840,7 +860,9 @@ class AuctionScanner:
             mid_top_mult=self.settings.mid_top_multiplier,
             sent_checker=lambda sig: sig in sent_sigs,
             content_sent_checker=lambda sig: sig in sent_content_sigs,
-            threshold_provider=self.registry.threshold_for,
+            threshold_provider=lambda iid, q, u: (
+                self.registry.threshold_for(iid, q, u) * self.seasons.threshold_multiplier(iid)
+            ),
             global_min_quality=self.settings.global_min_quality,
             global_max_quality=self.settings.global_max_quality,
             upgrade_scan_mode=self.settings.upgrade_scan_mode,
