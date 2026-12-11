@@ -322,16 +322,6 @@ class Settings(BaseSettings):
         )
 
     @property
-    def discord_effective_proxy(self) -> str:
-        proxies = self.get_discord_proxies()
-        return proxies[0] if proxies else ""
-
-    @property
-    def telegram_effective_proxy(self) -> str:
-        proxies = self.get_telegram_proxies()
-        return proxies[0] if proxies else ""
-
-    @property
     def is_demo_mode(self) -> bool:
         return bool(self.api_demo_mode)
 

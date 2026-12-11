@@ -1445,11 +1445,14 @@ async def test_bot_offline_announcement_skip_dlq_and_compose_depends_on(tmp_path
 
         c._dlq_factory = fake_dlq
 
+        rendered_events: list = []
+
         class FakeNotifier:
             channel = "discord"
             queue = q
 
             def render_event(self, ev, item_name=""):
+                rendered_events.append(ev)
                 return {"title": ev.title}
 
             async def enqueue(
@@ -1465,6 +1468,19 @@ async def test_bot_offline_announcement_skip_dlq_and_compose_depends_on(tmp_path
         c.notifiers = [FakeNotifier()]  # type: ignore[list-item]
         await c.stop()
         assert order == ["offline_enqueued", "closed"]
+        assert len(rendered_events) == 1
+        card = rendered_events[0].fields["card"]
+        assert (
+            card["title"]
+            == "\U0001f534 \u0411\u043e\u0442 \u043e\u0441\u0442\u0430\u043d\u043e\u0432\u043b\u0435\u043d"
+        )
+        assert card["color"] == "#E74C3C"
+        field_names = [f["name"] for f in card["fields"]]
+        assert field_names == [
+            "\u0412\u0440\u0435\u043c\u044f \u043e\u0441\u0442\u0430\u043d\u043e\u0432\u043a\u0438",
+            "\u0410\u043f\u0442\u0430\u0439\u043c",
+            "\u041f\u0440\u0438\u0447\u0438\u043d\u0430",
+        ]
         # Undrained skip_dlq=True message must NOT be dumped into DLQ
         assert dlq_entries == []
     finally:

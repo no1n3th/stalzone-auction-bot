@@ -342,27 +342,62 @@ class AppContainer:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
 
+    @staticmethod
+    def _format_uptime(seconds: float) -> str:
+        total = max(0, int(seconds))
+        days, rem = divmod(total, 86400)
+        hours, rem = divmod(rem, 3600)
+        mins, secs = divmod(rem, 60)
+        parts: list[str] = []
+        if days:
+            parts.append(f"{days}\u0434")
+        if hours or days:
+            parts.append(f"{hours}\u0447")
+        if mins or hours or days:
+            parts.append(f"{mins}\u043c")
+        parts.append(f"{secs}\u0441")
+        return " ".join(parts)
+
     async def _announce_offline(self) -> None:
         if not self.notifiers:
             return
-        from datetime import UTC, datetime
+        from datetime import UTC, datetime, tzinfo
+        from zoneinfo import ZoneInfo
 
         from models.events import EventType, NotificationEvent
 
         now = datetime.now(UTC)
+        tz_name = str(getattr(self.settings, "timezone", "Europe/Moscow") or "Europe/Moscow")
+        tz: tzinfo
+        try:
+            tz = ZoneInfo(tz_name)
+        except Exception:
+            tz = UTC
+        local_ts = now.astimezone(tz).strftime("%d.%m.%Y %H:%M:%S")
+        uptime_str = self._format_uptime(time.time() - self.started_at)
         title_offline = "\U0001f534 \u0411\u043e\u0442 \u043e\u0441\u0442\u0430\u043d\u043e\u0432\u043b\u0435\u043d"
         card = {
             "card": True,
             "title": title_offline,
-            "color": 0xED4245,
+            "color": "#E74C3C",
             "fields": [
                 {
-                    "name": "\u0421\u0442\u0430\u0442\u0443\u0441",
-                    "value": "\u041e\u0441\u0442\u0430\u043d\u043e\u0432\u043a\u0430 (graceful shutdown)",
+                    "name": "\u0412\u0440\u0435\u043c\u044f \u043e\u0441\u0442\u0430\u043d\u043e\u0432\u043a\u0438",
+                    "value": local_ts,
+                    "inline": True,
+                },
+                {
+                    "name": "\u0410\u043f\u0442\u0430\u0439\u043c",
+                    "value": uptime_str,
+                    "inline": True,
+                },
+                {
+                    "name": "\u041f\u0440\u0438\u0447\u0438\u043d\u0430",
+                    "value": "\u041f\u043b\u0430\u043d\u043e\u0432\u0430\u044f \u043e\u0441\u0442\u0430\u043d\u043e\u0432\u043a\u0430 (SIGTERM/SIGINT)",
                     "inline": False,
                 },
             ],
-            "footer": f"\u041c\u043e\u043d\u0438\u0442\u043e\u0440\u0438\u043d\u0433 \u0430\u0443\u043a\u0446\u0438\u043e\u043d\u0430 \u2022 \u041e\u0444\u0444\u043b\u0430\u0439\u043d \u2022 {now.strftime('%Y-%m-%d %H:%M:%S UTC')}",
+            "footer": f"\u041c\u043e\u043d\u0438\u0442\u043e\u0440\u0438\u043d\u0433 \u0430\u0443\u043a\u0446\u0438\u043e\u043d\u0430 \u2022 \u041e\u0444\u0444\u043b\u0430\u0439\u043d \u2022 {local_ts}",
         }
         offline_event = NotificationEvent(
             event_type=EventType.BOT_OFFLINE,
@@ -381,9 +416,11 @@ class AppContainer:
                 )
 
     async def stop(self) -> None:
+        announced = False
         if self._started_ok:
             log.info("bot_stopped", reason="graceful_shutdown")
             await self._announce_offline()
+            announced = True
         else:
             log.warning("bot_start_failed", reason="startup_aborted")
         self.stop_event.set()
@@ -392,6 +429,12 @@ class AppContainer:
         others = [t for t in self.worker_tasks if t not in scanners and t not in senders]
         grace = max(5.0, float(getattr(self.settings, "shutdown_grace_sec", 45.0)))
         t_stop0 = time.monotonic()
+        if announced and senders:
+            deadline_off = time.monotonic() + min(5.0, grace * 0.2)
+            while time.monotonic() < deadline_off and any(
+                not n.queue.empty() for n in self.notifiers
+            ):
+                await asyncio.sleep(0.05)
         await self._drain_or_cancel(scanners, timeout=min(10.0, grace * 0.25))
         if self.scanner is not None and hasattr(self.scanner, "drain"):
             with contextlib.suppress(Exception):
