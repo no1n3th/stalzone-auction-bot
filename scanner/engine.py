@@ -218,12 +218,26 @@ class AuctionScanner:
         self.metrics.inc("lots_fetched", len(raw_lots))
 
         lots: list[Lot] = []
+        allowed_durations = getattr(
+            self.settings, "allowed_duration_hours_tuple", (6.0, 12.0, 24.0, 48.0)
+        )
+        duration_tol = float(getattr(self.settings, "lot_duration_tolerance_hours", 0.1))
+        invalid_dur_logged = False
         for raw in raw_lots:
             try:
                 lot = Lot.from_api(item_id, raw)
             except (ValueError, TypeError, KeyError) as exc:
                 log.debug("lot_parse_skipped", item_id=item_id, error=str(exc))
                 continue
+            if not lot.is_valid_duration(allowed_durations, duration_tol):
+                self.metrics.inc("lot_invalid_duration")
+                if not invalid_dur_logged:
+                    log.warning(
+                        "lot_nonstandard_duration",
+                        item_id=item_id,
+                        duration_hours=round(lot.duration_hours or 0.0, 2),
+                    )
+                    invalid_dur_logged = True
             # Defensive normalisation: the Stalzone API occasionally omits or
             # mis-parses ptn/qlt extras, which used to collapse every level of
             # an item into one (quality, 0) competitor group (live bug: Магма
@@ -428,6 +442,14 @@ class AuctionScanner:
             if sig in sent_content_sigs:
                 continue
             sent_content_sigs.add(sig)
+            if lot.start_time is not None and hasattr(self.metrics, "observe"):
+                st = (
+                    lot.start_time
+                    if lot.start_time.tzinfo is not None
+                    else lot.start_time.replace(tzinfo=UTC)
+                )
+                age_sec = max(0.0, (datetime.now(UTC) - st).total_seconds())
+                self.metrics.observe("lot_age_at_detection_seconds", age_sec)
             try:
                 await self._on_profitable(lot, ctx, is_mid=lot.upgrade not in LIQUID_UPGRADES)
             except Exception:

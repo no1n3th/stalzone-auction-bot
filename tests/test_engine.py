@@ -751,3 +751,41 @@ async def test_lots_truncation_next_page_and_fresh_48h_fast_track(
     assert metrics.get("fresh_48h_lots_found") == 1.0
     assert len(received) == 1
     assert "Новый лот (48ч)" in received[0].title
+
+
+async def test_nonstandard_duration_kept_and_detection_age_observed(
+    session, session_factory, tmp_path: Path
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from metrics.metrics import MetricsCollector
+
+    settings = make_settings(tmp_path)
+    await seed_history(session, prices=[1_000_000.0] * 10)
+    await session.commit()
+    now = datetime.now(UTC)
+    lots = [
+        {
+            "id": "nonstd-1",
+            "buyoutPrice": 300_000,
+            "amount": 1,
+            "startTime": (now - timedelta(seconds=25)).isoformat(),
+            "endTime": (now - timedelta(seconds=25) + timedelta(hours=5)).isoformat(),
+            "additional": {"qlt": 5, "ptn": 0},
+        },
+        {
+            "id": "nonstd-2",
+            "buyoutPrice": 900_000,
+            "amount": 1,
+            "startTime": (now - timedelta(seconds=20)).isoformat(),
+            "endTime": (now - timedelta(seconds=20) + timedelta(hours=7)).isoformat(),
+            "additional": {"qlt": 5, "ptn": 0},
+        },
+    ]
+    scanner, _bus, _ = make_scanner(settings, session_factory, lots, tmp_path)
+    m = MetricsCollector(enabled=True)
+    scanner.metrics = m
+    assert await scanner.scan_item("y5vw") is True
+    assert len(scanner.market_lots["y5vw"]) == 2
+    assert m.get("lot_invalid_duration") == 2.0
+    assert m.get("lot_age_at_detection_seconds") >= 20.0

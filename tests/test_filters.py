@@ -593,16 +593,17 @@ def test_a2_lot_start_time_deterministic_signature_and_duration() -> None:
     assert lot_a.signature == lot_b.signature
     assert lot_a.duration_hours == pytest.approx(24.0)
 
-    with pytest.raises(ValueError, match="invalid lot duration"):
-        Lot.from_api(
-            "y5vw",
-            {
-                "buyoutPrice": 120_000,
-                "startTime": t0.isoformat(),
-                "endTime": (t0 + timedelta(hours=5)).isoformat(),
-                "additional": {"qlt": 3, "ptn": 0},
-            },
-        )
+    non_std = Lot.from_api(
+        "y5vw",
+        {
+            "buyoutPrice": 120_000,
+            "startTime": t0.isoformat(),
+            "endTime": (t0 + timedelta(hours=5)).isoformat(),
+            "additional": {"qlt": 3, "ptn": 0},
+        },
+    )
+    assert non_std.duration_hours == pytest.approx(5.0)
+    assert non_std.has_valid_duration is False
 
     ctx = make_ctx(sent_checker=lambda sig: sig == lot_b.legacy_signature)
     assert DedupFilter().check(lot_b, ctx) is False

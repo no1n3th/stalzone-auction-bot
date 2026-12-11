@@ -29,13 +29,19 @@ _METRICS = [
     "lots_possibly_truncated",
     "lots_next_page_fetched",
     "fresh_48h_lots_found",
+    "lot_invalid_duration",
+]
+
+_HISTOGRAMS = [
+    "lot_age_at_detection_seconds",
+    "scan_duration_seconds",
 ]
 
 
 class MetricsCollector:
     def __init__(self, enabled: bool = True) -> None:
         self.enabled = enabled and _HAVE_PROM
-        self._local: dict[str, float] = {name: 0.0 for name in _METRICS}
+        self._local: dict[str, float] = {name: 0.0 for name in (*_METRICS, *_HISTOGRAMS)}
         if self.enabled:
             self.registry = CollectorRegistry()
             self._counters = {
@@ -43,7 +49,10 @@ class MetricsCollector:
                 for name in _METRICS
             }
             self._gauges: dict[str, Any] = {}
-            self._histograms: dict[str, Any] = {}
+            self._histograms = {
+                name: Histogram(f"stalzone_{name}", f"stalzone {name}", registry=self.registry)
+                for name in _HISTOGRAMS
+            }
 
     def inc(self, name: str, value: float = 1.0) -> None:
         self._local[name] = self._local.get(name, 0.0) + value

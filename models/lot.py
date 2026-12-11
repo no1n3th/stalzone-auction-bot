@@ -100,12 +100,19 @@ class Lot(BaseModel):
         end = self.end_time if self.end_time.tzinfo else self.end_time.replace(tzinfo=UTC)
         return (end - start).total_seconds() / 3600.0
 
-    @property
-    def has_valid_duration(self) -> bool:
+    def is_valid_duration(
+        self,
+        allowed_hours: tuple[float, ...] = (6.0, 12.0, 24.0, 48.0),
+        tolerance_hours: float = 0.1,
+    ) -> bool:
         hours = self.duration_hours
         if hours is None:
             return True
-        return any(abs(hours - allowed) <= 0.1 for allowed in (6.0, 12.0, 24.0, 48.0))
+        return any(abs(hours - allowed) <= tolerance_hours for allowed in allowed_hours)
+
+    @property
+    def has_valid_duration(self) -> bool:
+        return self.is_valid_duration()
 
     @property
     def signature(self) -> str:
@@ -189,6 +196,4 @@ class Lot(BaseModel):
             start_time=_parse_dt(payload.get("startTime")),
             end_time=_parse_dt(payload.get("endTime")),
         )
-        if not lot.has_valid_duration:
-            raise ValueError(f"invalid lot duration: {lot.duration_hours!r}h")
         return lot

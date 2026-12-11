@@ -85,6 +85,8 @@ class Settings(BaseSettings):
     s_tier_mid_upgrade_min_quality: int = 3
     min_lot_points: int = 1
     min_lot_price_rub: float = 100_000.0
+    lot_duration_tolerance_hours: float = 0.1
+    lot_allowed_durations_hours: str = "6,12,24,48"
     fresh_48h_enabled: bool = True
     fresh_48h_tiers: str = "S"
     fresh_48h_max_age_sec: int = 300
@@ -249,6 +251,18 @@ class Settings(BaseSettings):
     @property
     def allowed_tier_set(self) -> set[str]:
         return {p.strip().upper() for p in self.allowed_tiers.split(",") if p.strip()}
+
+    @property
+    def allowed_duration_hours_tuple(self) -> tuple[float, ...]:
+        out: list[float] = []
+        for part in self.lot_allowed_durations_hours.split(","):
+            part = part.strip()
+            if part:
+                try:
+                    out.append(float(part))
+                except ValueError:
+                    continue
+        return tuple(out) or (6.0, 12.0, 24.0, 48.0)
 
     @property
     def fresh_48h_tier_set(self) -> set[str]:
