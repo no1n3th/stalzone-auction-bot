@@ -72,69 +72,86 @@ async def config_reload_worker(container: Any, stop: asyncio.Event) -> None:
         await interruptible_sleep(container.settings.config_reload_interval_sec, stop)
 
 
-async def history_sync_worker(container: Any, stop: asyncio.Event) -> None:
-    """Periodically pull sales history for tracked items into the ring buffer."""
-    settings = container.settings
+def _parse_history_entries(
+    container: Any, item_id: str, raw: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
     from models.lot import parse_ptn
+
+    rows: list[dict[str, Any]] = []
+    for entry in raw:
+        extra = entry.get("additional") or {}
+        upgrade = parse_ptn(extra["ptn"] if "ptn" in extra else entry.get("upgrade"))
+        if upgrade is None:
+            continue
+        raw_time = entry.get("time") or entry.get("created_at")
+        created_at = None
+        if isinstance(raw_time, str) and raw_time:
+            with contextlib.suppress(ValueError):
+                created_at = datetime.fromisoformat(raw_time.replace("Z", "+00:00"))
+        if created_at is None:
+            if getattr(container, "metrics", None) is not None:
+                container.metrics.inc("history_rows_no_time_dropped")
+            continue
+        raw_price = float(entry.get("price", 0) or 0)
+        if not math.isfinite(raw_price) or raw_price <= 0 or raw_price > 10_000_000_000:
+            continue
+        amount = max(1, int(entry.get("amount", 1) or 1))
+        if amount > 1:
+            if getattr(container, "metrics", None) is not None:
+                container.metrics.inc("history_rows_stacked_seen")
+            log.warning("history_row_stacked_seen", item_id=item_id, amount=amount)
+        rows.append(
+            {
+                "item_id": item_id,
+                "quality": int(extra.get("qlt", entry.get("quality", 0)) or 0),
+                "upgrade": upgrade,
+                "price": raw_price,
+                "amount": amount,
+                "source": "history",
+                "created_at": created_at,
+            }
+        )
+    return rows
+
+
+async def history_sync_worker(container: Any, stop: asyncio.Event) -> None:
+    import time
+
+    settings = container.settings
+    completed_full_sync: set[str] = set()
+    last_progress_ts = time.monotonic()
 
     while not stop.is_set():
         for item_id in container.artifacts.ids():
             if stop.is_set():
                 break
             rl = getattr(container, "rate_limiter", None)
-            hist_res = float(getattr(settings, "history_budget_reserve", 10.0))
+            hist_res = float(getattr(settings, "history_budget_reserve", 60.0))
+            starve_sec = max(
+                60.0, float(getattr(settings, "history_starvation_max_minutes", 15)) * 60.0
+            )
+            starving = (time.monotonic() - last_progress_ts) >= starve_sec
             while (
-                rl is not None
+                not starving
+                and rl is not None
                 and hasattr(rl, "has_headroom")
                 and not rl.has_headroom(reserve=hist_res)
                 and not stop.is_set()
             ):
                 await interruptible_sleep(1.0, stop)
+                starving = (time.monotonic() - last_progress_ts) >= starve_sec
             if stop.is_set():
                 break
+            if starving and rl is not None and hasattr(rl, "acquire"):
+                await rl.acquire()
             try:
-                raw = await container.client.get_history(
-                    item_id, limit=max(200, settings.history_rows_per_item)
-                )
-                rows = []
-                for entry in raw:
-                    extra = entry.get("additional") or {}
-                    upgrade = parse_ptn(extra["ptn"] if "ptn" in extra else entry.get("upgrade"))
-                    if upgrade is None:
-                        log.debug(
-                            "history_row_ptn_invalid_dropped",
-                            item_id=item_id,
-                            ptn=extra.get("ptn", entry.get("upgrade")),
-                        )
-                        continue
-                    raw_time = entry.get("time") or entry.get("created_at")
-                    created_at = None
-                    if isinstance(raw_time, str) and raw_time:
-                        with contextlib.suppress(ValueError):
-                            created_at = datetime.fromisoformat(raw_time.replace("Z", "+00:00"))
-                    if created_at is None:
-                        if getattr(container, "metrics", None) is not None:
-                            container.metrics.inc("history_rows_no_time_dropped")
-                        continue
-                    raw_price = float(entry.get("price", 0) or 0)
-                    if not math.isfinite(raw_price) or raw_price <= 0 or raw_price > 10_000_000_000:
-                        continue
-                    amount = max(1, int(entry.get("amount", 1) or 1))
-                    if amount > 1:
-                        if getattr(container, "metrics", None) is not None:
-                            container.metrics.inc("history_rows_stacked_seen")
-                        log.warning("history_row_stacked_seen", item_id=item_id, amount=amount)
-                    rows.append(
-                        {
-                            "item_id": item_id,
-                            "quality": int(extra.get("qlt", entry.get("quality", 0)) or 0),
-                            "upgrade": upgrade,
-                            "price": raw_price,
-                            "amount": amount,
-                            "source": "history",
-                            "created_at": created_at,
-                        }
-                    )
+                full_limit = max(200, int(settings.history_rows_per_item))
+                first_pass = item_id not in completed_full_sync
+                req_limit = full_limit if first_pass else 200
+                raw = await container.client.get_history(item_id, limit=req_limit)
+                rows = _parse_history_entries(container, item_id, raw)
+                need_full_escalation = False
+                committed_updates = False
                 if rows:
                     async with write_session(container.db) as session:
                         repo = HistoryRepository(
@@ -146,11 +163,45 @@ async def history_sync_worker(container: Any, stop: asyncio.Event) -> None:
                         fresh_rows = await repo.filter_new(
                             rows, retention_days=settings.history_retention_days
                         )
+                        if (
+                            not first_pass
+                            and full_limit > 200
+                            and len(raw) >= 200
+                            and len(fresh_rows) >= int(len(raw) * 0.9)
+                        ):
+                            need_full_escalation = True
                         if fresh_rows:
                             inserted, evicted = await repo.bulk_insert_net(fresh_rows)
+                            committed_updates = inserted > 0 or evicted > 0
                             net = max(0, inserted - evicted)
                             if net > 0 and getattr(container, "metrics", None) is not None:
                                 container.metrics.inc("history_rows", net)
+                if need_full_escalation:
+                    raw_full = await container.client.get_history(item_id, limit=full_limit)
+                    rows_full = _parse_history_entries(container, item_id, raw_full)
+                    if rows_full:
+                        async with write_session(container.db) as session2:
+                            repo2 = HistoryRepository(
+                                session2,
+                                rows_per_item=settings.history_rows_per_item,
+                                cheapest_only=settings.history_cheapest_only,
+                                metrics=getattr(container, "metrics", None),
+                            )
+                            fresh_full = await repo2.filter_new(
+                                rows_full, retention_days=settings.history_retention_days
+                            )
+                            if fresh_full:
+                                ins2, ev2 = await repo2.bulk_insert_net(fresh_full)
+                                committed_updates = committed_updates or ins2 > 0 or ev2 > 0
+                                net2 = max(0, ins2 - ev2)
+                                if net2 > 0 and getattr(container, "metrics", None) is not None:
+                                    container.metrics.inc("history_rows", net2)
+                if committed_updates:
+                    scanner = getattr(container, "scanner", None)
+                    if scanner is not None and hasattr(scanner, "invalidate"):
+                        scanner.invalidate(item_id)
+                completed_full_sync.add(item_id)
+                last_progress_ts = time.monotonic()
             except Exception as exc:
                 log.warning("history_sync_failed", item_id=item_id, error=str(exc))
             await interruptible_sleep(0.3, stop)

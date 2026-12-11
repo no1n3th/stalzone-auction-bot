@@ -61,7 +61,8 @@ class Settings(BaseSettings):
     rate_limit_capacity: int = 400
     rate_limit_window_sec: int = 60
     scan_budget_reserve: float = 20.0
-    history_budget_reserve: float = 10.0
+    history_budget_reserve: float = 60.0
+    history_starvation_max_minutes: int = 15
 
     # --- Scanner ---
     liquid_interval_sec: int = 60

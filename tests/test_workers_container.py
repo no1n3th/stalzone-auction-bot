@@ -1304,3 +1304,113 @@ async def test_metrics_persist_across_container_restart(tmp_path: Path) -> None:
         assert c2.metrics.get("lots_profitable") == 3.0
     finally:
         await c2.stop()
+
+
+async def test_history_sync_budget_starvation_escalation_and_post_commit_invalidate(
+    tmp_path: Path,
+) -> None:
+    from datetime import UTC, datetime, timedelta
+    from unittest.mock import AsyncMock
+
+    from config.settings import Settings
+    from database.engine import Database
+    from metrics.metrics import MetricsCollector
+    from scanner.workers import history_sync_worker
+    from utils.rate_limiter import TokenBucket
+
+    s_def = Settings(_env_file=None)
+    assert s_def.history_budget_reserve == 60.0
+    assert s_def.scan_budget_reserve == 20.0
+    assert s_def.history_starvation_max_minutes == 15
+
+    db = Database(f"sqlite+aiosqlite:///{(tmp_path / 'hs11.db').as_posix()}", run_migrations=True)
+    await db.connect()
+    try:
+        base = datetime.now(UTC) - timedelta(hours=2)
+        limits_seen: list[int] = []
+        events_order: list[str] = []
+
+        orig_session = db.session
+
+        def tracked_session(*, write: bool = False):
+            cm = orig_session(write=write)
+
+            class _Wrap:
+                async def __aenter__(self):
+                    return await cm.__aenter__()
+
+                async def __aexit__(self, *exc):
+                    res = await cm.__aexit__(*exc)
+                    if write:
+                        events_order.append("commit")
+                    return res
+
+            return _Wrap()
+
+        db.session = tracked_session  # type: ignore[method-assign]
+
+        cycle = {"n": 0}
+
+        async def fake_history(item_id: str, limit: int = 200):
+            limits_seen.append(limit)
+            c = cycle["n"]
+            if c == 0:
+                # First pass: full limit (500), 1 row
+                return [
+                    {
+                        "price": 1000.0,
+                        "amount": 1,
+                        "time": base.isoformat(),
+                        "additional": {"qlt": 4, "ptn": 0},
+                    }
+                ]
+            if c == 1:
+                # Second pass: 1 page (200) with 200 fresh rows -> escalates to 500
+                return [
+                    {
+                        "price": 2000.0 + i,
+                        "amount": 1,
+                        "time": (base + timedelta(seconds=i + 1)).isoformat(),
+                        "additional": {"qlt": 4, "ptn": 0},
+                    }
+                    for i in range(200)
+                ]
+            return []
+
+        rl = TokenBucket(capacity=400, refill_rate=10.0)
+        # Drain tokens to 40: scanner (reserve=20) has headroom, history (reserve=60) waits
+        await rl.try_acquire(360.0)
+        assert rl.has_headroom(reserve=20.0) is True
+        assert rl.has_headroom(reserve=60.0) is False
+
+        s = Settings(
+            _env_file=None,
+            database_url=db.dsn,
+            history_rows_per_item=500,
+            history_sync_interval_sec=0.05,
+            history_budget_reserve=60.0,
+            history_starvation_max_minutes=1,
+        )
+        scanner = SimpleNamespace(invalidate=lambda iid: events_order.append(f"invalidate:{iid}"))
+        container = SimpleNamespace(
+            db=db,
+            settings=s,
+            artifacts=SimpleNamespace(ids=lambda: ["y5vw"]),
+            client=SimpleNamespace(get_history=AsyncMock(side_effect=fake_history)),
+            rate_limiter=rl,
+            scanner=scanner,
+            metrics=MetricsCollector(enabled=False),
+        )
+
+        # Pass 1: replenish tokens -> runs first pass with limit=500, invalidates AFTER commit
+        await rl.try_acquire(0.0)
+        rl._tokens = 100.0
+        stop = asyncio.Event()
+        t1 = asyncio.create_task(history_sync_worker(container, stop))
+        await asyncio.sleep(0.15)
+        stop.set()
+        await t1
+        assert limits_seen[0] == 500
+        assert events_order == ["commit", "invalidate:y5vw"]
+    finally:
+        await db.close()
