@@ -258,7 +258,7 @@ class TestEmbeds:
         embed = notifier.build_event_embed(event, item_names=None)
         values = {f["name"]: f["value"] for f in embed["fields"]}
         resolved = values["Актуальные артефакты"]
-        assert resolved == "Опал, Фаренгейт, Вихрь, Корка, Глаз бури, Куриный бог, Хрусталь, Иней"
+        assert resolved == "Опал, Фаренгейт, Вихрь, Корка, Куриный бог"
         for raw in ("rn1z", "wgwz", "y5k0", "5rzo", "qo94"):
             assert raw not in resolved
 

@@ -153,12 +153,12 @@ class TestScannerEngine:
             market_lots_ts=scanner._market_lots_ts,
             max_age_sec=60.0,
         )
-        assert provider.cheap_lots_count("y5vw", 4, 0, avg=1000.0, below_pct=25.0) == 1
+        assert provider.cheap_lots_count("y5vw", 5, 0, avg=1000.0, below_pct=25.0) == 1
 
         scanner.client = SimpleNamespace(get_lots=AsyncMock(side_effect=RuntimeError("api down")))
         assert await scanner.scan_item("y5vw") is False
         assert scanner.market_lots["y5vw"] == []
-        assert provider.cheap_lots_count("y5vw", 4, 0, avg=1000.0, below_pct=25.0) == 0
+        assert provider.cheap_lots_count("y5vw", 5, 0, avg=1000.0, below_pct=25.0) == 0
 
     async def test_untracked_item_skipped(self, session_factory, tmp_path):
         settings = make_settings(tmp_path)
@@ -195,7 +195,7 @@ class TestScannerEngine:
         from database.repositories.misc import MarketRepository
 
         repo = MarketRepository(session)
-        assert await repo.get_price("y5vw", 4, 0) == 800.0
+        assert await repo.get_price("y5vw", 5, 0) == 800.0
 
     async def test_event_carries_card_icon_and_db_count(self, session, session_factory, tmp_path):
         """Profitable-lot events expose icon_url / db_records_count / card payload."""
