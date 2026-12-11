@@ -382,6 +382,17 @@ class ArtifactRegistry:
         self._by_id[artifact.item_id] = artifact
         return True
 
+    def evict(self, item_id: str, dump_path: Path | None = None) -> bool:
+        """Remove a dynamically registered artifact; static YAML items are untouched."""
+        if item_id not in self._dynamic:
+            return False
+        self._dynamic.pop(item_id, None)
+        self._by_id.pop(item_id, None)
+        if dump_path is not None:
+            with contextlib.suppress(Exception):
+                self.dump_dynamic(dump_path)
+        return True
+
     def set_icon_category(self, item_id: str, sub: IconCategory) -> bool:
         """Persist hydrated icon_category override across YAML reloads (N1)."""
         self._icon_overrides[item_id] = sub

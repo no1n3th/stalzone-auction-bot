@@ -90,6 +90,8 @@ class AuctionScanner:
         self.filters = default_chain()
         self.market_lots: dict[str, list[Lot]] = {}
         self._market_lots_ts: dict[str, float] = {}
+        self._perm_error_streak: dict[str, int] = {}
+        self._negative_cache_until: dict[str, float] = {}
         self._market_snap_sig: dict[str, tuple[tuple[float, float, float, int], ...]] = (
             {}
         )  # shared with meta worker
@@ -162,36 +164,44 @@ class AuctionScanner:
         art = self.registry.get(item_id)
         if art is None or art.tier not in self.settings.allowed_tier_set:
             return False
+        now_mono = time.monotonic()
+        if self._negative_cache_until.get(item_id, 0.0) > now_mono:
+            return False
         try:
             raw_lots = await self.client.get_lots(item_id, limit=self.settings.scan_limit)
         except PermanentApiError as exc:
             self.market_lots[item_id] = []
             self._market_lots_ts.pop(item_id, None)
             self.metrics.inc("lots_fetch_failed")
-            dyn = getattr(self.registry, "_dynamic", None)
-            if isinstance(dyn, dict) and item_id in dyn:
-                dyn.pop(item_id, None)
-                getattr(self.registry, "_by_id", {}).pop(item_id, None)
-                with contextlib.suppress(Exception):
-                    self.registry.dump_dynamic(
-                        self.settings.resolve_path(
-                            getattr(
-                                self.settings,
-                                "dynamic_artifacts_path",
-                                "data/dynamic_artifacts.json",
-                            )
-                        )
-                    )
+            dyn_path = self.settings.resolve_path(
+                getattr(self.settings, "dynamic_artifacts_path", "data/dynamic_artifacts.json")
+            )
+            evict_fn = getattr(self.registry, "evict", None)
+            if callable(evict_fn) and evict_fn(item_id, dump_path=dyn_path):
                 log.warning("non_tradeable_dynamic_item_evicted", item_id=item_id, error=str(exc))
-            else:
-                log.warning("lots_fetch_failed", item_id=item_id, error=str(exc))
+                return False
+            streak = self._perm_error_streak.get(item_id, 0) + 1
+            self._perm_error_streak[item_id] = streak
+            backoff = min(3600.0 * (2 ** (streak - 1)), 21600.0)
+            self._negative_cache_until[item_id] = now_mono + backoff
+            if streak == 1:
+                log.warning(
+                    "item_entered_negative_cache",
+                    item_id=item_id,
+                    backoff_sec=int(backoff),
+                    error=str(exc),
+                )
             return False
         except Exception as exc:
-            self.market_lots[item_id] = []
-            self._market_lots_ts.pop(item_id, None)
+            ts = self._market_lots_ts.get(item_id)
+            if ts is None or (now_mono - ts) > 600.0:
+                self.market_lots[item_id] = []
+                self._market_lots_ts.pop(item_id, None)
             self.metrics.inc("lots_fetch_failed")
             log.warning("lots_fetch_failed", item_id=item_id, error=str(exc))
             return False
+        self._perm_error_streak.pop(item_id, None)
+        self._negative_cache_until.pop(item_id, None)
         self.metrics.inc("lots_fetched", len(raw_lots))
 
         lots: list[Lot] = []

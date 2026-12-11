@@ -156,6 +156,12 @@ class TestScannerEngine:
         assert provider.cheap_lots_count("y5vw", 5, 0, avg=1000.0, below_pct=25.0) == 1
 
         scanner.client = SimpleNamespace(get_lots=AsyncMock(side_effect=RuntimeError("api down")))
+        # Fresh snapshot (< 600s) is preserved across transient API errors
+        assert await scanner.scan_item("y5vw") is False
+        assert len(scanner.market_lots["y5vw"]) == 1
+        assert provider.cheap_lots_count("y5vw", 5, 0, avg=1000.0, below_pct=25.0) == 1
+        # Once snapshot age exceeds 600s, transient error clears stale market_lots
+        scanner._market_lots_ts["y5vw"] -= 601.0
         assert await scanner.scan_item("y5vw") is False
         assert scanner.market_lots["y5vw"] == []
         assert provider.cheap_lots_count("y5vw", 5, 0, avg=1000.0, below_pct=25.0) == 0
@@ -528,3 +534,51 @@ class TestClaimReleaseT5:
         scanner.notifiers = [OkNotifier()]
         await scanner.scan_item("y5vw")
         assert len(sent) == 1
+
+
+async def test_permanent_api_error_negative_cache_and_registry_evict(
+    session_factory, tmp_path: Path
+) -> None:
+    from api.client import PermanentApiError
+    from config.artifacts import ArtifactConfig
+
+    settings = make_settings(tmp_path)
+    scanner, _bus, metrics = make_scanner(settings, session_factory, [], tmp_path)
+    dyn_path = tmp_path / "dynamic_artifacts.json"
+    scanner.settings = settings.model_copy(update={"dynamic_artifacts_path": str(dyn_path)})
+
+    # Static YAML item is NOT removed by evict(), enters negative cache (1h)
+    assert scanner.registry.evict("y5vw", dump_path=dyn_path) is False
+    scanner.client = SimpleNamespace(
+        get_lots=AsyncMock(side_effect=PermanentApiError("HTTP 404: /RU/auction/y5vw/lots"))
+    )
+    assert await scanner.scan_item("y5vw") is False
+    assert metrics.get("lots_fetch_failed") == 1
+    assert scanner._perm_error_streak["y5vw"] == 1
+    assert "y5vw" in scanner._negative_cache_until
+
+    # Second scan during negative cache window skips API call immediately
+    assert await scanner.scan_item("y5vw") is False
+    assert metrics.get("lots_fetch_failed") == 1
+
+    # Simulate expiry of negative cache -> second PermanentApiError doubles backoff (2h)
+    scanner._negative_cache_until["y5vw"] = 0.0
+    assert await scanner.scan_item("y5vw") is False
+    assert scanner._perm_error_streak["y5vw"] == 2
+
+    # Successful scan clears negative cache and streak
+    scanner._negative_cache_until["y5vw"] = 0.0
+    scanner.client = SimpleNamespace(get_lots=AsyncMock(return_value=[]))
+    assert await scanner.scan_item("y5vw") is True
+    assert "y5vw" not in scanner._perm_error_streak
+    assert "y5vw" not in scanner._negative_cache_until
+
+    # Dynamic item IS removed by evict() and persisted to dynamic_artifacts.json
+    dyn_art = ArtifactConfig(item_id="dyn99", name="Dyn", tier="D")
+    assert scanner.registry.add(dyn_art) is True
+    scanner.registry.dump_dynamic(dyn_path)
+    scanner.client = SimpleNamespace(
+        get_lots=AsyncMock(side_effect=PermanentApiError("HTTP 404: /RU/auction/dyn99/lots"))
+    )
+    assert await scanner.scan_item("dyn99") is False
+    assert scanner.registry.get("dyn99") is None
