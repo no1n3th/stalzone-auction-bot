@@ -242,6 +242,7 @@ class ProfitFilter(Filter):
             if target is not None:
                 profit_avg0_rub = profit_with_fee(target, lot.price, ctx.fee)
                 if min_rub > 0.0 and profit_avg0_rub < min_rub:
+                    ctx.last_reject_reason = "min_profit"
                     log.info(
                         "lot_rejected_min_profit",
                         item_id=lot.item_id,
