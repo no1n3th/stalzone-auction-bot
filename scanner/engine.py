@@ -14,7 +14,7 @@ import structlog
 
 from analytics.seasonality import SeasonEngine
 from api.client import PermanentApiError, StalzoneClient
-from config.artifacts import ArtifactRegistry, item_points
+from config.artifacts import LIQUID_UPGRADES, ArtifactRegistry, item_points
 from config.icons import DEFAULT_ICON_CATEGORY as DEFAULT_ICON_CATEGORY
 from config.icons import _icon_category_map as _icon_category_map
 from config.icons import icon_category_for_id as icon_category_for_id
@@ -32,7 +32,7 @@ from models.lot import Lot
 from notify.base import BaseNotifier
 from notify.discord import DiscordNotifier
 from notify.feed import NotificationBus
-from scanner.filters import ProfitFilter, ScanContext, default_chain
+from scanner.filters import ProfitFilter, ScanContext, default_chain, find_next_competitor
 from utils.chart import MIN_CHART_BUCKETS, aggregate_price_buckets, render_price_chart
 from utils.dbsession import read_session, write_session
 from utils.notify_card import (
@@ -222,10 +222,15 @@ class AuctionScanner:
         # group market minimums per (quality, upgrade) + all live prices
         market_min: dict[tuple[int, int], float] = {}
         market_group: dict[tuple[int, int], list[float]] = {}
+        seen_lot_ids: set[str] = set()
         for lot in lots:
-            key = (lot.quality, lot.upgrade)
-            if lot.price <= 0:
+            if lot.price <= 0 or lot.is_expired:
                 continue
+            if lot.lot_id:
+                if lot.lot_id in seen_lot_ids:
+                    continue
+                seen_lot_ids.add(lot.lot_id)
+            key = (lot.quality, lot.upgrade)
             market_group.setdefault(key, []).append(lot.price)
             if key not in market_min or lot.price < market_min[key]:
                 market_min[key] = lot.price
@@ -376,7 +381,7 @@ class AuctionScanner:
                 continue
             sent_content_sigs.add(sig)
             try:
-                await self._on_profitable(lot, ctx, is_mid=lot.upgrade not in art.upgrades)
+                await self._on_profitable(lot, ctx, is_mid=lot.upgrade not in LIQUID_UPGRADES)
             except Exception:
                 log.exception("on_profitable_failed", item_id=item_id, signature=lot.signature)
 
@@ -386,12 +391,7 @@ class AuctionScanner:
     async def _on_profitable(self, lot: Lot, ctx: ScanContext, is_mid: bool) -> None:
         avg = ctx.avg(lot.quality, lot.upgrade)
         market_min = ctx.market_min.get((lot.quality, lot.upgrade))
-        others = sorted(
-            lot_.price
-            for lot_ in self.market_lots.get(lot.item_id, [])
-            if (lot_.quality, lot_.upgrade) == (lot.quality, lot.upgrade) and lot_.price > 0
-        )
-        next_price = others[1] if len(others) > 1 else None
+        next_price = find_next_competitor(lot, ctx)
         # stock (+0) average of the same quality: reference for +1..+14 lots
         base_avg_price = ctx.avg(lot.quality, 0) if lot.upgrade > 0 else None
 
@@ -440,6 +440,19 @@ class AuctionScanner:
             # via event.fields["card"] (title + ordered fields + single footer).
             # Sharpened lots without enough own sale statistics get avg_price=None
             # so the card never renders the stock (+0) price as their own average.
+            detected_at = datetime.now(UTC)
+            season_bonus = (
+                float(getattr(self.settings, "season_active_bonus_points", 6))
+                if self.seasons.is_seasonal(lot.item_id)
+                else 0.0
+            )
+            lot_pts = item_points(
+                ctx.artifact.tier,
+                quality=lot.quality,
+                upgrade=lot.upgrade,
+                season_bonus=season_bonus,
+                rarity_weights=getattr(self.settings, "points_rarity_weights", None),
+            )
             card_avg = avg
             card = {
                 "card": True,
@@ -459,8 +472,11 @@ class AuctionScanner:
                     base_avg_price=base_avg_price,
                     no_db_sales=no_db_sales,
                     min_sample_size=self.settings.min_sample_size,
+                    lot_points=lot_pts,
+                    start_time=lot.start_time,
+                    detected_at=detected_at,
                 ),
-                "footer": footer_text(db_records_count, datetime.now(UTC)),
+                "footer": footer_text(db_records_count, detected_at),
             }
             event = NotificationEvent(
                 event_type=event_type,
@@ -481,7 +497,9 @@ class AuctionScanner:
                     "no_db_sales": no_db_sales,
                     "base_avg_price": base_avg_price,
                     "has_chart": has_chart,
+                    "lot_points": lot_pts,
                 },
+                detected_at=detected_at,
                 lot_signature=lot.signature,
             )
             self.metrics.inc("mid_level_hits" if is_mid else "lots_profitable")
@@ -502,6 +520,7 @@ class AuctionScanner:
                         detected_at=event.detected_at,
                         base_avg_price=base_avg_price,
                         has_own_avg=has_own_stats,
+                        lot_points=lot_pts,
                     )
                     await discord.enqueue(lot.signature, embed, event.detected_at, chart_png)
                 for notifier in self.notifiers:

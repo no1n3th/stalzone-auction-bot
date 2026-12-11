@@ -674,7 +674,7 @@ async def test_n2_scan_item_discord_telegram_field_parity(tmp_path) -> None:
             (f["name"], f["value"])
             for f in _json.loads(tg.queue.get_nowait()["renderable"])["fields"]
         ]
-        assert len(d_pairs) == 7 and d_pairs == t_pairs
+        assert len(d_pairs) == 9 and d_pairs == t_pairs
     finally:
         await db.close()
 

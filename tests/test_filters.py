@@ -621,3 +621,38 @@ def test_tier_plus_one_upgrade_rules() -> None:
     assert flt.check(lot(quality=3, upgrade=7), make_ctx(artifact=kalina)) is True
     eye = ArtifactConfig(item_id="4lml", name="??????? ????", tier="S", min_quality=3)
     assert flt.check(lot(quality=3, upgrade=7), make_ctx(artifact=eye)) is True
+
+
+def test_find_next_competitor_and_lot_card_rating_age() -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from scanner.filters import find_next_competitor
+    from utils.notify_card import build_lot_card_fields, format_lot_age
+
+    ctx = make_ctx(market_group={(2, 0): [500_000.0, 750_000.0, 900_000.0]})
+    assert find_next_competitor(lot(price=500_000.0), ctx) == 750_000.0
+    assert find_next_competitor(lot(price=900_000.0), ctx) is None
+
+    now = datetime(2026, 12, 11, 10, 0, 0, tzinfo=UTC)
+    assert format_lot_age(None, now) == "Н/Д"
+    assert format_lot_age(now - timedelta(seconds=14), now) == "⚡ 14 сек."
+    assert format_lot_age(now - timedelta(minutes=2, seconds=10), now) == "2 мин. 10 сек."
+    assert format_lot_age(now - timedelta(hours=1, minutes=5), now) == "1 ч. 5 мин."
+
+    fields = {
+        f["name"]: f["value"]
+        for f in build_lot_card_fields(
+            item_name="X",
+            upgrade=0,
+            quality=3,
+            price=500_000.0,
+            next_price=750_000.0,
+            avg_price=800_000.0,
+            fee_pct=5.0,
+            lot_points=18,
+            start_time=now - timedelta(seconds=20),
+            detected_at=now,
+        )
+    }
+    assert fields["Рейтинг лота"] == "18/20"
+    assert fields["Возраст лота"] == "⚡ 20 сек."

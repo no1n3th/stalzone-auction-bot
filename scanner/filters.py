@@ -324,23 +324,7 @@ class ProfitFilter(Filter):
 
     @staticmethod
     def _next_competitor(lot: Lot, ctx: ScanContext) -> float | None:
-        """Next (second cheapest) live buyout of the very same group.
-
-        Treats same-price listings as competitors (``rem[1]`` when ``len(rem) >= 2``)
-        so market-price twins never pass as profitable deals. Returns ``None`` only
-        when this lot is the sole active listing in its ``(quality, upgrade)`` group.
-        """
-        key = (lot.quality, lot.upgrade)
-        group_map = getattr(ctx, "market_group", None) or {}
-        if key not in group_map:
-            return None
-        rem = sorted(ProfitFilter._own_level_prices(ctx, lot))
-        if len(rem) < 2:
-            return None
-        if rem[0] >= lot.price - 1e-9:
-            return rem[1]
-        others = [p for p in rem if p >= lot.price - 1e-9]
-        return others[0] if others else None
+        return find_next_competitor(lot, ctx)
 
     @staticmethod
     def _next_competitor_profitable(lot: Lot, ctx: ScanContext, threshold: float) -> bool:
@@ -359,6 +343,29 @@ class ProfitFilter(Filter):
             return False
         net = profit_pct(nxt, lot.price, ctx.fee)
         return net > 0.0 and net >= competitor_gate(threshold)
+
+
+def find_next_competitor(lot: Lot, ctx: ScanContext) -> float | None:
+    """Next cheapest active buyout in the same (quality, upgrade) snapshot."""
+    key = (lot.quality, lot.upgrade)
+    group_map = getattr(ctx, "market_group", None) or {}
+    if key not in group_map:
+        return None
+    prices = [float(p) for p in group_map[key] if float(p) > 0]
+    if not prices:
+        return None
+    remaining: list[float] = []
+    removed = False
+    for p in prices:
+        if not removed and abs(p - float(lot.price)) <= 1e-9:
+            removed = True
+            continue
+        remaining.append(p)
+    if not removed and remaining:
+        remaining.sort()
+        remaining.pop(0)
+    candidates = [p for p in remaining if p >= float(lot.price) - 1e-9]
+    return min(candidates) if candidates else None
 
 
 def competitor_gate(threshold: float) -> float:

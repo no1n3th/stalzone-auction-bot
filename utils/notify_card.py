@@ -175,6 +175,25 @@ def _pct_str(value: float | int | None) -> str:
 LOT_CARD_TITLE = "Выгодный лот обнаружен"
 
 
+def format_lot_age(start_time: datetime | None, detected_at: datetime | None = None) -> str:
+    if start_time is None:
+        return "\u041d/\u0414"
+    st = start_time if start_time.tzinfo is not None else start_time.replace(tzinfo=UTC)
+    now = detected_at or datetime.now(UTC)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=UTC)
+    age_sec = max(0, int((now - st).total_seconds()))
+    hours, rem = divmod(age_sec, 3600)
+    minutes, secs = divmod(rem, 60)
+    if hours > 0:
+        label = f"{hours} \u0447. {minutes} \u043c\u0438\u043d."
+    elif minutes > 0:
+        label = f"{minutes} \u043c\u0438\u043d. {secs} \u0441\u0435\u043a."
+    else:
+        label = f"{secs} \u0441\u0435\u043a."
+    return f"\u26a1 {label}" if age_sec <= 60 else label
+
+
 def build_lot_card_fields(
     *,
     item_name: str,
@@ -189,6 +208,9 @@ def build_lot_card_fields(
     base_avg_price: float | None = None,
     no_db_sales: bool = False,
     min_sample_size: int | None = None,
+    lot_points: int | None = None,
+    start_time: datetime | None = None,
+    detected_at: datetime | None = None,
 ) -> list[dict[str, Any]]:
     """Strictly ordered Discord-embed fields for a profitable lot card.
 
@@ -278,6 +300,16 @@ def build_lot_card_fields(
         {
             "name": f"Профит от средней (-{fee_fmt}%)",
             "value": profit_avg_value,
+            "inline": True,
+        },
+        {
+            "name": "Рейтинг лота",
+            "value": f"{int(lot_points)}/20" if lot_points is not None else "—",
+            "inline": True,
+        },
+        {
+            "name": "Возраст лота",
+            "value": format_lot_age(start_time, detected_at),
             "inline": True,
         },
     ]
