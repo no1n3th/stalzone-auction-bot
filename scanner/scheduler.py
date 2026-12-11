@@ -253,7 +253,7 @@ async def scheduler_loop(
             seq0 = slot_seq
             free_slots = max_workers - in_flight
             if free_slots <= 0:
-                await _wait_change(seq0, min(scheduler.next_due_in(), 1.0))
+                await _wait_change(seq0, 1.0)
                 continue
 
             ids = scheduler.due_ids(limit=free_slots)
@@ -288,15 +288,16 @@ async def scheduler_loop(
                 await _wait_change(seq0, min(scheduler.next_due_in(), 1.0))
     finally:
         _flush_deferred_log(force=True)
-        if active_tasks:
+        tasks_snapshot = list(active_tasks)
+        if tasks_snapshot:
             try:
                 _done, pending = await asyncio.wait(
-                    active_tasks, timeout=max(0.05, shutdown_timeout)
+                    tasks_snapshot, timeout=max(0.05, shutdown_timeout)
                 )
             except BaseException:
-                pending = set(active_tasks)
+                pending = set(tasks_snapshot)
             for task in pending:
                 task.cancel()
-            for task in active_tasks:
+            for task in tasks_snapshot:
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await task
