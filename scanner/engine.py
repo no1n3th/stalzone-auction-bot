@@ -13,7 +13,7 @@ from typing import Any
 import structlog
 
 from analytics.seasonality import SeasonEngine
-from api.client import PermanentApiError, StalzoneClient
+from api.client import LotsPage, PermanentApiError, StalzoneClient
 from config.artifacts import LIQUID_UPGRADES, ArtifactRegistry, item_points
 from config.icons import DEFAULT_ICON_CATEGORY as DEFAULT_ICON_CATEGORY
 from config.icons import _icon_category_map as _icon_category_map
@@ -91,6 +91,7 @@ class AuctionScanner:
         self.filters = default_chain()
         self.market_lots: dict[str, list[Lot]] = {}
         self._market_lots_ts: dict[str, float] = {}
+        self.market_group: dict[str, dict[tuple[int, int], list[float]]] = {}
         self._perm_error_streak: dict[str, int] = {}
         self._negative_cache_until: dict[str, float] = {}
         self._market_snap_sig: dict[str, tuple[tuple[float, float, float, int], ...]] = (
@@ -169,7 +170,15 @@ class AuctionScanner:
         if self._negative_cache_until.get(item_id, 0.0) > now_mono:
             return False
         try:
-            raw_lots = await self.client.get_lots(item_id, limit=self.settings.scan_limit)
+            page = await self.client.get_lots(item_id, limit=self.settings.scan_limit)
+            raw_lots = (
+                list(page.lots)
+                if isinstance(page, LotsPage) or hasattr(page, "lots")
+                else list(page)
+            )
+            total_lots = (
+                page.total if isinstance(page, LotsPage) or hasattr(page, "total") else None
+            )
         except CircuitOpenError:
             log.debug("scan_deferred_circuit_open", item_id=item_id)
             return False
@@ -230,6 +239,30 @@ class AuctionScanner:
                         lot.upgrade = int(m.group(1))
                         self.metrics.inc("lot_upgrade_inferred_from_title")
             lots.append(lot)
+        limit = int(self.settings.scan_limit)
+        truncated = (total_lots is not None and total_lots > len(raw_lots)) or (
+            total_lots is None and len(raw_lots) >= limit
+        )
+        if truncated and lots:
+            max_seen_q = max(item_lot.quality for item_lot in lots)
+            rl = getattr(self.client, "rate_limiter", None)
+            if (
+                max_seen_q <= int(self.settings.global_max_quality)
+                and rl is not None
+                and await rl.try_acquire()
+            ):
+                with contextlib.suppress(Exception):
+                    page2 = await self.client.get_lots(item_id, limit=limit, offset=limit)
+                    raw2 = (
+                        list(page2.lots)
+                        if isinstance(page2, LotsPage) or hasattr(page2, "lots")
+                        else list(page2)
+                    )
+                    self.metrics.inc("lots_next_page_fetched")
+                    self.metrics.inc("lots_fetched", len(raw2))
+                    for raw in raw2:
+                        with contextlib.suppress(ValueError, TypeError, KeyError):
+                            lots.append(Lot.from_api(item_id, raw))
         self.market_lots[item_id] = lots
         self._market_lots_ts[item_id] = time.monotonic()
 
@@ -248,6 +281,7 @@ class AuctionScanner:
             market_group.setdefault(key, []).append(lot.price)
             if key not in market_min or lot.price < market_min[key]:
                 market_min[key] = lot.price
+        self.market_group[item_id] = {k: list(v) for k, v in market_group.items()}
 
         window_days = self.seasons.history_window_days(item_id)
         adapt_weight = self.seasons.adapt_weight(item_id)
@@ -402,7 +436,9 @@ class AuctionScanner:
         await self._check_dip_buy(item_id, lots)
         return True
 
-    async def _on_profitable(self, lot: Lot, ctx: ScanContext, is_mid: bool) -> None:
+    async def _on_profitable(
+        self, lot: Lot, ctx: ScanContext, is_mid: bool, *, title_override: str | None = None
+    ) -> None:
         avg = ctx.avg(lot.quality, lot.upgrade)
         market_min = ctx.market_min.get((lot.quality, lot.upgrade))
         next_price = find_next_competitor(lot, ctx)
@@ -470,7 +506,7 @@ class AuctionScanner:
             card_avg = avg
             card = {
                 "card": True,
-                "title": LOT_CARD_TITLE,
+                "title": title_override or LOT_CARD_TITLE,
                 "color": rarity_hex(lot.quality),
                 "icon_url": icon_url,
                 "fields": build_lot_card_fields(
@@ -495,7 +531,7 @@ class AuctionScanner:
             event = NotificationEvent(
                 event_type=event_type,
                 item_id=lot.item_id,
-                title=f"{'Промежуточная заточка' if is_mid else LOT_CARD_TITLE}",
+                title=title_override or f"{'Промежуточная заточка' if is_mid else LOT_CARD_TITLE}",
                 fields={
                     "card": card,
                     "icon_url": icon_url,
@@ -528,6 +564,7 @@ class AuctionScanner:
                         avg_price=card_avg,
                         next_price=next_price,
                         market_min=market_min,
+                        title=title_override,
                         icon_url=icon_url,
                         db_records_count=db_records_count,
                         has_chart=chart_png is not None,
@@ -553,6 +590,153 @@ class AuctionScanner:
                         rel_session, cooldown_min=self.settings.notify_cooldown_min
                     ).release(lot.signature, lot.content_signature)
             raise
+
+    async def evaluate_fresh_lots(self, item_id: str, raw_lots: list[dict[str, Any]]) -> int:
+        """Evaluate newly posted 48h lots fetched by fresh_lots_worker."""
+        art = self.registry.get(item_id)
+        if art is None or art.tier not in self.settings.allowed_tier_set:
+            return 0
+        now = datetime.now(UTC)
+        max_age = int(getattr(self.settings, "fresh_48h_max_age_sec", 300))
+        candidates: list[Lot] = []
+        for raw in raw_lots:
+            try:
+                lot = Lot.from_api(item_id, raw)
+            except (ValueError, TypeError, KeyError):
+                continue
+            if lot.price <= 0 or lot.is_expired:
+                continue
+            if lot.duration_hours is None or abs(lot.duration_hours - 48.0) > 0.1:
+                continue
+            if lot.start_time is None:
+                continue
+            st = (
+                lot.start_time
+                if lot.start_time.tzinfo is not None
+                else lot.start_time.replace(tzinfo=UTC)
+            )
+            if (now - st).total_seconds() > max_age:
+                continue
+            candidates.append(lot)
+        if not candidates:
+            return 0
+
+        existing_group = self.market_group.get(item_id, {})
+        missing_groups = {
+            (lot.quality, lot.upgrade)
+            for lot in candidates
+            if (lot.quality, lot.upgrade) not in existing_group
+        }
+        if missing_groups:
+            with contextlib.suppress(Exception):
+                await self.scan_item(item_id)
+
+        market_group = {k: list(v) for k, v in self.market_group.get(item_id, {}).items()}
+        for lot in candidates:
+            grp = market_group.setdefault((lot.quality, lot.upgrade), [])
+            if not any(abs(p - lot.price) <= 1e-9 for p in grp):
+                grp.append(lot.price)
+        market_min = {k: min(v) for k, v in market_group.items() if v}
+
+        window_days = self.seasons.history_window_days(item_id)
+        adapt_weight = self.seasons.adapt_weight(item_id)
+        seasonal = self.seasons.is_seasonal(item_id)
+        async with read_session(self.db) as session:
+            history = HistoryRepository(
+                session,
+                rows_per_item=self.settings.history_rows_per_item,
+                cheapest_only=self.settings.history_cheapest_only,
+            )
+            avg_cache = await history.get_price_cache(
+                item_id,
+                window_days=window_days,
+                fast_adapt_weight=adapt_weight,
+                monotonic_min_samples=getattr(self.settings, "monotonic_min_samples", 0),
+            )
+            raw_samples = await history.sample_sizes(item_id)
+            samples = {k: raw_samples.get(k, 0) for k in set(list(avg_cache) + list(market_min))}
+            invalid_keys = await MetaStateRepository(session).invalidated_keys()
+            sent_repo = SentLotsRepository(session, cooldown_min=self.settings.notify_cooldown_min)
+            all_sigs = (
+                {cand.signature for cand in candidates}
+                | {cand.legacy_signature for cand in candidates}
+                | {cand.content_signature for cand in candidates}
+            )
+            claimed = await sent_repo.sent_set(all_sigs)
+            sent_sigs = {
+                s
+                for cand in candidates
+                for s in (cand.signature, cand.legacy_signature)
+                if s in claimed
+            }
+            sent_content_sigs = {
+                cand.content_signature for cand in candidates if cand.content_signature in claimed
+            }
+
+        invalidated: set[tuple[int, int]] = set()
+        if not seasonal:
+            for state_key in invalid_keys:
+                with contextlib.suppress(ValueError):
+                    _, iid, q, u = state_key.split(":")
+                    if iid == item_id:
+                        invalidated.add((int(q), int(u)))
+
+        ctx = ScanContext(
+            artifact=art,
+            fee=self.settings.fee,
+            fee_pct=self.settings.fee_pct,
+            min_profit_rub=getattr(self.settings, "min_profit_rub", 5000.0),
+            earnings_by_quality=self.settings.liquid_earnings_by_quality,
+            avg_cache=avg_cache,
+            samples=samples,
+            market_min=market_min,
+            market_group=market_group,
+            invalidated=invalidated,
+            min_sample_size=self.settings.min_sample_size,
+            mid_low_mult=self.settings.mid_low_multiplier,
+            mid_high_mult=self.settings.mid_high_multiplier,
+            mid_top_mult=self.settings.mid_top_multiplier,
+            sent_checker=lambda sig: sig in sent_sigs,
+            content_sent_checker=lambda sig: sig in sent_content_sigs,
+            threshold_provider=self.registry.threshold_for,
+            global_min_quality=self.settings.global_min_quality,
+            global_max_quality=self.settings.global_max_quality,
+            upgrade_scan_mode=self.settings.upgrade_scan_mode,
+            mid_upgrade_quality_step=self.settings.mid_upgrade_quality_step,
+            s_tier_mid_upgrade_min_quality=self.settings.s_tier_mid_upgrade_min_quality,
+            min_lot_price_rub=self.settings.min_lot_price_rub,
+        )
+
+        found = 0
+        min_pts = int(getattr(self.settings, "min_lot_points", 1))
+        season_bonus = (
+            float(getattr(self.settings, "season_active_bonus_points", 6)) if seasonal else 0.0
+        )
+        rarity_weights = getattr(self.settings, "points_rarity_weights", None)
+        for lot in candidates:
+            pts = item_points(
+                art.tier,
+                quality=lot.quality,
+                upgrade=lot.upgrade,
+                season_bonus=season_bonus,
+                rarity_weights=rarity_weights,
+            )
+            if pts < min_pts:
+                continue
+            if not all(f.check(lot, ctx) for f in self.filters):
+                continue
+            if lot.content_signature in sent_content_sigs:
+                continue
+            sent_content_sigs.add(lot.content_signature)
+            await self._on_profitable(
+                lot,
+                ctx,
+                is_mid=lot.upgrade not in LIQUID_UPGRADES,
+                title_override="⚡ Новый лот (48ч)",
+            )
+            self.metrics.inc("fresh_48h_lots_found")
+            found += 1
+        return found
 
     def chart_title(self, item_name: str, quality: int, upgrade: int) -> str:
         """Human-readable chart title: ``Кристалл Изнанки • Исключительный (+15)``."""

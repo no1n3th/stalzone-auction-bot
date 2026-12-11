@@ -301,6 +301,11 @@ class AppContainer:
             ("config_reload", lambda: workers.config_reload_worker(self, self.stop_event)),
             ("history_sync", lambda: workers.history_sync_worker(self, self.stop_event)),
             *(
+                [("fresh_lots", lambda: workers.fresh_lots_worker(self, self.stop_event))]
+                if getattr(s, "fresh_48h_enabled", True)
+                else []
+            ),
+            *(
                 [("meta_monitor", lambda: workers.meta_monitor_worker(self, self.stop_event))]
                 if getattr(s, "meta_monitor_enabled", False)
                 else []

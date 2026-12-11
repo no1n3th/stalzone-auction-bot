@@ -27,6 +27,7 @@ import os
 import random
 import tempfile
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -68,6 +69,12 @@ class PermanentApiError(RuntimeError):
 
 class ApiCallTimeoutError(TimeoutError):
     """Total deadline exceeded across retries/backoff (counted as failure by breaker)."""
+
+
+@dataclass(frozen=True)
+class LotsPage:
+    lots: list[dict[str, Any]]
+    total: int | None = None
 
 
 def _parse_retry_after(header_val: str | None) -> float:
@@ -294,24 +301,53 @@ class StalzoneClient:
             raise
 
     # ---------- auction ----------
-    async def get_lots(self, item_id: str, limit: int = 200) -> list[dict[str, Any]]:
+    async def get_lots(
+        self,
+        item_id: str,
+        limit: int = 200,
+        *,
+        offset: int = 0,
+        sort: str = "buyout_price",
+        order: str = "asc",
+    ) -> LotsPage:
         """GET /{region}/auction/{item_id}/lots (limit <= 200).
 
         Item ids are case-sensitive and passed through verbatim.
         """
         limit = max(1, min(limit, 200))
+        params: dict[str, Any] = {
+            "limit": limit,
+            "sort": sort,
+            "order": order,
+            "additional": "true",
+        }
+        if offset > 0:
+            params["offset"] = int(offset)
         data = await self._get_json(
             self.settings.auction_lots_path(item_id),
-            params={"limit": limit, "sort": "buyout_price", "order": "asc", "additional": "true"},
+            params=params,
         )
+        total: int | None = None
         if isinstance(data, dict):
             if "lots" not in data and "data" not in data:
                 if self.metrics is not None:
                     self.metrics.inc("api_payload_unexpected")
                 raise RuntimeError("unexpected payload shape")
-            lots: list[dict[str, Any]] = data.get("lots", data.get("data")) or []
-            return list(lots)
-        return list(data or [])
+            raw_total = data.get("total")
+            if raw_total is not None:
+                try:
+                    total = int(raw_total)
+                except (TypeError, ValueError):
+                    total = None
+            lots: list[dict[str, Any]] = list(data.get("lots", data.get("data")) or [])
+        else:
+            lots = list(data or [])
+        if self.metrics is not None and offset == 0:
+            if total is not None and total > len(lots):
+                self.metrics.inc("lots_truncated")
+            elif total is None and len(lots) >= limit:
+                self.metrics.inc("lots_possibly_truncated")
+        return LotsPage(lots=lots, total=total)
 
     async def get_history(self, item_id: str, limit: int = 200) -> list[dict[str, Any]]:
         """GET /{region}/auction/{item_id}/history with offset paging up to ``limit`` (F-19)."""

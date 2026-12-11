@@ -704,3 +704,89 @@ async def dlq_replay_worker(container: Any, stop: asyncio.Event) -> None:
         except Exception as exc:
             log.warning("dlq_replay_failed", error=str(exc))
         await interruptible_sleep(120.0, stop)
+
+
+_MAX_SEEN_FRESH_PER_ITEM = 500
+
+
+async def fresh_lots_worker(container: Any, stop: asyncio.Event) -> None:
+    """Fast-track worker polling newly listed 48h lots for priority tiers & active season."""
+    from collections import deque
+
+    from api.client import LotsPage
+    from models.lot import Lot
+
+    settings = container.settings
+    if not getattr(settings, "fresh_48h_enabled", True):
+        return
+    seen_sigs: dict[str, deque[str]] = {}
+    seen_sets: dict[str, set[str]] = {}
+
+    while not stop.is_set():
+        interval = max(0.5, float(getattr(settings, "fresh_48h_interval_sec", 3.0)))
+        if not getattr(settings, "fresh_48h_enabled", True):
+            await interruptible_sleep(interval, stop)
+            continue
+        registry = getattr(container, "artifacts", None)
+        scanner = getattr(container, "scanner", None)
+        client = getattr(container, "client", None)
+        if registry is None or scanner is None or client is None:
+            await interruptible_sleep(interval, stop)
+            continue
+
+        fast_tiers = getattr(settings, "fresh_48h_tier_set", {"S"})
+        allowed_tiers = getattr(settings, "allowed_tier_set", {"S", "A", "B", "C", "D"})
+        seasons = getattr(container, "seasons", None)
+        target_ids: list[str] = []
+        for art in registry.all():
+            if art.tier not in allowed_tiers:
+                continue
+            is_seas = bool(seasons is not None and seasons.is_seasonal(art.item_id))
+            if art.tier in fast_tiers or is_seas:
+                target_ids.append(art.item_id)
+
+        rl = getattr(container, "rate_limiter", None)
+        reserve = float(getattr(settings, "scan_budget_reserve", 20.0))
+        for item_id in target_ids:
+            if stop.is_set():
+                break
+            if (
+                rl is not None
+                and hasattr(rl, "has_headroom")
+                and not rl.has_headroom(reserve=reserve)
+            ):
+                break
+            try:
+                page = await client.get_lots(item_id, limit=50, sort="time_created", order="desc")
+                raw_lots = (
+                    list(page.lots)
+                    if isinstance(page, LotsPage) or hasattr(page, "lots")
+                    else list(page)
+                )
+            except Exception as exc:
+                log.debug("fresh_48h_fetch_failed", item_id=item_id, error=str(exc))
+                continue
+
+            q = seen_sigs.setdefault(item_id, deque())
+            s_set = seen_sets.setdefault(item_id, set())
+            unseen_raw: list[dict[str, Any]] = []
+            for raw in raw_lots:
+                try:
+                    lot = Lot.from_api(item_id, raw)
+                except (ValueError, TypeError, KeyError):
+                    continue
+                sig = lot.signature
+                if sig in s_set:
+                    continue
+                if len(q) >= _MAX_SEEN_FRESH_PER_ITEM:
+                    evicted = q.popleft()
+                    s_set.discard(evicted)
+                q.append(sig)
+                s_set.add(sig)
+                unseen_raw.append(raw)
+
+            if unseen_raw:
+                with contextlib.suppress(Exception):
+                    await scanner.evaluate_fresh_lots(item_id, unseen_raw)
+
+        await interruptible_sleep(interval, stop)

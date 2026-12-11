@@ -124,7 +124,7 @@ class TestSecretAuth:
         )
         client = StalzoneClient(s, session)  # type: ignore[arg-type]
         lots = await client.get_lots("KVUn")
-        assert lots == [{"id": 1}]
+        assert lots.lots == [{"id": 1}]
         assert len(session.get_calls) == 2
 
 
@@ -147,7 +147,7 @@ class TestEndpointsAndParsing:
             ]
         )
         client = StalzoneClient(s, session)  # type: ignore[arg-type]
-        assert await client.get_lots("x") == [{"lot_id": 1}]
+        assert (await client.get_lots("x")).lots == [{"lot_id": 1}]
         assert await client.get_history("x") == [{"price": 10}]
 
 

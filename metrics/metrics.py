@@ -25,6 +25,10 @@ _METRICS = [
     "auth_errors",
     "notifications_sent",
     "notifications_failed",
+    "lots_truncated",
+    "lots_possibly_truncated",
+    "lots_next_page_fetched",
+    "fresh_48h_lots_found",
 ]
 
 

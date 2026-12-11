@@ -104,7 +104,7 @@ class TestGetJson:
         s.gets = [FakeResponse(200, {"lots": [{"id": "1"}]})]
         client = make_client(s)
         lots = await client.get_lots("y5vw")
-        assert lots == [{"id": "1"}]
+        assert lots.lots == [{"id": "1"}]
 
     async def test_token_mode_bearer_fallback(self):
         s = FakeSession()
@@ -143,7 +143,7 @@ class TestGetJson:
         s.gets = [FakeResponse(500, {}), FakeResponse(500, {}), FakeResponse(200, {"lots": []})]
         client = make_client(s)
         lots = await client.get_lots("y5vw")
-        assert lots == []
+        assert lots.lots == []
         assert s.get_calls == 3
 
     async def test_5xx_exhausted(self, monkeypatch):
@@ -166,7 +166,7 @@ class TestGetJson:
             client_secret="s",
         )
         client = StalzoneClient(settings, s, breaker=breaker)
-        with pytest.raises(RuntimeError, match="(?i)circuit"):
+        with pytest.raises(RuntimeError, match=r"(?i)circuit"):
             await client.get_lots("y5vw")
 
     async def test_rate_limiter_headers_sync(self):
@@ -286,7 +286,7 @@ async def test_get_lots_passes_additional_true_and_smoke_check(monkeypatch) -> N
     client = make_client(SpySession())
     lots = await client.get_lots("y5vw", limit=10)
     assert captured_params["additional"] == "true"
-    assert lots[0]["additional"]["qlt"] == 4
+    assert lots.lots[0]["additional"]["qlt"] == 4
 
     from scripts import smoke_api
 

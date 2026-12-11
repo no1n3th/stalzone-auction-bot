@@ -21,7 +21,8 @@ async def _run(item_id: str) -> int:
     s.validate_api_credentials()
     async with aiohttp.ClientSession(trust_env=False) as session:
         client = StalzoneClient(s, session)
-        lots = await client.get_lots(item_id, limit=5)
+        page = await client.get_lots(item_id, limit=5)
+        lots = page.lots if hasattr(page, "lots") else list(page)
         has_additional = all(
             isinstance(lot.get("additional"), dict)
             and ("qlt" in lot["additional"] or "ptn" in lot["additional"])

@@ -582,3 +582,172 @@ async def test_permanent_api_error_negative_cache_and_registry_evict(
     )
     assert await scanner.scan_item("dyn99") is False
     assert scanner.registry.get("dyn99") is None
+
+
+async def test_lots_truncation_next_page_and_fresh_48h_fast_track(
+    session, session_factory, tmp_path: Path
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from api.client import LotsPage, StalzoneClient
+    from config.settings import Settings
+    from metrics.metrics import MetricsCollector
+    from scanner.scheduler import WeightedScheduler
+    from scanner.workers import fresh_lots_worker
+    from utils.rate_limiter import TokenBucket
+
+    # 1. Client LotsPage + truncation metric + offset=200 next page fetch
+    calls: list[dict] = []
+
+    class FakeResp:
+        status = 200
+
+        def __init__(self, body):
+            self._body = body
+            self.headers: dict[str, str] = {}
+
+        def raise_for_status(self):
+            pass
+
+        async def json(self, **_kw):
+            return self._body
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+    class FakeSess:
+        def get(self, url, params=None, **_kw):
+            calls.append(dict(params or {}))
+            if (params or {}).get("offset") == 200:
+                return FakeResp(
+                    {
+                        "total": 201,
+                        "lots": [
+                            {
+                                "id": "p2-1",
+                                "buyoutPrice": 600_000,
+                                "amount": 1,
+                                "additional": {"qlt": 3, "ptn": 0},
+                            }
+                        ],
+                    }
+                )
+            page1_lots = [
+                {
+                    "id": f"p1-{i}",
+                    "buyoutPrice": 500_000 + i,
+                    "amount": 1,
+                    "additional": {"qlt": 2, "ptn": 0},
+                }
+                for i in range(200)
+            ]
+            return FakeResp({"total": 201, "lots": page1_lots})
+
+    s = make_settings(tmp_path)
+    metrics = MetricsCollector(enabled=False)
+    rl = TokenBucket(capacity=400, refill_rate=10.0)
+    cli = StalzoneClient(s, FakeSess(), rate_limiter=rl, metrics=metrics)  # type: ignore[arg-type]
+    scanner, bus, _ = make_scanner(s, session_factory, [], tmp_path)
+    scanner.client = cli
+    scanner.metrics = metrics
+    await scanner.scan_item("wglp")
+    assert metrics.get("lots_truncated") == 1.0
+    assert metrics.get("lots_next_page_fetched") == 1.0
+    assert len(scanner.market_lots["wglp"]) == 201
+    assert any(c.get("offset") == 200 for c in calls)
+
+    # 2. Budget deduction for fresh_48h_budget_rps
+    s_base = Settings(_env_file=None, fresh_48h_enabled=False, fresh_48h_budget_rps=1.2)
+    s_fast = Settings(_env_file=None, fresh_48h_enabled=True, fresh_48h_budget_rps=1.2)
+    sched_base = WeightedScheduler(scanner.registry, base_interval=15.0, settings=s_base)
+    sched_fast = WeightedScheduler(scanner.registry, base_interval=15.0, settings=s_fast)
+    assert sched_base.budget_rps() - sched_fast.budget_rps() == pytest.approx(1.2)
+
+    # 3. fresh_lots_worker detects fresh 48h lot, ignores old 48h / 24h lots, and deduplicates
+    await seed_history(session, item_id="wglp", quality=3, upgrade=0, prices=[1_000_000.0] * 10)
+    now = datetime.now(UTC)
+    fresh_payload = [
+        # Fresh 48h profitable lot -> passes
+        {
+            "id": "fresh-48-ok",
+            "buyoutPrice": 500_000,
+            "amount": 1,
+            "startTime": (now - timedelta(seconds=30)).isoformat(),
+            "endTime": (now - timedelta(seconds=30) + timedelta(hours=48)).isoformat(),
+            "additional": {"qlt": 3, "ptn": 0},
+        },
+        # Old 48h lot (> max_age) -> ignored
+        {
+            "id": "old-48",
+            "buyoutPrice": 400_000,
+            "amount": 1,
+            "startTime": (now - timedelta(minutes=20)).isoformat(),
+            "endTime": (now - timedelta(minutes=20) + timedelta(hours=48)).isoformat(),
+            "additional": {"qlt": 3, "ptn": 0},
+        },
+        # Fresh 24h lot (not 48h) -> ignored by fast-track
+        {
+            "id": "fresh-24",
+            "buyoutPrice": 400_000,
+            "amount": 1,
+            "startTime": (now - timedelta(seconds=10)).isoformat(),
+            "endTime": (now - timedelta(seconds=10) + timedelta(hours=24)).isoformat(),
+            "additional": {"qlt": 3, "ptn": 0},
+        },
+    ]
+
+    class FreshClient:
+        def __init__(self) -> None:
+            self.sort_seen: list[tuple[str, str]] = []
+
+        async def get_lots(
+            self,
+            item_id: str,
+            limit: int = 200,
+            *,
+            offset: int = 0,
+            sort: str = "buyout_price",
+            order: str = "asc",
+        ):
+            self.sort_seen.append((sort, order))
+            if item_id == "wglp" and sort == "time_created":
+                return LotsPage(lots=fresh_payload, total=3)
+            return LotsPage(lots=[], total=0)
+
+    f_cli = FreshClient()
+    scanner.client = f_cli  # type: ignore[assignment]
+    scanner.market_group["wglp"] = {(3, 0): [900_000.0]}
+    received: list = []
+    bus.subscribe(lambda ev: received.append(ev) or _noop())
+
+    s_w = s.model_copy(
+        update={
+            "allowed_tiers": "S",
+            "fresh_48h_enabled": True,
+            "fresh_48h_tiers": "S",
+            "fresh_48h_interval_sec": 0.05,
+            "fresh_48h_max_age_sec": 300,
+        }
+    )
+    scanner.settings = s_w
+    container = SimpleNamespace(
+        settings=s_w,
+        artifacts=scanner.registry,
+        scanner=scanner,
+        client=f_cli,
+        seasons=scanner.seasons,
+        rate_limiter=rl,
+    )
+    stop = asyncio.Event()
+    task = asyncio.create_task(fresh_lots_worker(container, stop))
+    await asyncio.sleep(0.18)
+    stop.set()
+    await task
+
+    assert ("time_created", "desc") in f_cli.sort_seen
+    assert metrics.get("fresh_48h_lots_found") == 1.0
+    assert len(received) == 1
+    assert "Новый лот (48ч)" in received[0].title

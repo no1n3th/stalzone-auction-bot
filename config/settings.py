@@ -55,7 +55,6 @@ class Settings(BaseSettings):
     auction_history_path_tpl: str = "/auction/{item}/history"
     api_timeout_sec: float = 15.0
     api_max_retries: int = 3
-    scan_max_pages: int = 3
     scan_limit: int = 200  # API hard cap
 
     # --- Rate limiting ---
@@ -86,6 +85,11 @@ class Settings(BaseSettings):
     s_tier_mid_upgrade_min_quality: int = 3
     min_lot_points: int = 1
     min_lot_price_rub: float = 100_000.0
+    fresh_48h_enabled: bool = True
+    fresh_48h_tiers: str = "S"
+    fresh_48h_max_age_sec: int = 300
+    fresh_48h_interval_sec: float = 3.0
+    fresh_48h_budget_rps: float = 1.2
     points_rarity_weights_json: str = '{"2": 2, "3": 5, "4": 3, "5": 1}'
     season_active_bonus_points: int = 6
     season_growth_bonus_points: int = 2
@@ -245,6 +249,10 @@ class Settings(BaseSettings):
     @property
     def allowed_tier_set(self) -> set[str]:
         return {p.strip().upper() for p in self.allowed_tiers.split(",") if p.strip()}
+
+    @property
+    def fresh_48h_tier_set(self) -> set[str]:
+        return {p.strip().upper() for p in self.fresh_48h_tiers.split(",") if p.strip()}
 
     @property
     def points_rarity_weights(self) -> dict[int, float]:
