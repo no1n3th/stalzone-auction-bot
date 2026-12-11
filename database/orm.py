@@ -104,6 +104,9 @@ class SentLotRow(Base, TimestampMixin):
     item_id: Mapped[str] = mapped_column(String(32), index=True)
     price: Mapped[float] = mapped_column(Float)
     queued_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True, default=None)
+    published_at: Mapped[datetime | None] = mapped_column(
+        UTCDateTime(), nullable=True, default=None
+    )
 
 
 class DLQRow(Base, TimestampMixin):

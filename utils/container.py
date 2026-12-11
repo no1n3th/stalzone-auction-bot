@@ -354,6 +354,9 @@ class AppContainer:
         grace = max(5.0, float(getattr(self.settings, "shutdown_grace_sec", 45.0)))
         t_stop0 = time.monotonic()
         await self._drain_or_cancel(scanners, timeout=min(10.0, grace * 0.25))
+        if self.scanner is not None and hasattr(self.scanner, "drain"):
+            with contextlib.suppress(Exception):
+                await self.scanner.drain(timeout=min(5.0, grace * 0.15))
         await self._drain_or_cancel(others, timeout=min(5.0, grace * 0.15))
         rem_sender = max(2.0, grace - (time.monotonic() - t_stop0) - 2.0)
         await self._drain_or_cancel(senders, timeout=min(15.0, rem_sender))

@@ -102,6 +102,19 @@ class AuctionScanner:
         #: item_id -> icon URL (EXBO stalzone-database), wired by the container
         self.item_icons: dict[str, str] = {}
         self._chart_sem = asyncio.Semaphore(2)
+        self._dispatch_tasks: set[asyncio.Task[None]] = set()
+
+    async def drain(self, timeout: float = 10.0) -> None:
+        """Wait for background chart-render and notification dispatch tasks."""
+        tasks = list(self._dispatch_tasks)
+        if not tasks:
+            return
+        _done, pending = await asyncio.wait(tasks, timeout=max(0.05, timeout))
+        for t in pending:
+            t.cancel()
+        for t in tasks:
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await t
 
     def item_display_name(self, item_id: str) -> str:
         """Human-readable item name from the synced items DB (falls back to id)."""
@@ -477,10 +490,41 @@ class AuctionScanner:
                     lot.content_signature, lot.item_id, lot.price
                 )
                 if not claimed_content:
-                    await sent_repo.release(lot.signature)
+                    await session.rollback()
                     return
             db_records_count = ctx.samples.get((lot.quality, lot.upgrade), 0)
 
+        task = asyncio.create_task(
+            self._dispatch_profitable(
+                lot=lot,
+                ctx=ctx,
+                is_mid=is_mid,
+                avg=avg,
+                market_min=market_min,
+                next_price=next_price,
+                base_avg_price=base_avg_price,
+                db_records_count=db_records_count,
+                title_override=title_override,
+            ),
+            name=f"dispatch:{lot.item_id}:{lot.signature[:8]}",
+        )
+        self._dispatch_tasks.add(task)
+        task.add_done_callback(self._dispatch_tasks.discard)
+
+    async def _dispatch_profitable(
+        self,
+        *,
+        lot: Lot,
+        ctx: ScanContext,
+        is_mid: bool,
+        avg: float | None,
+        market_min: float | None,
+        next_price: float | None,
+        base_avg_price: float | None,
+        db_records_count: int,
+        title_override: str | None = None,
+    ) -> None:
+        published = False
         try:
 
             icon_url = self.resolve_icon_url(
@@ -574,6 +618,8 @@ class AuctionScanner:
                 detected_at=detected_at,
                 lot_signature=lot.signature,
             )
+            published = True
+            await asyncio.shield(self._stamp_published(lot))
             self.metrics.inc("mid_level_hits" if is_mid else "lots_profitable")
             await self.bus.publish(event)
 
@@ -601,17 +647,29 @@ class AuctionScanner:
                         continue
                     renderable = notifier.render_event(event, item_name=item_name)
                     await notifier.enqueue(lot.signature, renderable, event.detected_at, chart_png)
+            await asyncio.shield(self._stamp_queued(lot))
+        except BaseException:
+            if not published:
+                with contextlib.suppress(Exception):
+                    async with write_session(self.db) as rel_session:
+                        await SentLotsRepository(
+                            rel_session, cooldown_min=self.settings.notify_cooldown_min
+                        ).release(lot.signature, lot.content_signature)
+            raise
+
+    async def _stamp_published(self, lot: Lot) -> None:
+        with contextlib.suppress(Exception):
+            async with write_session(self.db) as p_session:
+                await SentLotsRepository(
+                    p_session, cooldown_min=self.settings.notify_cooldown_min
+                ).mark_published(lot.signature, lot.content_signature)
+
+    async def _stamp_queued(self, lot: Lot) -> None:
+        with contextlib.suppress(Exception):
             async with write_session(self.db) as q_session:
                 await SentLotsRepository(
                     q_session, cooldown_min=self.settings.notify_cooldown_min
                 ).mark_queued(lot.signature, lot.content_signature)
-        except BaseException:
-            with contextlib.suppress(Exception):
-                async with write_session(self.db) as rel_session:
-                    await SentLotsRepository(
-                        rel_session, cooldown_min=self.settings.notify_cooldown_min
-                    ).release(lot.signature, lot.content_signature)
-            raise
 
     async def evaluate_fresh_lots(self, item_id: str, raw_lots: list[dict[str, Any]]) -> int:
         """Evaluate newly posted 48h lots fetched by fresh_lots_worker."""

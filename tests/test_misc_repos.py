@@ -32,6 +32,13 @@ class TestSentLots:
         assert await repo.release_unconfirmed(older_than_sec=60) == 1
         assert await repo.try_claim("sig1", "y5vw", 100.0) is True
 
+        # Published claim (published_at set) is NOT released even when queued_at is NULL
+        await repo.mark_published("sig1")
+        await session.execute(
+            update(SentLotRow).where(SentLotRow.signature == "sig1").values(created_at=old)
+        )
+        assert await repo.release_unconfirmed(older_than_sec=60) == 0
+
         # Confirmed claim (queued_at set) is NOT released
         await repo.mark_queued("sig1")
         await session.execute(

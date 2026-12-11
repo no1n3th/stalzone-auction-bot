@@ -53,6 +53,16 @@ class SentLotsRepository:
         if sigs:
             await self.session.execute(delete(SentLotRow).where(SentLotRow.signature.in_(sigs)))
 
+    async def mark_published(self, *signatures: str) -> None:
+        """Record that notifications for claimed signatures were published."""
+        sigs = [s for s in signatures if s]
+        if sigs:
+            await self.session.execute(
+                update(SentLotRow)
+                .where(SentLotRow.signature.in_(sigs))
+                .values(published_at=_utcnow())
+            )
+
     async def mark_queued(self, *signatures: str) -> None:
         """Confirm that notifications for claimed signatures were enqueued (DB-21)."""
         sigs = [s for s in signatures if s]
@@ -62,10 +72,14 @@ class SentLotsRepository:
             )
 
     async def release_unconfirmed(self, older_than_sec: int = 60) -> int:
-        """Release stale claims that crashed before enqueue confirmation (DB-21)."""
+        """Release stale claims that crashed before publish or enqueue confirmation."""
         cutoff = _utcnow() - timedelta(seconds=older_than_sec)
         res = await self.session.execute(
-            delete(SentLotRow).where(SentLotRow.queued_at.is_(None), SentLotRow.created_at < cutoff)
+            delete(SentLotRow).where(
+                SentLotRow.queued_at.is_(None),
+                SentLotRow.published_at.is_(None),
+                SentLotRow.created_at < cutoff,
+            )
         )
         return int(getattr(res, "rowcount", 0) or 0)
 
@@ -98,10 +112,16 @@ class SentLotsRepository:
                 price=float(price),
                 created_at=now,
                 queued_at=None,
+                published_at=None,
             )
             .on_conflict_do_update(
                 index_elements=["signature"],
-                set_={"created_at": now, "price": float(price), "queued_at": None},
+                set_={
+                    "created_at": now,
+                    "price": float(price),
+                    "queued_at": None,
+                    "published_at": None,
+                },
                 where=SentLotRow.created_at <= cutoff,
             )
             .returning(SentLotRow.id)

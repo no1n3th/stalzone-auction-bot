@@ -669,6 +669,7 @@ async def test_n2_scan_item_discord_telegram_field_parity(tmp_path) -> None:
             notifiers=[disc, tg],
         )
         assert await scanner.scan_item("rn1z") is True
+        await scanner.drain()
         d_pairs = [(f["name"], f["value"]) for f in disc.queue.get_nowait()["embed"]["fields"]]
         t_pairs = [
             (f["name"], f["value"])

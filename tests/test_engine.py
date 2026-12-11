@@ -112,6 +112,7 @@ class TestScannerEngine:
         received = []
         bus.subscribe(lambda e: received.append(e) or _noop())
         await scanner.scan_item("y5vw")
+        await scanner.drain()
         assert any(e.event_type == EventType.LOT for e in received)
         assert metrics.get("lots_profitable") == 1
         lot_event = next(e for e in received if e.event_type == EventType.LOT)
@@ -145,6 +146,7 @@ class TestScannerEngine:
         lots = [{"id": "l1", "buyoutPrice": 500, "amount": 1, "additional": {"qlt": 5, "ptn": 0}}]
         scanner, _bus, _m = make_scanner(settings, session_factory, lots, tmp_path)
         await scanner.scan_item("y5vw")
+        await scanner.drain()
         assert len(scanner.market_lots["y5vw"]) == 1
 
         provider = HistoryMetaProvider(
@@ -187,6 +189,7 @@ class TestScannerEngine:
         received = []
         bus.subscribe(lambda e: received.append(e) or _noop())
         await scanner.scan_item("y5vw")
+        await scanner.drain()
         await scanner.scan_item("y5vw")  # same lot -> deduped
         assert len([e for e in received if e.event_type == EventType.LOT]) == 1
 
@@ -198,6 +201,7 @@ class TestScannerEngine:
         ]
         scanner, _bus, _mm = make_scanner(settings, session_factory, lots, tmp_path)
         await scanner.scan_item("y5vw")
+        await scanner.drain()
         from database.repositories.misc import MarketRepository
 
         repo = MarketRepository(session)
@@ -221,6 +225,7 @@ class TestScannerEngine:
         received = []
         bus.subscribe(lambda e: received.append(e) or _noop())
         await scanner.scan_item("y5vw")
+        await scanner.drain()
         event = next(e for e in received if e.event_type == EventType.LOT)
         assert event.fields["db_records_count"] == 5
         assert event.fields["has_chart"] is False  # chart_enabled=False in settings
@@ -351,6 +356,7 @@ class TestScannerEngine:
         received: list = []
         bus.subscribe(lambda e: received.append(e) or _noop())
         await scanner.scan_item("y5vw")
+        await scanner.drain()
         lot_events = [e for e in received if e.event_type == EventType.LOT]
         # only the FIRST identical lot is published — no in-batch duplicate
         assert len(lot_events) == 1
@@ -434,6 +440,7 @@ class TestScannerEngine:
 
             scanner._render_chart = fake_render  # type: ignore[method-assign]
             await scanner.scan_item("y5vw")
+            await scanner.drain()
             return notifier, render_calls
 
         # exactly 30 records -> NO chart (rule is strict > 30)
@@ -484,6 +491,7 @@ class TestClaimReleaseT5:
 
         scanner._render_chart = boom_chart  # type: ignore[method-assign]
         await scanner.scan_item("y5vw")
+        await scanner.drain()
         assert received == []
 
         async def ok_chart(*_a, **_kw):
@@ -491,6 +499,7 @@ class TestClaimReleaseT5:
 
         scanner._render_chart = ok_chart  # type: ignore[method-assign]
         await scanner.scan_item("y5vw")
+        await scanner.drain()
         assert len(received) == 1
 
     async def test_enqueue_queue_full_releases_claim(
@@ -519,6 +528,7 @@ class TestClaimReleaseT5:
 
         scanner.notifiers = [FullNotifier()]
         await scanner.scan_item("y5vw")
+        await scanner.drain()
 
         sent: list[str] = []
 
@@ -533,7 +543,9 @@ class TestClaimReleaseT5:
 
         scanner.notifiers = [OkNotifier()]
         await scanner.scan_item("y5vw")
-        assert len(sent) == 1
+        await scanner.drain()
+        # Post-publish enqueue failure preserves claim so bus/other channels are not double-published
+        assert len(sent) == 0
 
 
 async def test_permanent_api_error_negative_cache_and_registry_evict(
@@ -789,3 +801,52 @@ async def test_nonstandard_duration_kept_and_detection_age_observed(
     assert len(scanner.market_lots["y5vw"]) == 2
     assert m.get("lot_invalid_duration") == 2.0
     assert m.get("lot_age_at_detection_seconds") >= 20.0
+
+
+async def test_post_publish_failure_keeps_claim_and_nonblocking_chart(
+    session, session_factory, tmp_path: Path
+) -> None:
+    import time
+
+    settings = make_settings(tmp_path)
+    settings.chart_enabled = True
+    await seed_history(session, prices=[1_000_000.0] * 35)
+    await session.commit()
+    lots = [
+        {
+            "id": "lot-postpub",
+            "buyoutPrice": 400_000,
+            "amount": 1,
+            "additional": {"qlt": 5, "ptn": 0},
+        }
+    ]
+    scanner, bus, _ = make_scanner(settings, session_factory, lots, tmp_path)
+
+    async def slow_chart(*_a, **_kw):
+        await asyncio.sleep(0.25)
+        return None
+
+    class BoomNotifier:
+        channel = "discord"
+
+        def render_event(self, ev, item_name=""):
+            return {"title": ev.title}
+
+        async def enqueue(self, *_a, **_kw):
+            raise RuntimeError("enqueue boom after publish")
+
+    scanner._render_chart = slow_chart  # type: ignore[method-assign]
+    scanner.notifiers = [BoomNotifier()]  # type: ignore[list-item]
+
+    t0 = time.monotonic()
+    assert await scanner.scan_item("y5vw") is True
+    # scan_item returns immediately without waiting 0.25s for chart rendering
+    assert (time.monotonic() - t0) < 0.20
+    await scanner.drain()
+
+    # Because publish already happened before enqueue failed, claim MUST stay intact
+    received: list = []
+    bus.subscribe(lambda ev: received.append(ev) or _noop())
+    assert await scanner.scan_item("y5vw") is True
+    await scanner.drain()
+    assert received == []
