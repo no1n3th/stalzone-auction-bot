@@ -174,30 +174,8 @@ async def _wait_stop(delay: float, stop: asyncio.Event) -> None:
         await asyncio.wait_for(stop.wait(), timeout=delay)
 
 
-async def _wait_slot_or_stop(
-    slot_freed: asyncio.Event, stop: asyncio.Event, timeout: float
-) -> None:
-    if timeout <= 0 or stop.is_set():
-        return
-    if slot_freed.is_set():
-        slot_freed.clear()
-        return
-    deadline = time.monotonic() + timeout
-    while not stop.is_set():
-        if slot_freed.is_set():
-            slot_freed.clear()
-            return
-        rem = deadline - time.monotonic()
-        if rem <= 0:
-            return
-        with contextlib.suppress(TimeoutError):
-            await asyncio.wait_for(slot_freed.wait(), timeout=min(0.05, rem))
-            if slot_freed.is_set():
-                slot_freed.clear()
-            return
-
-
 LAST_SUCCESSFUL_SCAN_TS: float = 0.0
+
 _HEARTBEAT_PATH = Path(__file__).resolve().parent.parent / "data" / ".heartbeat"
 
 
@@ -223,7 +201,8 @@ async def scheduler_loop(
     max_workers = max(1, int(batch_size))
     sem = asyncio.Semaphore(max_workers)
     in_flight = 0
-    slot_freed = asyncio.Event()
+    slot_seq = 0
+    slot_cond = asyncio.Condition()
     active_tasks: set[asyncio.Task[None]] = set()
     deferred_since_log = 0
     last_deferred_log = 0.0
@@ -238,8 +217,20 @@ async def scheduler_loop(
             deferred_since_log = 0
             last_deferred_log = now
 
+    async def _wait_change(seq0: int, timeout: float) -> None:
+        if timeout <= 0 or stop.is_set() or slot_seq != seq0:
+            return
+        async with slot_cond:
+            if stop.is_set() or slot_seq != seq0:
+                return
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(
+                    slot_cond.wait_for(lambda: slot_seq != seq0 or stop.is_set()),
+                    timeout=min(timeout, 0.25),
+                )
+
     async def _run_worker(iid: str) -> None:
-        nonlocal in_flight
+        nonlocal in_flight, slot_seq
         try:
             res = await asyncio.wait_for(scan_item(iid), timeout=scan_timeout)
         except asyncio.CancelledError:
@@ -253,19 +244,22 @@ async def scheduler_loop(
             scheduler.complete(iid)
             in_flight = max(0, in_flight - 1)
             sem.release()
-            slot_freed.set()
+            slot_seq += 1
+            async with slot_cond:
+                slot_cond.notify_all()
 
     try:
         while not stop.is_set():
+            seq0 = slot_seq
             free_slots = max_workers - in_flight
             if free_slots <= 0:
-                await _wait_slot_or_stop(slot_freed, stop, min(scheduler.next_due_in(), 1.0))
+                await _wait_change(seq0, min(scheduler.next_due_in(), 1.0))
                 continue
 
             ids = scheduler.due_ids(limit=free_slots)
             if not ids:
                 _flush_deferred_log()
-                await _wait_slot_or_stop(slot_freed, stop, min(scheduler.next_due_in(), 1.0))
+                await _wait_change(seq0, min(scheduler.next_due_in(), 1.0))
                 continue
 
             spawned = 0
@@ -291,11 +285,16 @@ async def scheduler_loop(
 
             _flush_deferred_log()
             if spawned == 0:
-                await _wait_slot_or_stop(slot_freed, stop, min(scheduler.next_due_in(), 1.0))
+                await _wait_change(seq0, min(scheduler.next_due_in(), 1.0))
     finally:
         _flush_deferred_log(force=True)
         if active_tasks:
-            _done, pending = await asyncio.wait(active_tasks, timeout=max(0.1, shutdown_timeout))
+            try:
+                _done, pending = await asyncio.wait(
+                    active_tasks, timeout=max(0.05, shutdown_timeout)
+                )
+            except BaseException:
+                pending = set(active_tasks)
             for task in pending:
                 task.cancel()
             for task in active_tasks:

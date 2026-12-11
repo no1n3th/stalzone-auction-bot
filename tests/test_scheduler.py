@@ -150,12 +150,15 @@ class TestWorkerPoolAndAggregation:
                 _art("f3", "liquid"),
             ]
         )
-        sched = WeightedScheduler(reg, base_interval=0.01, illiquid_mult=1.0)
+        sched = WeightedScheduler(reg, base_interval=0.0)
         stop = asyncio.Event()
         done: list[str] = []
 
         async def scan(iid: str) -> bool:
-            await asyncio.sleep(0.3 if iid == "slow" else 0.005)
+            if iid == "slow":
+                await asyncio.sleep(0.4)
+            else:
+                await asyncio.sleep(0.01)
             done.append(iid)
             if len([x for x in done if x != "slow"]) >= 3:
                 stop.set()
@@ -164,29 +167,39 @@ class TestWorkerPoolAndAggregation:
         t0 = time.monotonic()
         await asyncio.wait_for(
             scheduler_loop(
-                sched, lambda: asyncio.sleep(0, result=True), scan, batch_size=2, stop_event=stop
+                sched,
+                lambda: asyncio.sleep(0, result=True),
+                scan,
+                batch_size=2,
+                stop_event=stop,
+                shutdown_timeout=0.05,
             ),
             timeout=2.0,
         )
         assert (time.monotonic() - t0) < 0.35
 
-    async def test_deferred_log_aggregated_and_clear(self, capsys):
+    async def test_deferred_log_aggregated_and_clear(self):
+        import structlog.testing
+
         reg = FakeRegistry([_art("a", "liquid"), _art("b", "liquid")])
         sched = WeightedScheduler(reg, base_interval=0.0)
         sched.defer("a", 5.0)
         sched.clear_deferred("a")
         assert sched.deferred_count == 0
         stop = asyncio.Event()
-        task = asyncio.create_task(
-            scheduler_loop(
-                sched,
-                lambda: asyncio.sleep(0, result=False),
-                lambda _: asyncio.sleep(0, result=True),
-                batch_size=2,
-                stop_event=stop,
+        with structlog.testing.capture_logs() as cap:
+            task = asyncio.create_task(
+                scheduler_loop(
+                    sched,
+                    lambda: asyncio.sleep(0, result=False),
+                    lambda _: asyncio.sleep(0, result=True),
+                    batch_size=2,
+                    stop_event=stop,
+                    shutdown_timeout=0.05,
+                )
             )
-        )
-        await asyncio.sleep(0.15)
-        stop.set()
-        await task
-        assert capsys.readouterr().out.count("scheduler_deferred") <= 2
+            await asyncio.sleep(0.1)
+            stop.set()
+            await asyncio.wait_for(task, timeout=1.0)
+        deferred_logs = [e for e in cap if e.get("event") == "scheduler_deferred"]
+        assert 1 <= len(deferred_logs) <= 2
