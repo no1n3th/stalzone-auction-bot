@@ -262,7 +262,7 @@ class StalzoneClient:
                     except (TimeoutError, aiohttp.ClientError) as exc:
                         if probe is not None:
                             probe.verdict = "failure"
-                        if (deadline - time.monotonic()) <= 0.0:
+                        if (deadline - time.monotonic()) <= 0.01:
                             raise ApiCallTimeoutError(
                                 f"api call deadline exceeded: {path}"
                             ) from exc
@@ -275,6 +275,8 @@ class StalzoneClient:
                                 ) from exc
                             await asyncio.sleep(sleep_for)
                             continue
+                        if isinstance(exc, TimeoutError):
+                            raise ApiCallTimeoutError(f"api request timed out: {path}") from exc
                         raise RuntimeError(f"api request failed: {exc}") from exc
                 raise ApiCallTimeoutError(f"api retries exhausted within deadline: {path}")
         except ApiCallTimeoutError:
