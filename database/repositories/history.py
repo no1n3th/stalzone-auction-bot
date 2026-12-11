@@ -112,9 +112,9 @@ def _to_utc(dt: datetime) -> datetime:
     return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
 
 
-def _parse_created_at(raw_dt: Any, fallback_now: datetime) -> datetime | None:
+def _parse_created_at(raw_dt: Any, fallback_now: datetime | None = None) -> datetime | None:
     if raw_dt is None:
-        return fallback_now
+        return None
     if isinstance(raw_dt, datetime):
         return _to_utc(raw_dt)
     if isinstance(raw_dt, str):
@@ -190,7 +190,7 @@ class HistoryRepository:
                     "price": price,
                     "amount": amount,
                     "source": source,
-                    "created_at": created_at,
+                    "created_at": created_at or datetime.now(UTC),
                 }
             ]
         )
@@ -291,12 +291,24 @@ class HistoryRepository:
 
     async def _enforce_cap(self, item_id: str, quality: int, upgrade: int) -> int:
         """Ring buffer: keep at most ``rows_per_item`` rows per (item, quality, upgrade)."""
+        total = int(
+            await self.session.scalar(
+                select(func.count(AuctionHistoryRow.id)).where(
+                    AuctionHistoryRow.item_id == item_id,
+                    AuctionHistoryRow.quality == quality,
+                    AuctionHistoryRow.upgrade == upgrade,
+                )
+            )
+            or 0
+        )
+        excess = total - self.rows_per_item
+        if excess <= 0:
+            return 0
         rows = (
             await self.session.execute(
                 select(
                     AuctionHistoryRow.id,
                     AuctionHistoryRow.price,
-                    AuctionHistoryRow.created_at,
                 ).where(
                     AuctionHistoryRow.item_id == item_id,
                     AuctionHistoryRow.quality == quality,
@@ -304,35 +316,41 @@ class HistoryRepository:
                 )
             )
         ).all()
-        excess = len(rows) - self.rows_per_item
-        if excess <= 0:
-            return 0
-        med = _median([float(p) for _, p, _ in rows])
-        anomalous = [int(rid) for rid, p, _ in rows if _is_outlier(float(p), med)]
-        doomed: list[int] = []
+        med = _median([float(p) for _, p in rows])
+        anomalous = [int(rid) for rid, p in rows if _is_outlier(float(p), med)]
+        deleted_total = 0
         if anomalous:
-            price_by_id = {int(rid): float(p) for rid, p, _ in rows}
+            price_by_id = {int(rid): float(p) for rid, p in rows}
             anomalous.sort(key=lambda rid: -price_by_id.get(rid, 0.0))
-            doomed.extend(anomalous[:excess])
-        remaining = excess - len(doomed)
-        if remaining > 0:
-            doomed_set = set(doomed)
-            rest = [r for r in rows if int(r[0]) not in doomed_set]
-            if self.cheapest_only:
-                rest.sort(key=lambda r: (-float(r[1]), r[0]))
-            else:
-                rest.sort(
-                    key=lambda r: (
-                        r[2] or datetime.min.replace(tzinfo=UTC),
-                        int(r[0]),
-                    )
+            doomed_anom = anomalous[:excess]
+            for i in range(0, len(doomed_anom), 500):
+                chunk = doomed_anom[i : i + 500]
+                res = await self.session.execute(
+                    delete(AuctionHistoryRow).where(AuctionHistoryRow.id.in_(chunk))
                 )
-            doomed.extend(int(rid) for rid, *_ in rest[:remaining])
-        if doomed:
-            await self.session.execute(
-                delete(AuctionHistoryRow).where(AuctionHistoryRow.id.in_(doomed))
+                deleted_total += int(getattr(res, "rowcount", 0) or 0)
+        remaining = excess - deleted_total
+        if remaining > 0:
+            order_cols = (
+                (AuctionHistoryRow.price.desc(), AuctionHistoryRow.id.asc())
+                if self.cheapest_only
+                else (AuctionHistoryRow.created_at.asc(), AuctionHistoryRow.id.asc())
             )
-        return len(doomed)
+            subq = (
+                select(AuctionHistoryRow.id)
+                .where(
+                    AuctionHistoryRow.item_id == item_id,
+                    AuctionHistoryRow.quality == quality,
+                    AuctionHistoryRow.upgrade == upgrade,
+                )
+                .order_by(*order_cols)
+                .limit(remaining)
+            )
+            res = await self.session.execute(
+                delete(AuctionHistoryRow).where(AuctionHistoryRow.id.in_(subq))
+            )
+            deleted_total += int(getattr(res, "rowcount", 0) or 0)
+        return deleted_total
 
     async def bulk_insert(self, rows: Sequence[dict[str, Any]]) -> int:
         ins, _ = await self.bulk_insert_net(rows)

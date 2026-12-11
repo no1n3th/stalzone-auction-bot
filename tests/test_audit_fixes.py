@@ -330,6 +330,7 @@ async def test_db06_sqlite_concurrent_writers_zero_locked_errors(tmp_path: Path)
                                 "quality": 4,
                                 "upgrade": 0,
                                 "price": float(1000 + worker_id * 10000 + i),
+                                "created_at": "2026-12-01T12:00:00Z",
                             }
                         ]
                     )

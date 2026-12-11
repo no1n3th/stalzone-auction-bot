@@ -186,8 +186,16 @@ class TestWindows:
 
     async def test_bulk_insert_and_cap(self, session):
         repo = HistoryRepository(session, rows_per_item=5)
+        base = datetime.now(UTC)
         rows = [
-            {"item_id": "a", "quality": 4, "upgrade": 0, "price": float(p + 1)} for p in range(10)
+            {
+                "item_id": "a",
+                "quality": 4,
+                "upgrade": 0,
+                "price": float(p + 1),
+                "created_at": base + timedelta(seconds=p),
+            }
+            for p in range(10)
         ]
         inserted = await repo.bulk_insert(rows)
         assert inserted == 10
@@ -274,3 +282,59 @@ async def test_auction_history_check_constraints_reject_invalid_values(session_f
         ses.add(AuctionHistoryRow(item_id="y5vw", quality=0, upgrade=0, price=-10.0, amount=1))
         with pytest.raises(IntegrityError):
             await ses.commit()
+
+
+async def test_bulk_insert_drops_missing_created_at_and_chunked_anomaly_eviction(session) -> None:
+    from metrics.metrics import MetricsCollector
+
+    m = MetricsCollector(enabled=False)
+    repo = HistoryRepository(session, rows_per_item=10, metrics=m)
+    ts = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
+
+    # Row without created_at is dropped and increments history_rows_invalid_dropped
+    fresh = await repo.filter_new(
+        [
+            {"item_id": "y5vw", "quality": 4, "upgrade": 0, "price": 500.0},
+            {"item_id": "y5vw", "quality": 4, "upgrade": 0, "price": 500.0, "created_at": ts},
+        ]
+    )
+    assert len(fresh) == 1
+    assert m.get("history_rows_invalid_dropped") == 1.0
+
+    ins = await repo.bulk_insert(
+        [
+            {"item_id": "y5vw", "quality": 4, "upgrade": 0, "price": 600.0},
+            {"item_id": "y5vw", "quality": 4, "upgrade": 0, "price": 600.0, "created_at": ts},
+        ]
+    )
+    assert ins == 1
+    assert m.get("history_rows_invalid_dropped") == 2.0
+
+    # add_sale explicitly defaults created_at to now(UTC)
+    assert await repo.add_sale("y5vw", 4, 0, 700.0) == 1
+    assert await repo.sample_size("y5vw", 4, 0) == 2
+
+    # Chunked eviction of >500 anomalies without hitting SQLite bind limits
+    repo_big = HistoryRepository(session, rows_per_item=600)
+    normal_rows = [
+        {
+            "item_id": "chunk_item",
+            "quality": 4,
+            "upgrade": 0,
+            "price": 100.0 + (i % 5),
+            "created_at": ts + timedelta(seconds=i),
+        }
+        for i in range(600)
+    ]
+    anom_rows = [
+        {
+            "item_id": "chunk_item",
+            "quality": 4,
+            "upgrade": 0,
+            "price": 50_000.0 + i,
+            "created_at": ts + timedelta(minutes=20, seconds=i),
+        }
+        for i in range(520)
+    ]
+    await repo_big.bulk_insert(normal_rows + anom_rows)
+    assert await repo_big.sample_size("chunk_item", 4, 0) == 600
