@@ -19,7 +19,8 @@ class EventType(StrEnum):
     SEASON_END = "season_end"
     SEASONAL_DROP = "seasonal_drop"  # dump on seasonal item (separate type)
     SEASON_DIP_BUY = "season_dip_buy"  # dip-buy signal on seasonal item
-    BOT_ONLINE = "bot_online"  # startup online notification
+    BOT_ONLINE = "bot_online"
+    BOT_OFFLINE = "bot_offline"  # startup online notification
 
 
 @dataclass

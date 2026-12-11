@@ -27,6 +27,8 @@ class BaseNotifier(abc.ABC):
         renderable: Any,
         detected_at: datetime,
         chart_png: bytes | None = None,
+        *,
+        skip_dlq: bool = False,
     ) -> None:
         """Queue one rendered payload for asynchronous delivery."""
 

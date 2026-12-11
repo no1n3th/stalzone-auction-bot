@@ -1414,3 +1414,58 @@ async def test_history_sync_budget_starvation_escalation_and_post_commit_invalid
         assert events_order == ["commit", "invalidate:y5vw"]
     finally:
         await db.close()
+
+
+async def test_bot_offline_announcement_skip_dlq_and_compose_depends_on(tmp_path: Path) -> None:
+    import yaml
+
+    from config.settings import Settings
+    from database.engine import Database
+    from utils.container import AppContainer
+
+    dc = yaml.safe_load(Path("docker-compose.yml").read_text(encoding="utf-8"))
+    dep = dc["services"]["stalzone"]["depends_on"]["byedpi"]
+    assert dep["condition"] == "service_healthy"
+    assert dep["required"] is False
+
+    db = Database(f"sqlite+aiosqlite:///{(tmp_path / 'off17.db').as_posix()}", run_migrations=True)
+    await db.connect()
+    try:
+        s = Settings(_env_file=None, database_url=db.dsn)
+        c = AppContainer(s)
+        c.db = db
+        c._started_ok = True
+
+        order: list[str] = []
+        dlq_entries: list[dict] = []
+        q: asyncio.Queue[dict] = asyncio.Queue()
+
+        async def fake_dlq(entry: dict) -> None:
+            dlq_entries.append(entry)
+
+        c._dlq_factory = fake_dlq
+
+        class FakeNotifier:
+            channel = "discord"
+            queue = q
+
+            def render_event(self, ev, item_name=""):
+                return {"title": ev.title}
+
+            async def enqueue(
+                self, key, renderable, detected_at, chart_png=None, *, skip_dlq=False
+            ):
+                assert c.stop_event.is_set() is False
+                order.append("offline_enqueued")
+                q.put_nowait({"lot_sig": key, "embed": renderable, "skip_dlq": skip_dlq})
+
+            async def aclose(self):
+                order.append("closed")
+
+        c.notifiers = [FakeNotifier()]  # type: ignore[list-item]
+        await c.stop()
+        assert order == ["offline_enqueued", "closed"]
+        # Undrained skip_dlq=True message must NOT be dumped into DLQ
+        assert dlq_entries == []
+    finally:
+        await db.close()

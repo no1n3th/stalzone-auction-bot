@@ -17,6 +17,10 @@ services:
 
   stalzone:
     build: .
+    depends_on:
+      byedpi:
+        condition: service_healthy
+        required: false
     container_name: stalzone
     env_file:
       - path: .env

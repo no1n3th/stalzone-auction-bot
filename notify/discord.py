@@ -294,6 +294,8 @@ class DiscordNotifier(BaseNotifier):
         renderable: Any,
         detected_at: datetime,
         chart_png: bytes | None = None,
+        *,
+        skip_dlq: bool = False,
     ) -> None:
         try:
             self.queue.put_nowait(
@@ -302,6 +304,7 @@ class DiscordNotifier(BaseNotifier):
                     "embed": renderable,
                     "detected_at": detected_at.isoformat(),
                     "chart_png": chart_png,
+                    "skip_dlq": skip_dlq,
                 }
             )
         except asyncio.QueueFull:

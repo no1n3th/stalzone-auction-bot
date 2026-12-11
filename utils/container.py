@@ -234,7 +234,7 @@ class AppContainer:
             for n_item in self.notifiers:
                 try:
                     renderable = n_item.render_event(online_event)
-                    await n_item.enqueue(sig, renderable, online_event.detected_at)
+                    await n_item.enqueue(sig, renderable, online_event.detected_at, skip_dlq=True)
                 except Exception as exc:
                     log.warning(
                         "online_notify_failed",
@@ -342,9 +342,48 @@ class AppContainer:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
 
+    async def _announce_offline(self) -> None:
+        if not self.notifiers:
+            return
+        from datetime import UTC, datetime
+
+        from models.events import EventType, NotificationEvent
+
+        now = datetime.now(UTC)
+        title_offline = "\U0001f534 \u0411\u043e\u0442 \u043e\u0441\u0442\u0430\u043d\u043e\u0432\u043b\u0435\u043d"
+        card = {
+            "card": True,
+            "title": title_offline,
+            "color": 0xED4245,
+            "fields": [
+                {
+                    "name": "\u0421\u0442\u0430\u0442\u0443\u0441",
+                    "value": "\u041e\u0441\u0442\u0430\u043d\u043e\u0432\u043a\u0430 (graceful shutdown)",
+                    "inline": False,
+                },
+            ],
+            "footer": f"\u041c\u043e\u043d\u0438\u0442\u043e\u0440\u0438\u043d\u0433 \u0430\u0443\u043a\u0446\u0438\u043e\u043d\u0430 \u2022 \u041e\u0444\u0444\u043b\u0430\u0439\u043d \u2022 {now.strftime('%Y-%m-%d %H:%M:%S UTC')}",
+        }
+        offline_event = NotificationEvent(
+            event_type=EventType.BOT_OFFLINE,
+            item_id="system",
+            title=title_offline,
+            fields={"card": card},
+            detected_at=now,
+        )
+        sig = f"bot_offline:{offline_event.detected_at.isoformat()}"
+        for n_item in self.notifiers:
+            with contextlib.suppress(Exception):
+                renderable = n_item.render_event(offline_event)
+                await asyncio.wait_for(
+                    n_item.enqueue(sig, renderable, offline_event.detected_at, skip_dlq=True),
+                    timeout=1.5,
+                )
+
     async def stop(self) -> None:
         if self._started_ok:
             log.info("bot_stopped", reason="graceful_shutdown")
+            await self._announce_offline()
         else:
             log.warning("bot_start_failed", reason="startup_aborted")
         self.stop_event.set()
@@ -364,7 +403,13 @@ class AppContainer:
             for n in self.notifiers:
                 while not n.queue.empty():
                     payload = n.queue.get_nowait()
-                    entry = {k: v for k, v in payload.items() if k not in ("channel", "chart_png")}
+                    if payload.get("skip_dlq"):
+                        continue
+                    entry = {
+                        k: v
+                        for k, v in payload.items()
+                        if k not in ("channel", "chart_png", "skip_dlq")
+                    }
                     entry["channel"] = n.channel
                     with contextlib.suppress(Exception):
                         await self._dlq_factory(entry)

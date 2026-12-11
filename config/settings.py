@@ -43,14 +43,12 @@ class Settings(BaseSettings):
 
     # --- Stalzone API ---
     base_api_url: str = DEFAULT_BASE_API_URL
-    demo_base_api_url: str = DEMO_BASE_API_URL
     region: str = "RU"  # RU | EU | NA | SEA
     client_id: str = ""
     client_secret: SecretStr = SecretStr("")
     auth_method: Literal["secret", "token"] = "secret"
     exbo_url: str = EXBO_TOKEN_URL
     api_demo_mode: bool = False
-    api_compatibility: Literal["stalzone", "stalcraft"] = "stalzone"
     auction_lots_path_tpl: str = "/auction/{item}/lots"
     auction_history_path_tpl: str = "/auction/{item}/history"
     api_timeout_sec: float = 15.0
@@ -173,7 +171,6 @@ class Settings(BaseSettings):
 
     # --- System / ops ---
     log_level: str = "INFO"
-    log_json: bool = True
     oom_watchdog_mb: int = 50
     oom_check_interval_sec: float = 30
     metrics_enabled: bool = True
@@ -182,7 +179,6 @@ class Settings(BaseSettings):
     metrics_http_port: int = 9100
     items_db_path: str = "data/items_db.json"
     dynamic_artifacts_path: str = "data/dynamic_artifacts.json"
-    items_db_sha_cache_path: str = "data/items_db_sha.json"
     artifacts_config_path: str = "config/artifacts.yaml"
     seasons_config_path: str = "config/seasons.yaml"
     config_reload_interval_sec: float = 30
