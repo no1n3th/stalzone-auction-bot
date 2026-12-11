@@ -1140,3 +1140,29 @@ async def test_dlq_replay_worker_drops_expired_lot(session_factory, tmp_path: Pa
 
     assert replayed == []
     assert metrics.get("dlq_expired_dropped") == 1.0
+
+
+async def test_filter_rejections_increment_metrics_and_log(
+    session, session_factory, tmp_path: Path, capsys
+) -> None:
+    from metrics.metrics import MetricsCollector
+
+    settings = make_settings(tmp_path)
+    await seed_history(session, prices=[1_000_000.0] * 15)
+    await session.commit()
+    lots = [
+        {
+            "id": "lot-expensive",
+            "buyoutPrice": 990_000,
+            "amount": 1,
+            "additional": {"qlt": 5, "ptn": 0},
+        }
+    ]
+    scanner, _bus, _ = make_scanner(settings, session_factory, lots, tmp_path)
+    m = MetricsCollector(enabled=True)
+    scanner.metrics = m
+    assert await scanner.scan_item("y5vw") is True
+    assert m.get("filter_rejected_profitfilter") == 1.0
+    out = capsys.readouterr().out
+    assert "scan_filter_rejections" in out
+    assert "ProfitFilter" in out

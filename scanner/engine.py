@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 import contextlib
 import re
 import time
@@ -507,8 +508,9 @@ class AuctionScanner:
             )
             if pts >= min_pts
         ]
+        rejected_counts: Counter[str] = Counter()
         for lot in ordered_lots:
-            if not all(f.check(lot, ctx) for f in self.filters):
+            if not self._passes_filters(lot, ctx, rejected_counts):
                 continue
             # In-batch anti-duplicate: claim the content signature AT THE
             # MOMENT THE FILTERS PASS — before queueing the notification.
@@ -533,7 +535,31 @@ class AuctionScanner:
             except Exception:
                 log.exception("on_profitable_failed", item_id=item_id, signature=lot.signature)
 
+        interesting_rejects = {
+            k: v
+            for k, v in rejected_counts.items()
+            if k not in {"BidLotFilter", "ArtifactMatchFilter"}
+        }
+        if interesting_rejects:
+            log.info(
+                "scan_filter_rejections",
+                item_id=item_id,
+                mode="full",
+                rejected=interesting_rejects,
+            )
         await self._check_dip_buy(item_id, lots)
+        return True
+
+    def _passes_filters(
+        self, lot: Lot, ctx: ScanContext, rejected: Counter[str] | None = None
+    ) -> bool:
+        for flt in self.filters:
+            if not flt.check(lot, ctx):
+                name = type(flt).__name__
+                if rejected is not None:
+                    rejected[name] += 1
+                self.metrics.inc(f"filter_rejected_{name.lower()}")
+                return False
         return True
 
     async def _on_profitable(
@@ -880,6 +906,7 @@ class AuctionScanner:
         )
 
         found = 0
+        rejected_counts: Counter[str] = Counter()
         min_pts = int(getattr(self.settings, "min_lot_points", 1))
         season_bonus = (
             float(getattr(self.settings, "season_active_bonus_points", 6)) if seasonal else 0.0
@@ -895,7 +922,7 @@ class AuctionScanner:
             )
             if pts < min_pts:
                 continue
-            if not all(f.check(lot, ctx) for f in self.filters):
+            if not self._passes_filters(lot, ctx, rejected_counts):
                 continue
             if lot.content_signature in sent_content_sigs:
                 continue
@@ -908,6 +935,18 @@ class AuctionScanner:
             )
             self.metrics.inc("fresh_48h_lots_found")
             found += 1
+        interesting_rejects = {
+            k: v
+            for k, v in rejected_counts.items()
+            if k not in {"BidLotFilter", "ArtifactMatchFilter"}
+        }
+        if interesting_rejects:
+            log.info(
+                "scan_filter_rejections",
+                item_id=item_id,
+                mode="fresh_48h",
+                rejected=interesting_rejects,
+            )
         return found
 
     def chart_title(self, item_name: str, quality: int, upgrade: int) -> str:
