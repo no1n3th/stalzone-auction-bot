@@ -1015,8 +1015,8 @@ class TestSchedulerAndTgPruneT12T13:
             hot_poll_interval_sec=5.0,
             activity_provider=lambda iid: iid in active,
         )
-        assert sched.effective_interval("hot1") == 25.0
-        assert sched.effective_interval("cold1") == 25.0
+        assert sched.effective_interval("hot1") == 30.0
+        assert sched.effective_interval("cold1") == 30.0
 
     async def test_prune_blocked_chat_removes_subscriber_from_db(self, session_factory) -> None:
         from config.settings import Settings

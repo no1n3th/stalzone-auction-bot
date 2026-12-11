@@ -176,7 +176,9 @@ class WeightedScheduler:
         for idx, art in enumerate(active):
             iv = self.interval_for(art)
             offset = (
-                0.0 if (self.base_interval <= 0 or iv <= 0) else min((idx / n) * iv * 0.5, iv * 0.5)
+                0.0
+                if (self.base_interval <= 0 or iv <= 0)
+                else min(((idx + 0.5) / n) * iv * 0.5, iv * 0.5)
             )
             self._push(art.item_id, now + offset)
         self._deferred.clear()
