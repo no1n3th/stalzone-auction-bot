@@ -3,6 +3,10 @@ services:
     build: ./docker/byedpi
     container_name: byedpi
     profiles: ["byedpi"]
+    extra_hosts:
+      - "ds-api-proxy.no1n3th.workers.dev:104.21.34.13"
+      - "tg-api-proxy.no1n3th.workers.dev:104.21.34.13"
+    stop_grace_period: 30s
     restart: unless-stopped
     cpus: 0.5
     mem_limit: 384m

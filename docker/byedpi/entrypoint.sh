@@ -4,11 +4,11 @@
 # Forwards SIGTERM/SIGINT to all children and waits for them to exit.
 set -eu
 
-ALT1="${BYEDPI_ALT1:---ip 0.0.0.0 --port 1081 --split 1 --disorder 1 --auto=torst --tlsrec 1+s}"
-ALT2="${BYEDPI_ALT2:---ip 0.0.0.0 --port 1082 --oob 1 --split 1 --auto=torst}"
-ALT3="${BYEDPI_ALT3:---ip 0.0.0.0 --port 1083 --disorder 3+s --tlsrec 1+s --auto=torst}"
-ALT4="${BYEDPI_ALT4:---ip 0.0.0.0 --port 1084 --fake -1 --ttl 4 --split 1 --auto=torst}"
-ALT5="${BYEDPI_ALT5:---ip 0.0.0.0 --port 1085 --split 2 --oob 1 --tlsrec 1+s --auto=torst}"
+ALT1="${BYEDPI_ALT1:---ip 0.0.0.0 --conn-ip 0.0.0.0 --port 1081 --split 1 --disorder 1 --auto=torst --tlsrec 1+s}"
+ALT2="${BYEDPI_ALT2:---ip 0.0.0.0 --conn-ip 0.0.0.0 --port 1082 --oob 1 --split 1 --auto=torst}"
+ALT3="${BYEDPI_ALT3:---ip 0.0.0.0 --conn-ip 0.0.0.0 --port 1083 --disorder 3+s --tlsrec 1+s --auto=torst}"
+ALT4="${BYEDPI_ALT4:---ip 0.0.0.0 --conn-ip 0.0.0.0 --port 1084 --fake -1 --ttl 4 --split 1 --auto=torst}"
+ALT5="${BYEDPI_ALT5:---ip 0.0.0.0 --conn-ip 0.0.0.0 --port 1085 --split 2 --oob 1 --tlsrec 1+s --auto=torst}"
 
 PIDS=""
 
