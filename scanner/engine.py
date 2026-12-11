@@ -554,11 +554,15 @@ class AuctionScanner:
         self, lot: Lot, ctx: ScanContext, rejected: Counter[str] | None = None
     ) -> bool:
         for flt in self.filters:
+            ctx.last_reject_reason = None
             if not flt.check(lot, ctx):
                 name = type(flt).__name__
+                reason = ctx.last_reject_reason
+                label = f"{name}:{reason}" if reason else name
                 if rejected is not None:
-                    rejected[name] += 1
-                self.metrics.inc(f"filter_rejected_{name.lower()}")
+                    rejected[label] += 1
+                suffix = f"{name.lower()}_{reason}" if reason else name.lower()
+                self.metrics.inc(f"filter_rejected_{suffix}")
                 return False
         return True
 
@@ -761,13 +765,19 @@ class AuctionScanner:
             await asyncio.shield(self._stamp_published(lot))
             self.metrics.inc("mid_level_hits" if is_mid else "lots_profitable")
             await asyncio.shield(self._stamp_queued(lot))
-        except BaseException as exc:
-            if not isinstance(exc, asyncio.CancelledError):
-                log.exception(
-                    "dispatch_profitable_failed",
-                    item_id=lot.item_id,
-                    signature=lot.signature,
-                )
+        except Exception:
+            log.exception(
+                "dispatch_profitable_failed",
+                item_id=lot.item_id,
+                signature=lot.signature,
+            )
+            if not published:
+                with contextlib.suppress(Exception):
+                    async with write_session(self.db) as rel_session:
+                        await SentLotsRepository(
+                            rel_session, cooldown_min=self.settings.notify_cooldown_min
+                        ).release(lot.signature, lot.content_signature)
+        except BaseException:
             if not published:
                 with contextlib.suppress(Exception):
                     async with write_session(self.db) as rel_session:

@@ -53,6 +53,7 @@ class ScanContext:
     mid_upgrade_quality_step: int = 1
     s_tier_mid_upgrade_min_quality: int = 3
     min_lot_price_rub: float = 0.0
+    last_reject_reason: str | None = None
 
     def threshold_for(self, quality: int) -> float:
         return effective_threshold_pct(
@@ -228,6 +229,7 @@ class ProfitFilter(Filter):
             if nxt0 is not None:
                 net_next0 = profit_pct(nxt0, lot.price, ctx.fee)
                 if net_next0 < competitor_gate(threshold):
+                    ctx.last_reject_reason = "competitor"
                     log.debug(
                         "lot_rejected_by_competitor",
                         item_id=lot.item_id,
@@ -266,7 +268,8 @@ class ProfitFilter(Filter):
         if nxt is not None:
             net_next = profit_pct(nxt, lot.price, ctx.fee)
             if net_next < competitor_gate(threshold):
-                log.info(
+                ctx.last_reject_reason = "competitor"
+                log.debug(
                     "lot_rejected_by_competitor",
                     item_id=lot.item_id,
                     price=lot.price,
@@ -278,6 +281,7 @@ class ProfitFilter(Filter):
             return False
         profit_avg_rub = profit_with_fee(avg_own, lot.price, ctx.fee)
         if min_rub > 0.0 and profit_avg_rub < min_rub:
+            ctx.last_reject_reason = "min_profit"
             log.info(
                 "lot_rejected_min_profit",
                 item_id=lot.item_id,

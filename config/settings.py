@@ -140,6 +140,7 @@ class Settings(BaseSettings):
     items_sync_interval_sec: int = 300
     auto_track_new_items: bool = False
     dlq_lease_sec: int = 300
+    dlq_max_age_min: float = 30.0
     dlq_dead_retention_days: int = 14
     notifications_retention_days: int = 30
 

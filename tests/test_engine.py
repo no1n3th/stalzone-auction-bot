@@ -1166,3 +1166,85 @@ async def test_filter_rejections_increment_metrics_and_log(
     out = capsys.readouterr().out
     assert "scan_filter_rejections" in out
     assert "ProfitFilter" in out
+
+
+async def test_dlq_replay_worker_drops_stale_lot_by_detected_at(
+    session_factory, tmp_path: Path, capsys
+) -> None:
+    from datetime import UTC, datetime, timedelta
+    from types import SimpleNamespace
+
+    from database.repositories.misc import DLQRepository
+    from metrics.metrics import MetricsCollector
+    from scanner.workers import dlq_replay_worker
+
+    settings = make_settings(tmp_path)
+    settings.dlq_max_age_min = 30.0
+    stale_det = (datetime.now(UTC) - timedelta(minutes=45)).isoformat()
+    async with session_factory() as s:
+        repo = DLQRepository(s)
+        await repo.add(
+            channel="discord",
+            payload={"lot_sig": "sig-stale", "detected_at": stale_det, "embed": {"title": "Old"}},
+        )
+        await s.commit()
+
+    replayed: list = []
+
+    class DummyNotifier:
+        channel = "discord"
+
+        async def replay_dlq(self, payloads):
+            replayed.extend(payloads)
+            return len(payloads), 0
+
+    metrics = MetricsCollector(enabled=True)
+    container = SimpleNamespace(
+        settings=settings,
+        metrics=metrics,
+        notifiers=[DummyNotifier()],
+        db=SimpleNamespace(session=session_factory),
+    )
+    stop = asyncio.Event()
+    task = asyncio.create_task(dlq_replay_worker(container, stop))
+    await asyncio.sleep(0.15)
+    stop.set()
+    await task
+
+    assert replayed == []
+    assert metrics.get("dlq_expired_dropped") == 1.0
+    assert "dlq_stale_lot_dropped" in capsys.readouterr().out
+
+
+async def test_dispatch_profitable_logs_exception_and_releases_claim(
+    session, session_factory, tmp_path: Path, capsys
+) -> None:
+    from database.repositories.misc import SentLotsRepository
+
+    settings = make_settings(tmp_path)
+    await seed_history(session, prices=[1_000_000.0] * 15)
+    await session.commit()
+    lots = [
+        {
+            "id": "lot-disp-err",
+            "buyoutPrice": 400_000,
+            "amount": 1,
+            "additional": {"qlt": 5, "ptn": 0},
+        }
+    ]
+    scanner, bus, _ = make_scanner(settings, session_factory, lots, tmp_path)
+
+    async def broken_publish(_event) -> None:
+        raise RuntimeError("bus_publish_boom")
+
+    bus.publish = broken_publish  # type: ignore[method-assign]
+    assert await scanner.scan_item("y5vw") is True
+    await scanner.drain()
+
+    out = capsys.readouterr().out
+    assert "dispatch_profitable_failed" in out
+    async with session_factory() as check_s:
+        claimed = await SentLotsRepository(check_s, cooldown_min=30).sent_set(
+            {scanner.market_lots["y5vw"][0].signature}
+        )
+        assert claimed == set()

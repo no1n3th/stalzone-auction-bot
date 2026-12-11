@@ -95,13 +95,13 @@ async def test_workers_oom_and_config_reload_and_hot_register(tmp_path: Path) ->
     with (
         patch("scanner.workers.cgroup_memory_limit_bytes", return_value=100 * 1024 * 1024),
         patch("scanner.workers.cgroup_memory_usage_bytes", return_value=80 * 1024 * 1024),
+        patch("scanner.workers.sys.exit") as fake_exit,
     ):
         await asyncio.sleep(0.06)
     stop.set()
-    try:
-        await asyncio.gather(t_cfg, t_oom)
-    except SystemExit as exc:
-        assert exc.code == 75
+    await asyncio.gather(t_cfg, t_oom)
+    if fake_exit.called:
+        fake_exit.assert_called_with(75)
     assert metrics.get("memory_headroom_mb") == 20.0
 
 
