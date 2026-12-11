@@ -304,3 +304,34 @@ async def test_get_lots_passes_additional_true_and_smoke_check(monkeypatch) -> N
     monkeypatch.setattr(smoke_api.aiohttp, "ClientSession", FakeClientSession)
     rc = await smoke_api._run("y5vw")
     assert rc == 0
+
+
+async def test_client_total_deadline_raises_timeout_error() -> None:
+    from api.client import ApiCallTimeoutError
+
+    class SlowSession:
+        def get(self, *_a, **_kw):
+            class _R:
+                async def __aenter__(self):
+                    await asyncio.sleep(0.3)
+                    return FakeResponse(200, {"lots": []})
+
+                async def __aexit__(self, *a):
+                    return False
+
+            return _R()
+
+    breaker = CircuitBreaker("dl_test", failure_threshold=1)
+    s = Settings(
+        _env_file=None,
+        database_url="[REDACTED]",
+        client_id="i",
+        client_secret="[REDACTED]",
+        api_timeout_sec=0.08,
+        api_max_retries=2,
+    )
+    c = StalzoneClient(s, SlowSession(), breaker=breaker)  # type: ignore[arg-type]
+    with pytest.raises(ApiCallTimeoutError) as ei:
+        await c._get_json("/RU/auction/y5vw/lots", total_timeout_sec=0.12)
+    assert isinstance(ei.value, TimeoutError) and not isinstance(ei.value, asyncio.CancelledError)
+    assert breaker.state.name == "OPEN"

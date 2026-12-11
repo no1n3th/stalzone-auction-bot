@@ -292,6 +292,8 @@ class AppContainer:
                     scan.scan_item,
                     batch_size=s.scan_batch_size,
                     stop_event=self.stop_event,
+                    scan_timeout=float(s.api_timeout_sec) * (int(s.api_max_retries) + 1) + 10.0,
+                    shutdown_timeout=min(10.0, max(2.0, float(s.shutdown_grace_sec) * 0.25)),
                 ),
             ),
             ("config_reload", lambda: workers.config_reload_worker(self, self.stop_event)),

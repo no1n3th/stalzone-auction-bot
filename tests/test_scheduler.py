@@ -136,3 +136,57 @@ class TestBudgetDeferral:
         stop.set()
         await task
         assert "a" in scanned
+
+
+class TestWorkerPoolAndAggregation:
+    async def test_fast_workers_not_blocked_by_slow_worker(self):
+        import time
+
+        reg = FakeRegistry(
+            [
+                _art("slow", "liquid"),
+                _art("f1", "liquid"),
+                _art("f2", "liquid"),
+                _art("f3", "liquid"),
+            ]
+        )
+        sched = WeightedScheduler(reg, base_interval=0.05)
+        stop = asyncio.Event()
+        done: list[str] = []
+
+        async def scan(iid: str) -> bool:
+            await asyncio.sleep(0.4 if iid == "slow" else 0.01)
+            done.append(iid)
+            if len([x for x in done if x != "slow"]) >= 3:
+                stop.set()
+            return True
+
+        t0 = time.monotonic()
+        await asyncio.wait_for(
+            scheduler_loop(
+                sched, lambda: asyncio.sleep(0, result=True), scan, batch_size=2, stop_event=stop
+            ),
+            timeout=2.0,
+        )
+        assert (time.monotonic() - t0) < 0.35
+
+    async def test_deferred_log_aggregated_and_clear(self, capsys):
+        reg = FakeRegistry([_art("a", "liquid"), _art("b", "liquid")])
+        sched = WeightedScheduler(reg, base_interval=0.0)
+        sched.defer("a", 5.0)
+        sched.clear_deferred("a")
+        assert sched.deferred_count == 0
+        stop = asyncio.Event()
+        task = asyncio.create_task(
+            scheduler_loop(
+                sched,
+                lambda: asyncio.sleep(0, result=False),
+                lambda _: asyncio.sleep(0, result=True),
+                batch_size=2,
+                stop_event=stop,
+            )
+        )
+        await asyncio.sleep(0.15)
+        stop.set()
+        await task
+        assert capsys.readouterr().out.count("scheduler_deferred") <= 2

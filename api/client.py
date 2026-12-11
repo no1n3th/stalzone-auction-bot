@@ -66,6 +66,10 @@ class PermanentApiError(RuntimeError):
     """Non-retryable client error (400/404/410/422) that must not trip the circuit breaker."""
 
 
+class ApiCallTimeoutError(TimeoutError):
+    """Total deadline exceeded across retries/backoff (counted as failure by breaker)."""
+
+
 def _parse_retry_after(header_val: str | None) -> float:
     if header_val is None:
         return 1.0
@@ -171,22 +175,48 @@ class StalzoneClient:
         return {"Authorization": f"Bearer {await self.token()}"}
 
     # ---------- low-level GET ----------
-    async def _get_json(self, path: str, params: dict[str, Any] | None = None) -> Any:
+    async def _get_json(
+        self,
+        path: str,
+        params: dict[str, Any] | None = None,
+        total_timeout_sec: float | None = None,
+    ) -> Any:
         url = f"{self.settings.base_api_url.rstrip('/')}/{path.lstrip('/')}"
         retries = self.settings.api_max_retries
+        per_req = max(0.05, float(self.settings.api_timeout_sec))
+        budget = (
+            float(total_timeout_sec) if total_timeout_sec is not None else per_req * (retries + 1)
+        )
+        deadline = time.monotonic() + max(0.05, budget)
+
+        def _rem() -> float:
+            rem = deadline - time.monotonic()
+            if rem <= 0.0:
+                raise ApiCallTimeoutError(f"api call deadline exceeded ({budget:.2f}s): {path}")
+            return rem
+
         cm = self.breaker.probe() if self.breaker is not None else contextlib.nullcontext()
         try:
             with cm as probe:
                 for attempt in range(retries + 1):
+                    rem = _rem()
                     if self.rate_limiter is not None:
-                        await self.rate_limiter.acquire()
+                        try:
+                            await asyncio.wait_for(self.rate_limiter.acquire(), timeout=rem)
+                        except TimeoutError as exc:
+                            if probe is not None:
+                                probe.verdict = "failure"
+                            raise ApiCallTimeoutError(
+                                f"rate limiter wait exceeded deadline: {path}"
+                            ) from exc
+                    rem = _rem()
                     headers = await self._auth_headers()
                     try:
                         async with self.session.get(
                             url,
                             params=params,
                             headers=headers,
-                            timeout=aiohttp.ClientTimeout(total=self.settings.api_timeout_sec),
+                            timeout=aiohttp.ClientTimeout(total=min(per_req, rem)),
                         ) as resp:
                             if self.rate_limiter is not None:
                                 await self.rate_limiter.update_from_headers(resp.headers)
@@ -198,6 +228,12 @@ class StalzoneClient:
                                 )
                             if resp.status == 429:
                                 retry_after = _parse_retry_after(resp.headers.get("Retry-After"))
+                                if retry_after > _rem():
+                                    if probe is not None:
+                                        probe.verdict = "failure"
+                                    raise ApiCallTimeoutError(
+                                        f"api 429 retry-after exceeds deadline: {path}"
+                                    )
                                 log.warning("api_429_backoff", retry_after=retry_after)
                                 await asyncio.sleep(retry_after)
                                 continue
@@ -208,7 +244,12 @@ class StalzoneClient:
                                     probe.verdict = "failure"
                                 if attempt < retries:
                                     delay = min(2.0**attempt, 10.0)
-                                    await asyncio.sleep(delay + random.uniform(0.0, 0.3 * delay))
+                                    sleep_for = delay + random.uniform(0.0, 0.3 * delay)
+                                    if sleep_for > _rem():
+                                        raise ApiCallTimeoutError(
+                                            f"api backoff exceeds deadline: {path}"
+                                        )
+                                    await asyncio.sleep(sleep_for)
                                     continue
                                 raise RuntimeError(f"api server error HTTP {resp.status}: {path}")
                             resp.raise_for_status()
@@ -216,17 +257,30 @@ class StalzoneClient:
                             if probe is not None:
                                 probe.verdict = "success"
                             return data
-                    except (PermanentApiError, TokenInvalidError):
+                    except (PermanentApiError, TokenInvalidError, ApiCallTimeoutError):
                         raise
                     except (TimeoutError, aiohttp.ClientError) as exc:
                         if probe is not None:
                             probe.verdict = "failure"
+                        if (deadline - time.monotonic()) <= 0.0:
+                            raise ApiCallTimeoutError(
+                                f"api call deadline exceeded: {path}"
+                            ) from exc
                         if attempt < retries:
                             delay = min(2.0**attempt, 10.0)
-                            await asyncio.sleep(delay + random.uniform(0.0, 0.3 * delay))
+                            sleep_for = delay + random.uniform(0.0, 0.3 * delay)
+                            if sleep_for > _rem():
+                                raise ApiCallTimeoutError(
+                                    f"api retry sleep exceeds deadline: {path}"
+                                ) from exc
+                            await asyncio.sleep(sleep_for)
                             continue
                         raise RuntimeError(f"api request failed: {exc}") from exc
-                raise RuntimeError("api retries exhausted")
+                raise ApiCallTimeoutError(f"api retries exhausted within deadline: {path}")
+        except ApiCallTimeoutError:
+            if probe is not None:
+                probe.verdict = "failure"
+            raise
         except CircuitOpenError as exc:
             raise RuntimeError("circuit breaker open") from exc
 

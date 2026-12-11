@@ -24,30 +24,11 @@ class _ScheduledItem:
     gen: int = field(compare=False, default=0)
 
 
-# Fallback artifact used when an id is missing from the registry (defensive:
-# effective_interval() must never raise for unknown ids).
 _ZERO_ART = ArtifactConfig(item_id="_", name="_", category="illiquid")
 
 
 class WeightedScheduler:
-    """Weighted scan scheduler with adaptive hot/cold polling.
-
-    Poll frequency is driven strictly by the artifact liquidity tier
-    (weight: S=5 -> A=4 -> B=3 -> C=2 -> D=1), so Tier S/A items are scanned
-    several times more often than Tier C/D ones::
-
-        interval = base_interval * illiquid_mult / weight
-
-    Registries without a tier table (legacy configs/tests) fall back to the
-    explicit profit-threshold weighting:
-    interval = base * illiquid_mult * (threshold/30)  (30% -> x1, 50% -> x1.67,
-    200% -> x6.67); illiquid without threshold -> base * default_weight (x6.67).
-
-    Adaptive overlay: items whose market snapshot is empty ("cold") are polled
-    no faster than ``cold_poll_interval_sec``; as soon as lots appear (or a
-    sale happened recently) the item becomes "hot" and is polled at
-    ``hot_poll_interval_sec`` for near-real-time updates of live inventory.
-    """
+    """Weighted scan scheduler with adaptive hot/cold polling."""
 
     def __init__(
         self,
@@ -63,9 +44,6 @@ class WeightedScheduler:
         self.base_interval = base_interval
         self.illiquid_mult = illiquid_mult
         self.illiquid_default_weight = illiquid_default_weight
-        # Adaptive hot/cold tiers are opt-in: only enabled when explicitly
-        # configured (e.g. from settings in AppContainer). When unset the
-        # scheduler keeps its classic pure-weighted behaviour.
         self.hot_poll_interval_sec = (
             max(0.5, hot_poll_interval_sec) if hot_poll_interval_sec is not None else None
         )
@@ -73,7 +51,6 @@ class WeightedScheduler:
         if cold_poll_interval_sec is not None:
             floor = self.hot_poll_interval_sec or 2.0
             self.cold_poll_interval_sec = max(floor, cold_poll_interval_sec)
-        #: item_id -> True when the item currently has active lots / recent sales
         self.activity_provider = activity_provider
         self._heap: list[_ScheduledItem] = []
         self._gen: dict[str, int] = {}
@@ -86,32 +63,19 @@ class WeightedScheduler:
         heapq.heappush(self._heap, _ScheduledItem(due_at, item_id, g))
 
     def interval_for(self, artifact: ArtifactConfig) -> float:
-        """Poll cadence strictly driven by the liquidity tier weight.
-
-        Tier weights S=5, A=4, B=3, C=2, D=1 (see ``ArtifactRegistry.weight_for``):
-
-            interval = base_interval * illiquid_mult / weight
-
-        so Tier S is polled ``illiquid_mult/5`` times more often than a flat
-        base and Tier D ``illiquid_mult`` times less often — S/A are scanned
-        several-fold more frequently than C/D. Registries without a tier
-        table (legacy configs/tests) fall back to the explicit profit-
-        threshold weighting below.
-        """
         weight = self._weight_for(artifact)
         if weight is not None:
             return self.base_interval * self.illiquid_mult / max(1, int(weight))
-        # legacy fallback: threshold-derived weighting (no tier table wired)
         if artifact.effective_category() == "liquid":
             return self.base_interval
-        if artifact.profit_threshold_pct:
-            weight_f = artifact.profit_threshold_pct / 30.0
-        else:
-            weight_f = self.illiquid_default_weight
+        weight_f = (
+            artifact.profit_threshold_pct / 30.0
+            if artifact.profit_threshold_pct
+            else self.illiquid_default_weight
+        )
         return self.base_interval * self.illiquid_mult * weight_f
 
     def _weight_for(self, artifact: ArtifactConfig) -> int | None:
-        """Tier poll weight from the registry when it supports the tier API."""
         getter = getattr(self.registry, "weight_for", None)
         if getter is None:
             return None
@@ -130,21 +94,13 @@ class WeightedScheduler:
             return False
 
     def effective_interval(self, item_id: str) -> float:
-        """Adaptive poll interval for one item (hot vs cold priority tiers).
-
-        When the adaptive tiers are disabled (constructor args left as None)
-        this simply returns the classic weighted ``interval_for`` value.
-        """
         base = self.interval_for(self.registry.get(item_id) or _ZERO_ART)
         if self.hot_poll_interval_sec is None and self.cold_poll_interval_sec is None:
             return base
         hot = self.hot_poll_interval_sec if self.hot_poll_interval_sec is not None else 2.0
         cold = self.cold_poll_interval_sec if self.cold_poll_interval_sec is not None else base
         if self._is_active(item_id):
-            # hot: most aggressive cadence allowed for this item's tier
             return min(base, hot)
-        # cold: never faster than the configured floor, but keep heavy
-        # illiquid items on their long weighted interval
         return max(min(base, cold), hot) if base <= cold else base
 
     def rebuild(self) -> None:
@@ -153,8 +109,11 @@ class WeightedScheduler:
         now = time.monotonic()
         for idx, art in enumerate(self.registry.all()):
             weight = self._weight_for(art) or 1
+            raw_offset = max(0, 5 - weight) * 1.5 + (idx % 8) * 0.1
             tier_offset = (
-                0.0 if self.base_interval <= 0 else (max(0, 5 - weight) * 1.5 + (idx % 8) * 0.1)
+                0.0
+                if self.base_interval <= 0
+                else min(raw_offset, max(0.0, self.interval_for(art) * 0.5))
             )
             self._push(art.item_id, now + tier_offset)
         self._deferred.clear()
@@ -173,6 +132,9 @@ class WeightedScheduler:
     def defer(self, item_id: str, delay: float) -> None:
         self._deferred.add(item_id)
         self._push(item_id, time.monotonic() + delay)
+
+    def clear_deferred(self, item_id: str) -> None:
+        self._deferred.discard(item_id)
 
     def due_ids(self, limit: int = 8) -> list[str]:
         now = time.monotonic()
@@ -212,9 +174,32 @@ async def _wait_stop(delay: float, stop: asyncio.Event) -> None:
         await asyncio.wait_for(stop.wait(), timeout=delay)
 
 
+async def _wait_slot_or_stop(
+    slot_freed: asyncio.Event, stop: asyncio.Event, timeout: float
+) -> None:
+    if timeout <= 0 or stop.is_set():
+        return
+    slot_freed.clear()
+    wait_slot = asyncio.create_task(slot_freed.wait(), name="sched_wait_slot")
+    wait_stop = asyncio.create_task(stop.wait(), name="sched_wait_stop")
+    try:
+        _done, pending = await asyncio.wait(
+            {wait_slot, wait_stop},
+            timeout=timeout,
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        for task in pending:
+            task.cancel()
+        for task in pending:
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+    finally:
+        for task in (wait_slot, wait_stop):
+            if not task.done():
+                task.cancel()
+
+
 LAST_SUCCESSFUL_SCAN_TS: float = 0.0
-
-
 _HEARTBEAT_PATH = Path(__file__).resolve().parent.parent / "data" / ".heartbeat"
 
 
@@ -232,37 +217,89 @@ async def scheduler_loop(
     scan_item: Callable[[str], Awaitable[bool | None]],
     batch_size: int = 8,
     stop_event: asyncio.Event | None = None,
+    scan_timeout: float = 45.0,
+    shutdown_timeout: float = 10.0,
 ) -> None:
-    """Main scan loop: never violates the API budget - defers items when short."""
+    """Main scan loop: bounded semaphore pool with immediate slot release."""
     stop = stop_event or asyncio.Event()
-    while not stop.is_set():
-        ids = scheduler.due_ids(limit=batch_size)
-        if not ids:
-            await _wait_stop(min(scheduler.next_due_in(), 5.0), stop)
-            continue
-        ready: list[str] = []
-        for item_id in ids:
-            if stop.is_set():
-                scheduler.defer(item_id, delay=0.5)
-                break
-            if not await acquire_budget():
-                scheduler.defer(item_id, delay=2.0)
-                log.info("scheduler_deferred", item_id=item_id)
+    max_workers = max(1, int(batch_size))
+    sem = asyncio.Semaphore(max_workers)
+    in_flight = 0
+    slot_freed = asyncio.Event()
+    active_tasks: set[asyncio.Task[None]] = set()
+    deferred_since_log = 0
+    last_deferred_log = 0.0
+
+    def _flush_deferred_log(force: bool = False) -> None:
+        nonlocal deferred_since_log, last_deferred_log
+        if deferred_since_log <= 0:
+            return
+        now = time.monotonic()
+        if force or (now - last_deferred_log) >= 10.0:
+            log.info("scheduler_deferred", count=deferred_since_log)
+            deferred_since_log = 0
+            last_deferred_log = now
+
+    async def _run_worker(iid: str) -> None:
+        nonlocal in_flight
+        try:
+            res = await asyncio.wait_for(scan_item(iid), timeout=scan_timeout)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            log.error("scan_item_failed", item_id=iid, error=str(exc))
+        else:
+            if res is not False:
+                _touch_heartbeat()
+        finally:
+            scheduler.complete(iid)
+            in_flight = max(0, in_flight - 1)
+            sem.release()
+            slot_freed.set()
+
+    try:
+        while not stop.is_set():
+            free_slots = max_workers - in_flight
+            if free_slots <= 0:
+                await _wait_slot_or_stop(slot_freed, stop, min(scheduler.next_due_in(), 1.0))
                 continue
-            scheduler._deferred.discard(item_id)
-            ready.append(item_id)
-        if ready:
 
-            async def _safe_scan(iid: str) -> None:
-                try:
-                    res = await asyncio.wait_for(scan_item(iid), timeout=45.0)
-                except Exception as exc:
-                    log.error("scan_item_failed", item_id=iid, error=str(exc))
-                else:
-                    if res is not False:
-                        _touch_heartbeat()
-                finally:
-                    scheduler.complete(iid)
+            ids = scheduler.due_ids(limit=free_slots)
+            if not ids:
+                _flush_deferred_log()
+                await _wait_slot_or_stop(slot_freed, stop, min(scheduler.next_due_in(), 1.0))
+                continue
 
-            await asyncio.gather(*(_safe_scan(iid) for iid in ready))
-        await _wait_stop(0.1, stop)
+            spawned = 0
+            for item_id in ids:
+                if stop.is_set():
+                    scheduler.defer(item_id, delay=0.5)
+                    break
+                if not await acquire_budget():
+                    scheduler.defer(item_id, delay=2.0)
+                    deferred_since_log += 1
+                    continue
+                scheduler.clear_deferred(item_id)
+                await sem.acquire()
+                if stop.is_set():
+                    sem.release()
+                    scheduler.defer(item_id, delay=0.5)
+                    break
+                in_flight += 1
+                spawned += 1
+                task = asyncio.create_task(_run_worker(item_id), name=f"scan:{item_id}")
+                active_tasks.add(task)
+                task.add_done_callback(active_tasks.discard)
+
+            _flush_deferred_log()
+            if spawned == 0:
+                await _wait_slot_or_stop(slot_freed, stop, min(scheduler.next_due_in(), 1.0))
+    finally:
+        _flush_deferred_log(force=True)
+        if active_tasks:
+            _done, pending = await asyncio.wait(active_tasks, timeout=max(0.1, shutdown_timeout))
+            for task in pending:
+                task.cancel()
+            for task in active_tasks:
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await task
