@@ -798,6 +798,7 @@ async def test_nonstandard_duration_kept_and_detection_age_observed(
     m = MetricsCollector(enabled=True)
     scanner.metrics = m
     assert await scanner.scan_item("y5vw") is True
+    await scanner.drain()
     assert len(scanner.market_lots["y5vw"]) == 2
     assert m.get("lot_invalid_duration") == 2.0
     assert m.get("lot_age_at_detection_seconds") >= 20.0
