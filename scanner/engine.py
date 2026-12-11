@@ -34,6 +34,7 @@ from notify.discord import DiscordNotifier
 from notify.feed import NotificationBus
 from scanner.filters import ProfitFilter, ScanContext, default_chain, find_next_competitor
 from utils.chart import MIN_CHART_BUCKETS, aggregate_price_buckets, render_price_chart
+from utils.circuit_breaker import CircuitOpenError
 from utils.dbsession import read_session, write_session
 from utils.notify_card import (
     ARTEFACT_SUBCATEGORIES,
@@ -169,6 +170,9 @@ class AuctionScanner:
             return False
         try:
             raw_lots = await self.client.get_lots(item_id, limit=self.settings.scan_limit)
+        except CircuitOpenError:
+            log.debug("scan_deferred_circuit_open", item_id=item_id)
+            return False
         except PermanentApiError as exc:
             self.market_lots[item_id] = []
             self._market_lots_ts.pop(item_id, None)

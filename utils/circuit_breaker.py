@@ -35,7 +35,7 @@ class _Probe:
 
 class CircuitBreaker:
     """
-    failure_threshold failures within window_sec -> OPEN.
+    failure_threshold failures across min_distinct_keys within window_sec -> OPEN.
     After recovery_timeout -> HALF_OPEN (up to half_open_max_calls probes).
     half_open_max_calls successes -> CLOSED; any failure -> OPEN again.
     """
@@ -48,15 +48,17 @@ class CircuitBreaker:
         recovery_timeout: float = 30.0,
         half_open_max_calls: int = 3,
         on_state_change: Callable[[CircuitState], None] | None = None,
+        min_distinct_keys: int = 1,
     ) -> None:
         self.name = name
         self.failure_threshold = failure_threshold
         self.window_sec = window_sec
         self.recovery_timeout = recovery_timeout
         self.half_open_max_calls = half_open_max_calls
+        self.min_distinct_keys = max(1, int(min_distinct_keys))
         self._on_state_change = on_state_change
         self._state = CircuitState.CLOSED
-        self._failures: deque[float] = deque()
+        self._failures: deque[tuple[float, str | None]] = deque()
         self._opened_at: float = 0.0
         self._half_open_in_flight = 0
         self._half_open_successes = 0
@@ -67,7 +69,7 @@ class CircuitBreaker:
     def state(self) -> CircuitState:
         return self._state
 
-    async def call(self, coro_factory: Callable[[], Awaitable[T]]) -> T:
+    async def call(self, coro_factory: Callable[[], Awaitable[T]], key: str | None = None) -> T:
         async with self._lock:
             self._maybe_transition_locked()
             if self._state == CircuitState.OPEN:
@@ -78,8 +80,13 @@ class CircuitBreaker:
                 self._half_open_in_flight += 1
         try:
             result = await coro_factory()
+        except asyncio.CancelledError:
+            async with self._lock:
+                if self._state == CircuitState.HALF_OPEN:
+                    self._half_open_in_flight = max(0, self._half_open_in_flight - 1)
+            raise
         except Exception:
-            await self._on_failure()
+            await self._on_failure(key)
             raise
         await self._on_success()
         return result
@@ -101,7 +108,18 @@ class CircuitBreaker:
             self._half_open_successes = 0
             self._notify()
 
-    async def _on_failure(self) -> None:
+    def _record_failure_sync(self, now: float, key: str | None) -> bool:
+        self._failures.append((now, key))
+        cutoff = now - self.window_sec
+        while self._failures and self._failures[0][0] < cutoff:
+            self._failures.popleft()
+        distinct_keys = {k for _, k in self._failures}
+        return (
+            len(self._failures) >= self.failure_threshold
+            and len(distinct_keys) >= self.min_distinct_keys
+        )
+
+    async def _on_failure(self, key: str | None = None) -> None:
         async with self._lock:
             if self._state == CircuitState.HALF_OPEN:
                 self._half_open_in_flight = max(0, self._half_open_in_flight - 1)
@@ -110,11 +128,7 @@ class CircuitBreaker:
                 self._notify()
                 return
             now = time.monotonic()
-            self._failures.append(now)
-            cutoff = now - self.window_sec
-            while self._failures and self._failures[0] < cutoff:
-                self._failures.popleft()
-            if len(self._failures) >= self.failure_threshold:
+            if self._record_failure_sync(now, key) and self._state != CircuitState.OPEN:
                 self._state = CircuitState.OPEN
                 self._opened_at = now
                 self._notify()
@@ -135,7 +149,6 @@ class CircuitBreaker:
             with contextlib.suppress(Exception):
                 self._on_state_change(self._state)
 
-    # --- lightweight sync probes (single event loop; used by the API client) ---
     def allow(self) -> bool:
         now = time.monotonic()
         if self._state == CircuitState.CLOSED:
@@ -161,22 +174,28 @@ class CircuitBreaker:
         return True
 
     @contextmanager
-    def probe(self) -> Iterator[_Probe]:
+    def probe(self, key: str | None = None) -> Iterator[_Probe]:
         """Acquire one half-open permit and guarantee release on any exit."""
         if not self.allow():
             raise CircuitOpenError(f"Circuit '{self.name}' is OPEN")
         pr = _Probe()
         try:
             yield pr
-        except BaseException:
+        except (asyncio.CancelledError, KeyboardInterrupt):
             if self._state == CircuitState.HALF_OPEN:
+                self._half_open_in_flight = max(0, self._half_open_in_flight - 1)
+            raise
+        except Exception:
+            if pr.verdict == "failure":
+                self.on_failure(key)
+            elif self._state == CircuitState.HALF_OPEN:
                 self._half_open_in_flight = max(0, self._half_open_in_flight - 1)
             raise
         else:
             if pr.verdict == "success":
                 self.on_success()
             elif pr.verdict == "failure":
-                self.on_failure()
+                self.on_failure(key)
             elif self._state == CircuitState.HALF_OPEN:
                 self._half_open_in_flight = max(0, self._half_open_in_flight - 1)
 
@@ -193,7 +212,7 @@ class CircuitBreaker:
             self._failures.clear()
             self._notify()
 
-    def on_failure(self) -> None:
+    def on_failure(self, key: str | None = None) -> None:
         now = time.monotonic()
         if self._state == CircuitState.HALF_OPEN:
             self._half_open_in_flight = max(0, self._half_open_in_flight - 1)
@@ -201,11 +220,7 @@ class CircuitBreaker:
             self._opened_at = now
             self._notify()
             return
-        self._failures.append(now)
-        cutoff = now - self.window_sec
-        while self._failures and self._failures[0] < cutoff:
-            self._failures.popleft()
-        if len(self._failures) >= self.failure_threshold and self._state != CircuitState.OPEN:
+        if self._record_failure_sync(now, key) and self._state != CircuitState.OPEN:
             self._state = CircuitState.OPEN
             self._opened_at = now
             self._notify()

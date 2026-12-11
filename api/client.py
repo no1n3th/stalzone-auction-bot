@@ -195,7 +195,7 @@ class StalzoneClient:
                 raise ApiCallTimeoutError(f"api call deadline exceeded ({budget:.2f}s): {path}")
             return rem
 
-        cm = self.breaker.probe() if self.breaker is not None else contextlib.nullcontext()
+        cm = self.breaker.probe(key=path) if self.breaker is not None else contextlib.nullcontext()
         try:
             with cm as probe:
                 for attempt in range(retries + 1):
@@ -224,6 +224,8 @@ class StalzoneClient:
                             if self.rate_limiter is not None:
                                 await self.rate_limiter.update_from_headers(resp.headers)
                             if resp.status == 401:
+                                if probe is not None:
+                                    probe.verdict = None
                                 self._inc_auth_error()
                                 log.error("api_401_fatal_auth", path=path)
                                 raise TokenInvalidError(
@@ -240,7 +242,9 @@ class StalzoneClient:
                                 log.warning("api_429_backoff", retry_after=retry_after)
                                 await asyncio.sleep(retry_after)
                                 continue
-                            if resp.status in (400, 404, 410, 422):
+                            if 400 <= resp.status < 500:
+                                if probe is not None:
+                                    probe.verdict = None
                                 raise PermanentApiError(f"HTTP {resp.status}: {path}")
                             if resp.status >= 500:
                                 if probe is not None:
@@ -286,8 +290,8 @@ class StalzoneClient:
             if probe is not None:
                 probe.verdict = "failure"
             raise
-        except CircuitOpenError as exc:
-            raise RuntimeError("circuit breaker open") from exc
+        except CircuitOpenError:
+            raise
 
     # ---------- auction ----------
     async def get_lots(self, item_id: str, limit: int = 200) -> list[dict[str, Any]]:

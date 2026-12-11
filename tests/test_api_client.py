@@ -166,7 +166,7 @@ class TestGetJson:
             client_secret="s",
         )
         client = StalzoneClient(settings, s, breaker=breaker)
-        with pytest.raises(RuntimeError, match="circuit"):
+        with pytest.raises(RuntimeError, match="(?i)circuit"):
             await client.get_lots("y5vw")
 
     async def test_rate_limiter_headers_sync(self):

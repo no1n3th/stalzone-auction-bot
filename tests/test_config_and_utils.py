@@ -330,3 +330,41 @@ async def test_f50_rate_limiter_refill_rate_cap() -> None:
     for _ in range(20):
         await tb.update_from_headers({"x-ratelimit-remaining": "400"})
     assert tb.refill_rate <= 10.0
+
+
+def test_circuit_breaker_min_distinct_keys_and_cancellation() -> None:
+    import asyncio
+
+    cb = CircuitBreaker(
+        "distinct_test",
+        failure_threshold=4,
+        recovery_timeout=0.05,
+        half_open_max_calls=1,
+        min_distinct_keys=3,
+    )
+    # 5 failures on only 2 distinct paths must NOT open the breaker
+    for _ in range(3):
+        cb.on_failure("/RU/auction/item1/lots")
+    for _ in range(2):
+        cb.on_failure("/RU/auction/item2/lots")
+    assert cb.state == CircuitState.CLOSED
+    assert cb.allow() is True
+
+    # A 3rd distinct key meets min_distinct_keys=3 -> opens breaker
+    cb.on_failure("/RU/auction/item3/lots")
+    assert cb.state == CircuitState.OPEN
+    assert cb.allow() is False
+
+    # Transition to HALF_OPEN; CancelledError releases permit without reopening
+    cb._opened_at -= 1.0
+    try:
+        with cb.probe(key="/RU/auction/item1/lots") as pr:
+            pr.verdict = "failure"
+            raise asyncio.CancelledError()
+    except asyncio.CancelledError:
+        pass
+    assert cb.state == CircuitState.HALF_OPEN
+
+    # Any real failure in HALF_OPEN reopens regardless of distinct keys
+    cb.on_failure("/RU/auction/item1/lots")
+    assert cb.state == CircuitState.OPEN

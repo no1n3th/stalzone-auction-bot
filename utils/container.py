@@ -119,7 +119,9 @@ class AppContainer:
             capacity=s.rate_limit_capacity,
             refill_rate=s.rate_limit_capacity / s.rate_limit_window_sec,
         )
-        breaker = CircuitBreaker("stalzone_api", failure_threshold=5, recovery_timeout=30.0)
+        breaker = CircuitBreaker(
+            "stalzone_api", failure_threshold=5, recovery_timeout=30.0, min_distinct_keys=3
+        )
         self.client = StalzoneClient(s, self.session, self.rate_limiter, breaker)
 
         self.bus = NotificationBus(self.db)
