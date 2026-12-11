@@ -850,3 +850,75 @@ async def test_post_publish_failure_keeps_claim_and_nonblocking_chart(
     assert await scanner.scan_item("y5vw") is True
     await scanner.drain()
     assert received == []
+
+
+async def test_price_cache_ttl_generation_race_and_immutable_context(
+    session, session_factory, tmp_path: Path
+) -> None:
+    from types import MappingProxyType
+
+    from database.repositories.history import HistoryRepository
+    from scanner.engine import PRICE_CACHE_TTL_SEC
+
+    settings = make_settings(tmp_path)
+    await seed_history(session, prices=[1_000_000.0] * 10)
+    await session.commit()
+
+    lots = [
+        {
+            "id": "cache-lot-1",
+            "buyoutPrice": 400_000,
+            "amount": 1,
+            "additional": {"qlt": 5, "ptn": 0},
+        }
+    ]
+    scanner, _bus, _ = make_scanner(settings, session_factory, lots, tmp_path)
+
+    captured_ctx: list = []
+
+    class SpyFilter:
+        def check(self, lot, ctx) -> bool:
+            captured_ctx.append(ctx)
+            return False
+
+    scanner.filters = [SpyFilter()]  # type: ignore[list-item]
+
+    # 1. First scan populates _price_cache and exposes MappingProxyType in ScanContext
+    assert await scanner.scan_item("y5vw") is True
+    assert "y5vw" in scanner._price_cache
+    assert isinstance(captured_ctx[0].avg_cache, MappingProxyType)
+    assert isinstance(captured_ctx[0].samples, MappingProxyType)
+    with pytest.raises(TypeError):
+        captured_ctx[0].avg_cache[(5, 0)] = 1.0  # type: ignore[index]
+
+    # 2. Within TTL (120s), cached average is reused even if DB changes
+    async with session_factory() as s2:
+        repo = HistoryRepository(s2)
+        for _ in range(15):
+            await repo.add_sale("y5vw", 5, 0, 2_000_000.0)
+        await s2.commit()
+
+    await scanner.scan_item("y5vw")
+    assert captured_ctx[1].avg_cache[(5, 0)] == pytest.approx(1_000_000.0)
+
+    # 3. After TTL expires (> 120s), DB is re-read
+    avg_d, samp_d, ts_old, gen_old = scanner._price_cache["y5vw"]
+    scanner._price_cache["y5vw"] = (avg_d, samp_d, ts_old - PRICE_CACHE_TTL_SEC - 1.0, gen_old)
+    await scanner.scan_item("y5vw")
+    assert captured_ctx[2].avg_cache[(5, 0)] > 1_400_000.0
+
+    # 4. Concurrent invalidate() during DB read must NOT write stale entry into _price_cache
+    scanner.invalidate("y5vw")
+    orig_get_cache = HistoryRepository.get_price_cache
+
+    async def slow_get_cache(self, item_id: str, *a, **kw):
+        res = await orig_get_cache(self, item_id, *a, **kw)
+        scanner.invalidate(item_id)
+        return res
+
+    HistoryRepository.get_price_cache = slow_get_cache  # type: ignore[method-assign]
+    try:
+        await scanner.scan_item("y5vw")
+        assert "y5vw" not in scanner._price_cache
+    finally:
+        HistoryRepository.get_price_cache = orig_get_cache  # type: ignore[method-assign]

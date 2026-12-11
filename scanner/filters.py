@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Protocol
 
@@ -28,8 +28,8 @@ class ScanContext:
     fee: float
     fee_pct: float
     earnings_by_quality: dict[int, float]
-    avg_cache: dict[tuple[int, int], float] = field(default_factory=dict)
-    samples: dict[tuple[int, int], int] = field(default_factory=dict)
+    avg_cache: Mapping[tuple[int, int], float] = field(default_factory=dict)
+    samples: Mapping[tuple[int, int], int] = field(default_factory=dict)
     market_min: dict[tuple[int, int], float] = field(default_factory=dict)
     #: all live buyout prices per (quality, upgrade) — used by ProfitFilter to
     #: judge mid upgrades against the next competitor of the very same level

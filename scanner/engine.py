@@ -8,6 +8,7 @@ import re
 import time
 import uuid
 from datetime import UTC, datetime
+from types import MappingProxyType
 from typing import Any
 
 import structlog
@@ -52,6 +53,7 @@ log = structlog.get_logger(__name__)
 
 #: minimum sale-history records in the DB to attach a price chart to a card
 CHART_MIN_DB_RECORDS = 30
+PRICE_CACHE_TTL_SEC = 120.0
 # Rarity scan/dispatch priority: Rare (3) -> Exceptional (4) -> Special (2) -> Legendary (5) -> Uncommon (1) -> Common (0)
 RARITY_PRIORITY: dict[int, int] = {3: 0, 4: 1, 2: 2, 5: 3, 1: 4, 0: 5}
 
@@ -103,6 +105,22 @@ class AuctionScanner:
         self.item_icons: dict[str, str] = {}
         self._chart_sem = asyncio.Semaphore(2)
         self._dispatch_tasks: set[asyncio.Task[None]] = set()
+        self._price_cache: dict[
+            str, tuple[dict[tuple[int, int], float], dict[tuple[int, int], int], float, int]
+        ] = {}
+        self._cache_gen: dict[str, int] = {}
+
+    def invalidate(self, item_id: str) -> None:
+        self._cache_gen[item_id] = self._cache_gen.get(item_id, 0) + 1
+        self._price_cache.pop(item_id, None)
+
+    def invalidate_all(self) -> None:
+        for iid in set(self._price_cache) | set(self._cache_gen):
+            self._cache_gen[iid] = self._cache_gen.get(iid, 0) + 1
+        self._price_cache.clear()
+
+    def invalidate_caches(self) -> None:
+        self.invalidate_all()
 
     async def drain(self, timeout: float = 10.0) -> None:
         """Wait for background chart-render and notification dispatch tasks."""
@@ -334,19 +352,38 @@ class AuctionScanner:
                 await MarketRepository(w_session).replace_for_item(item_id, snap_rows)
             self._market_snap_sig[item_id] = snap_sig
 
+        now_cache = time.monotonic()
+        gen0 = self._cache_gen.get(item_id, 0)
+        cached = self._price_cache.get(item_id)
+        use_cached = (
+            cached is not None
+            and cached[3] == gen0
+            and (now_cache - cached[2]) < PRICE_CACHE_TTL_SEC
+        )
         async with read_session(self.db) as session:
-            history = HistoryRepository(
-                session,
-                rows_per_item=self.settings.history_rows_per_item,
-                cheapest_only=self.settings.history_cheapest_only,
-            )
-            avg_cache = await history.get_price_cache(
-                item_id,
-                window_days=window_days,
-                fast_adapt_weight=adapt_weight,
-                monotonic_min_samples=getattr(self.settings, "monotonic_min_samples", 0),
-            )
-            raw_samples = await history.sample_sizes(item_id)
+            if use_cached and cached is not None:
+                avg_cache = dict(cached[0])
+                raw_samples = dict(cached[1])
+            else:
+                history = HistoryRepository(
+                    session,
+                    rows_per_item=self.settings.history_rows_per_item,
+                    cheapest_only=self.settings.history_cheapest_only,
+                )
+                avg_cache = await history.get_price_cache(
+                    item_id,
+                    window_days=window_days,
+                    fast_adapt_weight=adapt_weight,
+                    monotonic_min_samples=getattr(self.settings, "monotonic_min_samples", 0),
+                )
+                raw_samples = await history.sample_sizes(item_id)
+                if self._cache_gen.get(item_id, 0) == gen0:
+                    self._price_cache[item_id] = (
+                        dict(avg_cache),
+                        dict(raw_samples),
+                        time.monotonic(),
+                        gen0,
+                    )
             samples: dict[tuple[int, int], int] = {
                 key: raw_samples.get(key, 0) for key in set(list(avg_cache) + list(market_min))
             }
@@ -396,8 +433,8 @@ class AuctionScanner:
             fee_pct=self.settings.fee_pct,
             min_profit_rub=getattr(self.settings, "min_profit_rub", 5000.0),
             earnings_by_quality=self.settings.liquid_earnings_by_quality,
-            avg_cache=avg_cache,
-            samples=samples,
+            avg_cache=MappingProxyType(avg_cache),
+            samples=MappingProxyType(samples),
             market_min=market_min,
             market_group=market_group,
             invalidated=invalidated,

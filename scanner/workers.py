@@ -47,11 +47,14 @@ async def config_reload_worker(container: Any, stop: asyncio.Event) -> None:
     last_env_mtime = os.path.getmtime(env_path) if env_path.exists() else -1.0
     while not stop.is_set():
         try:
+            reloaded_any = False
             if container.artifacts.maybe_reload():
                 log.info("artifacts_config_reloaded", count=len(container.artifacts))
                 container.scheduler.rebuild()
+                reloaded_any = True
             if container.seasons_registry.maybe_reload():
                 log.info("seasons_config_reloaded")
+                reloaded_any = True
             if env_path.exists() and os.path.getmtime(env_path) != last_env_mtime:
                 last_env_mtime = os.path.getmtime(env_path)
                 new_s = Settings()
@@ -59,6 +62,11 @@ async def config_reload_worker(container: Any, stop: asyncio.Event) -> None:
                     if hasattr(container.settings, fn):
                         object.__setattr__(container.settings, fn, getattr(new_s, fn))
                 log.info("env_config_reloaded")
+                reloaded_any = True
+            if reloaded_any:
+                scanner = getattr(container, "scanner", None)
+                if scanner is not None and hasattr(scanner, "invalidate_all"):
+                    scanner.invalidate_all()
         except Exception as exc:
             log.error("config_reload_failed", error=str(exc))
         await interruptible_sleep(container.settings.config_reload_interval_sec, stop)
