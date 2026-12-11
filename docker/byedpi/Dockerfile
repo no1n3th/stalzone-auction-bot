@@ -23,9 +23,6 @@ RUN sed -i 's/\r$//' /entrypoint.sh && chmod +x /entrypoint.sh
 
 EXPOSE 1081 1082 1083 1084 1085
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD for p in 1081 1082 1083 1084 1085; do \
-            curl -s -m 2 --socks5-hostname "127.0.0.1:$p" https://www.gstatic.com/generate_204 >/dev/null || exit 1; \
-        done; exit 0
+HEALTHCHECK --interval=15s --timeout=3s --start-period=3s --retries=3 CMD nc -z 127.0.0.1 1083 || exit 1
 
 ENTRYPOINT ["/entrypoint.sh"]
