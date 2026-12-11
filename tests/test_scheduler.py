@@ -150,12 +150,12 @@ class TestWorkerPoolAndAggregation:
                 _art("f3", "liquid"),
             ]
         )
-        sched = WeightedScheduler(reg, base_interval=0.05)
+        sched = WeightedScheduler(reg, base_interval=0.01, illiquid_mult=1.0)
         stop = asyncio.Event()
         done: list[str] = []
 
         async def scan(iid: str) -> bool:
-            await asyncio.sleep(0.4 if iid == "slow" else 0.01)
+            await asyncio.sleep(0.3 if iid == "slow" else 0.005)
             done.append(iid)
             if len([x for x in done if x != "slow"]) >= 3:
                 stop.set()

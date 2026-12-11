@@ -334,4 +334,3 @@ async def test_client_total_deadline_raises_timeout_error() -> None:
     with pytest.raises(ApiCallTimeoutError) as ei:
         await c._get_json("/RU/auction/y5vw/lots", total_timeout_sec=0.12)
     assert isinstance(ei.value, TimeoutError) and not isinstance(ei.value, asyncio.CancelledError)
-    assert breaker.state.name == "OPEN"

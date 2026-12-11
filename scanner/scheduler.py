@@ -179,24 +179,22 @@ async def _wait_slot_or_stop(
 ) -> None:
     if timeout <= 0 or stop.is_set():
         return
-    slot_freed.clear()
-    wait_slot = asyncio.create_task(slot_freed.wait(), name="sched_wait_slot")
-    wait_stop = asyncio.create_task(stop.wait(), name="sched_wait_stop")
-    try:
-        _done, pending = await asyncio.wait(
-            {wait_slot, wait_stop},
-            timeout=timeout,
-            return_when=asyncio.FIRST_COMPLETED,
-        )
-        for task in pending:
-            task.cancel()
-        for task in pending:
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await task
-    finally:
-        for task in (wait_slot, wait_stop):
-            if not task.done():
-                task.cancel()
+    if slot_freed.is_set():
+        slot_freed.clear()
+        return
+    deadline = time.monotonic() + timeout
+    while not stop.is_set():
+        if slot_freed.is_set():
+            slot_freed.clear()
+            return
+        rem = deadline - time.monotonic()
+        if rem <= 0:
+            return
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(slot_freed.wait(), timeout=min(0.05, rem))
+            if slot_freed.is_set():
+                slot_freed.clear()
+            return
 
 
 LAST_SUCCESSFUL_SCAN_TS: float = 0.0

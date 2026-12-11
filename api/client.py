@@ -212,12 +212,15 @@ class StalzoneClient:
                     rem = _rem()
                     headers = await self._auth_headers()
                     try:
-                        async with self.session.get(
-                            url,
-                            params=params,
-                            headers=headers,
-                            timeout=aiohttp.ClientTimeout(total=min(per_req, rem)),
-                        ) as resp:
+                        async with (
+                            asyncio.timeout(min(per_req, rem)),
+                            self.session.get(
+                                url,
+                                params=params,
+                                headers=headers,
+                                timeout=aiohttp.ClientTimeout(total=min(per_req, rem)),
+                            ) as resp,
+                        ):
                             if self.rate_limiter is not None:
                                 await self.rate_limiter.update_from_headers(resp.headers)
                             if resp.status == 401:
