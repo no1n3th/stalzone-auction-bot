@@ -298,6 +298,7 @@ async def meta_monitor_worker(container: Any, stop: asyncio.Event) -> None:
         meta_enter_window_hours=settings.meta_enter_window_hours,
         meta_enter_surge_pct=settings.meta_enter_surge_pct,
         fast_adapt_weight=settings.fast_adapt_weight,
+        nerf_crash_drop_pct=float(getattr(settings, "nerf_crash_drop_pct", 35.0)),
     )
 
     def _max_snapshot_age(item_id: str) -> float:
@@ -350,6 +351,13 @@ async def meta_monitor_worker(container: Any, stop: asyncio.Event) -> None:
                                 container.settings, "season_notifications_enabled", False
                             ):
                                 await _publish_events(container, [event])
+                        exit_ev = await meta_engine.check_meta_exit(
+                            provider, store, thresholds, art.item_id, quality, upgrade
+                        )
+                        if exit_ev is not None and getattr(
+                            container.settings, "meta_monitor_enabled", False
+                        ):
+                            await _publish_events(container, [exit_ev])
                         await meta_engine.check_stabilization(
                             provider, store, thresholds, art.item_id, quality, upgrade
                         )

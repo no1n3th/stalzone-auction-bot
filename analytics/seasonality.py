@@ -99,22 +99,68 @@ class SeasonEngine:
         self.fast_adapt_weight = fast_adapt_weight
         self.default_window_days = default_window_days
 
-    def seasons_for(self, item_id: str, day: date | None = None) -> list[SeasonConfig]:
-        return self.registry.seasons_for(item_id, day or datetime.now(UTC).date())
+    def seasons_for(
+        self, item_id: str, day: date | None = None, *, active_only: bool = True
+    ) -> list[SeasonConfig]:
+        d = day or datetime.now(UTC).date()
+        if active_only:
+            return self.registry.seasons_for(item_id, d)
+        return [s for s in self.registry.all() if item_id in s.item_ids]
 
     def is_seasonal(self, item_id: str, day: date | None = None) -> bool:
-        return bool(self.seasons_for(item_id, day))
+        return bool(self.seasons_for(item_id, day, active_only=True))
+
+    def _cycle_days_since_start(self, item_id: str, day: date | None = None) -> int | None:
+        d = day or datetime.now(UTC).date()
+        seasons = self.seasons_for(item_id, d, active_only=False)
+        if not seasons:
+            return None
+        return min(max(0, (d - s.last_start(d)).days) for s in seasons)
 
     def history_window_days(self, item_id: str, day: date | None = None) -> int:
-        """Seasonal items use the shortened window."""
-        if self.is_seasonal(item_id, day):
-            return self.seasonal_window_days
-        return self.default_window_days
+        """3-phase seasonal window: 3d (<=14d) / 10d (15..90d) in season, 14d off-season."""
+        days_since = self._cycle_days_since_start(item_id, day)
+        if days_since is None:
+            return self.default_window_days
+        if days_since <= 14:
+            return 3
+        if days_since <= 90:
+            return 10
+        return self.seasonal_window_days
 
     def adapt_weight(self, item_id: str, day: date | None = None) -> float:
-        """Seasonal items get the fast-adapt weight x3."""
-        if self.is_seasonal(item_id, day):
-            return self.fast_adapt_weight
+        """3-phase seasonal fast-adapt weight: 4.0 (0..90d), 2.5 (91..180d), 2.0 (>180d)."""
+        days_since = self._cycle_days_since_start(item_id, day)
+        if days_since is None:
+            return 1.0
+        if days_since <= 90:
+            return 4.0
+        if days_since <= 180:
+            return 2.5
+        return 2.0
+
+    def points_bonus(
+        self,
+        item_id: str,
+        day: date | None = None,
+        *,
+        active_bonus: float = 6.0,
+        growth_bonus: float = 2.0,
+        decline_bonus: float = -1.0,
+    ) -> float:
+        days_since = self._cycle_days_since_start(item_id, day)
+        if days_since is None:
+            return 0.0
+        if days_since <= 90:
+            return float(active_bonus)
+        if days_since <= 180:
+            return float(growth_bonus)
+        return float(decline_bonus)
+
+    def threshold_multiplier(self, item_id: str, day: date | None = None) -> float:
+        days_since = self._cycle_days_since_start(item_id, day)
+        if days_since is not None and days_since > 180:
+            return 1.15
         return 1.0
 
     async def check_dip_buy(

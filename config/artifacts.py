@@ -23,6 +23,7 @@ import os
 import re
 import tempfile
 from collections.abc import Mapping
+from datetime import date, datetime
 from pathlib import Path
 from typing import Literal
 
@@ -169,6 +170,7 @@ class ArtifactConfig(BaseModel, frozen=True):
     min_quality: int | None = None  # None -> любая редкость (кроме Обычного q0)
     upgrades: tuple[int, ...] = (0, 15)
     profit_threshold_pct: float | None = None
+    nerfed_at: datetime | date | None = None
 
     @field_validator("tier", mode="before")
     @classmethod

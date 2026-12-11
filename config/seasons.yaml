@@ -10,17 +10,13 @@ seasons:
       - "wgwz"   # Фаренгейт
       - "y5k0"   # Вихрь
       - "5rzo"   # Корка
-      - "jkml"   # Глаз бури
       - "qo94"   # Куриный бог
-      - "zyqk"   # Хрусталь
-      - "gyln"   # Иней
   - name: spring
     start: "03-01"
     end: "05-31"
     active: true
     item_ids:
       - "4lrn"   # Висмут
-      - "9n7z"   # Рубик
       - "zymn"   # Смалец
       - "gy7p"   # Сетчатка
       - "jky6"   # Изюм

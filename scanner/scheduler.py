@@ -82,11 +82,34 @@ class WeightedScheduler:
         if self.seasons is None:
             return 0.0
         try:
+            if hasattr(self.seasons, "points_bonus"):
+                act = (
+                    float(getattr(self.settings, "season_active_bonus_points", 6))
+                    if self.settings
+                    else 6.0
+                )
+                grw = (
+                    float(getattr(self.settings, "season_growth_bonus_points", 2))
+                    if self.settings
+                    else 2.0
+                )
+                dec = (
+                    float(getattr(self.settings, "season_decline_bonus_points", -1))
+                    if self.settings
+                    else -1.0
+                )
+                return float(
+                    self.seasons.points_bonus(
+                        item_id, active_bonus=act, growth_bonus=grw, decline_bonus=dec
+                    )
+                )
             if not self.seasons.is_seasonal(item_id):
                 return 0.0
-            if self.settings is not None:
-                return float(getattr(self.settings, "season_active_bonus_points", 6))
-            return 6.0
+            return (
+                float(getattr(self.settings, "season_active_bonus_points", 6))
+                if self.settings
+                else 6.0
+            )
         except Exception:
             return 0.0
 

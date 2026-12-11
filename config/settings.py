@@ -126,6 +126,7 @@ class Settings(BaseSettings):
     seasonal_history_window_days: int = 14
     season_dip_buy_pct: float = 30.0
     season_check_interval_sec: float = 3600
+    nerf_crash_drop_pct: float = 35.0
 
     # --- Notifications & DLQ ---
     discord_webhook_url: SecretStr = SecretStr("")

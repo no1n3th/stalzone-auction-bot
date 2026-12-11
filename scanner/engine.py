@@ -7,7 +7,7 @@ import contextlib
 import re
 import time
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from types import MappingProxyType
 from typing import Any
 
@@ -53,6 +53,16 @@ log = structlog.get_logger(__name__)
 
 #: minimum sale-history records in the DB to attach a price chart to a card
 CHART_MIN_DB_RECORDS = 30
+
+
+def _nerfed_cutoff(nerfed_at: datetime | date | None) -> datetime | None:
+    if nerfed_at is None:
+        return None
+    if isinstance(nerfed_at, datetime):
+        return nerfed_at if nerfed_at.tzinfo is not None else nerfed_at.replace(tzinfo=UTC)
+    return datetime(nerfed_at.year, nerfed_at.month, nerfed_at.day, tzinfo=UTC)
+
+
 PRICE_CACHE_TTL_SEC = 120.0
 # Rarity scan/dispatch priority: Rare (3) -> Exceptional (4) -> Special (2) -> Legendary (5) -> Uncommon (1) -> Common (0)
 RARITY_PRIORITY: dict[int, int] = {3: 0, 4: 1, 2: 2, 5: 3, 1: 4, 0: 5}
@@ -370,13 +380,15 @@ class AuctionScanner:
                     rows_per_item=self.settings.history_rows_per_item,
                     cheapest_only=self.settings.history_cheapest_only,
                 )
+                nerf_dt = _nerfed_cutoff(getattr(art, "nerfed_at", None))
                 avg_cache = await history.get_price_cache(
                     item_id,
                     window_days=window_days,
                     fast_adapt_weight=adapt_weight,
                     monotonic_min_samples=getattr(self.settings, "monotonic_min_samples", 0),
+                    min_created_at=nerf_dt,
                 )
-                raw_samples = await history.sample_sizes(item_id)
+                raw_samples = await history.sample_sizes(item_id, min_created_at=nerf_dt)
                 if self._cache_gen.get(item_id, 0) == gen0:
                     self._price_cache[item_id] = (
                         dict(avg_cache),
@@ -424,8 +436,6 @@ class AuctionScanner:
                     invalidated.add((int(q), int(u)))
             except ValueError:
                 continue
-        if seasonal:
-            invalidated.clear()  # seasonal mode uses its own rules
 
         ctx = ScanContext(
             artifact=art,
@@ -444,7 +454,14 @@ class AuctionScanner:
             mid_top_mult=self.settings.mid_top_multiplier,
             sent_checker=lambda sig: sig in sent_sigs,
             content_sent_checker=lambda sig: sig in sent_content_sigs,
-            threshold_provider=self.registry.threshold_for,
+            threshold_provider=lambda iid, q, u: (
+                self.registry.threshold_for(iid, q, u)
+                * (
+                    self.seasons.threshold_multiplier(iid)
+                    if hasattr(self.seasons, "threshold_multiplier")
+                    else 1.0
+                )
+            ),
             global_min_quality=self.settings.global_min_quality,
             global_max_quality=self.settings.global_max_quality,
             upgrade_scan_mode=self.settings.upgrade_scan_mode,
@@ -454,7 +471,16 @@ class AuctionScanner:
         )
 
         season_bonus = (
-            float(getattr(self.settings, "season_active_bonus_points", 6)) if seasonal else 0.0
+            self.seasons.points_bonus(
+                item_id,
+                active_bonus=float(getattr(self.settings, "season_active_bonus_points", 6)),
+                growth_bonus=float(getattr(self.settings, "season_growth_bonus_points", 2)),
+                decline_bonus=float(getattr(self.settings, "season_decline_bonus_points", -1)),
+            )
+            if hasattr(self.seasons, "points_bonus")
+            else (
+                float(getattr(self.settings, "season_active_bonus_points", 6)) if seasonal else 0.0
+            )
         )
         rarity_weights = getattr(self.settings, "points_rarity_weights", None)
         min_pts = int(getattr(self.settings, "min_lot_points", 1))

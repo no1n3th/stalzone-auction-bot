@@ -48,6 +48,7 @@ class MetaThresholds:
     meta_enter_window_hours: int = 6
     meta_enter_surge_pct: float = 50.0
     fast_adapt_weight: float = 3.0
+    nerf_crash_drop_pct: float = 35.0
 
 
 def group_key(item_id: str, quality: int, upgrade: int) -> str:
@@ -110,17 +111,30 @@ async def check_meta_exit(
     avg = await provider.window_avg(item_id, quality, upgrade, hours=window * 7)
     if avg is None:
         return None
+    nerf_cheap = provider.cheap_lots_count(
+        item_id, quality, upgrade, avg, thresholds.nerf_crash_drop_pct
+    )
+    avg_6h = await provider.window_avg(item_id, quality, upgrade, hours=6)
+    nerf_triggered = (
+        nerf_cheap >= 5
+        and avg_6h is not None
+        and avg_6h <= avg * (1.0 - thresholds.nerf_crash_drop_pct / 100.0)
+    )
     cheap = provider.cheap_lots_count(
         item_id, quality, upgrade, avg, thresholds.meta_exit_below_avg_pct
     )
-    if cheap < thresholds.meta_exit_min_lots:
-        return None
-    current = await provider.window_avg(item_id, quality, upgrade, hours=window)
-    previous = await provider.window_avg(
-        item_id, quality, upgrade, hours=window, offset_hours=window
-    )
-    if current is None or previous is None or not (current < previous):
-        return None
+    if not nerf_triggered:
+        if cheap < thresholds.meta_exit_min_lots:
+            return None
+        current = await provider.window_avg(item_id, quality, upgrade, hours=window)
+        previous = await provider.window_avg(
+            item_id, quality, upgrade, hours=window, offset_hours=window
+        )
+        if current is None or previous is None or not (current < previous):
+            return None
+    else:
+        current = avg_6h
+    assert current is not None
     await store.set(key, f"{avg}")
     return NotificationEvent(
         event_type=EventType.META_EXIT,

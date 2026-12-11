@@ -398,16 +398,17 @@ class HistoryRepository:
     async def sample_size(self, item_id: str, quality: int, upgrade: int) -> int:
         return (await self.sample_sizes(item_id)).get((quality, upgrade), 0)
 
-    async def sample_sizes(self, item_id: str) -> dict[tuple[int, int], int]:
-        stmt = (
-            select(
-                AuctionHistoryRow.quality,
-                AuctionHistoryRow.upgrade,
-                func.count(AuctionHistoryRow.id),
-            )
-            .where(AuctionHistoryRow.item_id == item_id)
-            .group_by(AuctionHistoryRow.quality, AuctionHistoryRow.upgrade)
-        )
+    async def sample_sizes(
+        self, item_id: str, min_created_at: datetime | None = None
+    ) -> dict[tuple[int, int], int]:
+        stmt = select(
+            AuctionHistoryRow.quality,
+            AuctionHistoryRow.upgrade,
+            func.count(AuctionHistoryRow.id),
+        ).where(AuctionHistoryRow.item_id == item_id)
+        if min_created_at is not None:
+            stmt = stmt.where(AuctionHistoryRow.created_at >= _to_utc(min_created_at))
+        stmt = stmt.group_by(AuctionHistoryRow.quality, AuctionHistoryRow.upgrade)
         rows = await self.session.execute(stmt)
         return {(int(q), int(u)): int(cnt) for q, u, cnt in rows}
 
@@ -417,6 +418,7 @@ class HistoryRepository:
         window_days: int | None = None,
         fast_adapt_weight: float = 1.0,
         monotonic_min_samples: int = 0,
+        min_created_at: datetime | None = None,
     ) -> dict[tuple[int, int], float]:
         """Avg prices for all (quality, upgrade) pairs of the item."""
         stmt = select(
@@ -428,7 +430,11 @@ class HistoryRepository:
         ).where(AuctionHistoryRow.item_id == item_id)
         if window_days:
             since = datetime.now(UTC) - timedelta(days=window_days)
+            if min_created_at is not None:
+                since = max(since, _to_utc(min_created_at))
             stmt = stmt.where(AuctionHistoryRow.created_at >= since)
+        elif min_created_at is not None:
+            stmt = stmt.where(AuctionHistoryRow.created_at >= _to_utc(min_created_at))
         stmt = stmt.order_by(AuctionHistoryRow.created_at.asc(), AuctionHistoryRow.id.asc())
         rows = (await self.session.execute(stmt)).all()
         groups: dict[tuple[int, int], list[tuple[float, int]]] = {}
