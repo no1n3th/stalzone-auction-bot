@@ -922,3 +922,37 @@ async def test_price_cache_ttl_generation_race_and_immutable_context(
         assert "y5vw" not in scanner._price_cache
     finally:
         HistoryRepository.get_price_cache = orig_get_cache  # type: ignore[method-assign]
+
+
+async def test_evaluate_fresh_lots_respects_invalidated_on_seasonal_item(
+    session, session_factory, tmp_path: Path
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from database.repositories.misc import MetaStateRepository
+
+    settings = make_settings(tmp_path)
+    await seed_history(session, item_id="rn1z", quality=4, upgrade=0, prices=[1_000_000.0] * 10)
+    await MetaStateRepository(session).set("invalid:rn1z:4:0", "1000000")
+    await session.commit()
+
+    scanner, bus, _ = make_scanner(settings, session_factory, [], tmp_path)
+    scanner.market_group["rn1z"] = {(4, 0): [900_000.0]}
+    received: list = []
+    bus.subscribe(lambda ev: received.append(ev) or _noop())
+
+    now = datetime.now(UTC)
+    raw = [
+        {
+            "id": "fresh-seasonal-nerfed",
+            "buyoutPrice": 400_000,
+            "amount": 1,
+            "startTime": (now - timedelta(seconds=20)).isoformat(),
+            "endTime": (now - timedelta(seconds=20) + timedelta(hours=48)).isoformat(),
+            "additional": {"qlt": 4, "ptn": 0},
+        }
+    ]
+    found = await scanner.evaluate_fresh_lots("rn1z", raw)
+    await scanner.drain()
+    assert found == 0
+    assert received == []

@@ -89,10 +89,6 @@ class Lot(BaseModel):
         return self.price / self.amount
 
     @property
-    def effective_price(self) -> float:
-        return self.price
-
-    @property
     def duration_hours(self) -> float | None:
         if self.start_time is None or self.end_time is None:
             return None

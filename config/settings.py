@@ -180,7 +180,6 @@ class Settings(BaseSettings):
     metrics_http_enabled: bool = True
     metrics_http_host: str = "127.0.0.1"
     metrics_http_port: int = 9100
-    items_db_refresh_hours: int = 24
     items_db_path: str = "data/items_db.json"
     dynamic_artifacts_path: str = "data/dynamic_artifacts.json"
     items_db_sha_cache_path: str = "data/items_db_sha.json"

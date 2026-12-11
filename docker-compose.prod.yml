@@ -10,7 +10,6 @@ services:
       DB_NAME: stalzone
       DB_USER: stalzone
       DB_PASSWORD_FILE: /run/secrets/db_password
-      LOG_JSON: "true"
     secrets:
       - db_password
     depends_on:

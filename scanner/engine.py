@@ -817,12 +817,11 @@ class AuctionScanner:
             }
 
         invalidated: set[tuple[int, int]] = set()
-        if not seasonal:
-            for state_key in invalid_keys:
-                with contextlib.suppress(ValueError):
-                    _, iid, q, u = state_key.split(":")
-                    if iid == item_id:
-                        invalidated.add((int(q), int(u)))
+        for state_key in invalid_keys:
+            with contextlib.suppress(ValueError):
+                _, iid, q, u = state_key.split(":")
+                if iid == item_id:
+                    invalidated.add((int(q), int(u)))
 
         ctx = ScanContext(
             artifact=art,
