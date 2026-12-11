@@ -644,6 +644,7 @@ async def test_n2_scan_item_discord_telegram_field_parity(tmp_path) -> None:
             database_url=db.dsn,
             min_sample_size=10,
             min_profit_rub=0.0,
+            min_lot_price_rub=0.0,
             chart_enabled=False,
         )
         disc = DiscordNotifier(s, session=SimpleNamespace())

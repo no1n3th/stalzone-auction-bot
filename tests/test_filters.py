@@ -320,7 +320,13 @@ class TestProfitFilter:
         assert ProfitFilter().check(lot(upgrade=15, price=5000.0), ctx_ok)
 
     def test_common_quality_zero_always_rejected(self):
-        ctx = make_ctx(avg_cache={(0, 0): 100_000.0}, samples={(0, 0): 50}, min_sample_size=50)
+        ctx = make_ctx(
+            avg_cache={(0, 0): 100_000.0},
+            samples={(0, 0): 50},
+            min_sample_size=50,
+            global_min_quality=0,
+            upgrade_scan_mode="all",
+        )
         ctx.artifact = ctx.artifact.model_copy(update={"min_quality": 0})
         assert not ArtifactMatchFilter().check(lot(quality=0, price=1_000.0), ctx)
         assert not ArtifactMatchFilter().check(lot(quality=1, price=1_000.0), ctx)

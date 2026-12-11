@@ -58,6 +58,7 @@ def make_settings(tmp_path) -> Settings:
         items_db_path="data/items_db.json",
         min_sample_size=3,
         min_profit_rub=0.0,
+        min_lot_price_rub=0.0,
         chart_enabled=False,
     )
 
@@ -84,7 +85,7 @@ def make_scanner(settings, session_factory, lots, tmp_path, notifiers=None):
 
 
 async def seed_history(
-    session, item_id="y5vw", quality=4, upgrade=0, prices=None, rows_per_item=50
+    session, item_id="y5vw", quality=5, upgrade=0, prices=None, rows_per_item=50
 ):
     from database.repositories.history import HistoryRepository
 
@@ -102,7 +103,7 @@ class TestScannerEngine:
                 "id": "lot1",
                 "buyoutPrice": 300,
                 "amount": 1,
-                "additional": {"qlt": 4, "ptn": 0},
+                "additional": {"qlt": 5, "ptn": 0},
             }
         ]
         scanner, bus, metrics = make_scanner(settings, session_factory, lots, tmp_path)
@@ -141,7 +142,7 @@ class TestScannerEngine:
         from scanner.providers import HistoryMetaProvider
 
         settings = make_settings(tmp_path)
-        lots = [{"id": "l1", "buyoutPrice": 500, "amount": 1, "additional": {"qlt": 4, "ptn": 0}}]
+        lots = [{"id": "l1", "buyoutPrice": 500, "amount": 1, "additional": {"qlt": 5, "ptn": 0}}]
         scanner, _bus, _m = make_scanner(settings, session_factory, lots, tmp_path)
         await scanner.scan_item("y5vw")
         assert len(scanner.market_lots["y5vw"]) == 1
@@ -173,7 +174,7 @@ class TestScannerEngine:
                 "id": "lot1",
                 "buyoutPrice": 300,
                 "amount": 1,
-                "additional": {"qlt": 4, "ptn": 0},
+                "additional": {"qlt": 5, "ptn": 0},
             }
         ]
         scanner, bus, _m = make_scanner(settings, session_factory, lots, tmp_path)
@@ -186,8 +187,8 @@ class TestScannerEngine:
     async def test_market_snapshot_replaced(self, session, session_factory, tmp_path):
         settings = make_settings(tmp_path)
         lots = [
-            {"id": "l1", "buyoutPrice": 900, "amount": 1, "additional": {"qlt": 4, "ptn": 0}},
-            {"id": "l2", "buyoutPrice": 800, "amount": 1, "additional": {"qlt": 4, "ptn": 0}},
+            {"id": "l1", "buyoutPrice": 900, "amount": 1, "additional": {"qlt": 5, "ptn": 0}},
+            {"id": "l2", "buyoutPrice": 800, "amount": 1, "additional": {"qlt": 5, "ptn": 0}},
         ]
         scanner, _bus, _mm = make_scanner(settings, session_factory, lots, tmp_path)
         await scanner.scan_item("y5vw")
@@ -205,7 +206,7 @@ class TestScannerEngine:
                 "id": "lot-card",
                 "buyoutPrice": 300,
                 "amount": 1,
-                "additional": {"qlt": 4, "ptn": 0},
+                "additional": {"qlt": 5, "ptn": 0},
             }
         ]
         scanner, bus, _m = make_scanner(settings, session_factory, lots, tmp_path)
@@ -308,19 +309,19 @@ class TestScannerEngine:
                 "id": "dup-1",
                 "buyoutPrice": 379_999,
                 "amount": 1,
-                "additional": {"qlt": 4, "ptn": 0},
+                "additional": {"qlt": 5, "ptn": 0},
             },
             {
                 "id": "dup-2",
                 "buyoutPrice": 379_999,
                 "amount": 1,
-                "additional": {"qlt": 4, "ptn": 0},
+                "additional": {"qlt": 5, "ptn": 0},
             },
             {
                 "id": "comp-3",
                 "buyoutPrice": 900_000,
                 "amount": 1,
-                "additional": {"qlt": 4, "ptn": 0},
+                "additional": {"qlt": 5, "ptn": 0},
             },
             # invalid ptn ("abc") must be dropped by Lot.from_api entirely —
             # never silently coerced to +0 (strict parse regression guard)
@@ -328,7 +329,7 @@ class TestScannerEngine:
                 "id": "dup-bad",
                 "buyoutPrice": 379_999,
                 "amount": 1,
-                "additional": {"qlt": 4, "ptn": "abc"},
+                "additional": {"qlt": 5, "ptn": "abc"},
             },
         ]
         from models.lot import Lot as _Lot
@@ -401,7 +402,7 @@ class TestScannerEngine:
                     # round(price))) does not suppress the repeat notification.
                     "buyoutPrice": price,
                     "amount": 1,
-                    "additional": {"qlt": 4, "ptn": 0},
+                    "additional": {"qlt": 5, "ptn": 0},
                 }
             ]
 
@@ -465,7 +466,7 @@ class TestClaimReleaseT5:
                 "id": "lot-t5",
                 "buyoutPrice": 500_000,
                 "amount": 1,
-                "additional": {"qlt": 4, "ptn": 0},
+                "additional": {"qlt": 5, "ptn": 0},
             }
         ]
         scanner, bus, _ = make_scanner(settings, session_factory, lots, tmp_path)
@@ -496,7 +497,7 @@ class TestClaimReleaseT5:
                 "id": "lot-qfull",
                 "buyoutPrice": 500_000,
                 "amount": 1,
-                "additional": {"qlt": 4, "ptn": 0},
+                "additional": {"qlt": 5, "ptn": 0},
             }
         ]
         scanner, _bus, _ = make_scanner(settings, session_factory, lots, tmp_path)

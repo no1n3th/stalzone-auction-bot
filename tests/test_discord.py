@@ -251,7 +251,7 @@ class TestEmbeds:
             fields={
                 "season": "Зима",
                 "period_days": "14 дн.",
-                "items": ["rn1z", "wgwz", "y5k0", "5rzo", "jkml", "qo94", "zyqk", "gyln"],
+                "items": ["rn1z", "wgwz", "y5k0", "5rzo", "qo94"],
             },
             detected_at=datetime.now(UTC),
         )
