@@ -22,6 +22,7 @@ import json
 import os
 import re
 import tempfile
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Literal
 
@@ -52,6 +53,52 @@ TIER_TABLE: dict[str, dict[str, object]] = {
     "C": {"weight": 2, "profit_threshold_pct": 30.0, "category": "illiquid"},
     "D": {"weight": 1, "profit_threshold_pct": 50.0, "category": "illiquid"},
 }
+
+TIER_BASE_POINTS: dict[str, float] = {
+    "S": 7.0,
+    "A": 5.0,
+    "B": 3.0,
+    "C": 2.0,
+    "D": 1.0,
+}
+
+DEFAULT_RARITY_POINTS: dict[int, float] = {
+    0: 0.0,
+    1: 0.0,
+    2: 2.0,
+    3: 5.0,
+    4: 3.0,
+    5: 1.0,
+}
+
+
+def upgrade_points(upgrade: int) -> float:
+    u = int(upgrade)
+    if u == 15:
+        return 2.0
+    if u == 0:
+        return 0.0
+    if 10 <= u <= 14:
+        return -1.0
+    if 1 <= u <= 9:
+        return -2.0
+    return 0.0
+
+
+def item_points(
+    tier: str,
+    quality: int,
+    upgrade: int = 0,
+    season_bonus: float = 0.0,
+    rarity_weights: Mapping[int, float] | None = None,
+) -> int:
+    t_key = str(tier or DEFAULT_TIER).strip().upper()
+    w_tier = TIER_BASE_POINTS.get(t_key, TIER_BASE_POINTS[DEFAULT_TIER])
+    rw = rarity_weights if rarity_weights is not None else DEFAULT_RARITY_POINTS
+    w_rarity = float(rw.get(int(quality), DEFAULT_RARITY_POINTS.get(int(quality), 0.0)))
+    w_upg = upgrade_points(upgrade)
+    raw = round(w_tier + w_rarity + w_upg + float(season_bonus))
+    return max(1, min(20, int(raw)))
 
 
 def upgrade_threshold_mult(upgrade: int) -> float:
@@ -270,6 +317,22 @@ class ArtifactRegistry:
     def weight_for(self, item_id: str) -> int:
         """Poll weight S=5 ... D=1 — strictly defines scan frequency per tier."""
         return int(self.tier_spec(self.tier_for(item_id)).weight)
+
+    def points_for(
+        self,
+        item_id: str,
+        quality: int,
+        upgrade: int = 0,
+        season_bonus: float = 0.0,
+        rarity_weights: Mapping[int, float] | None = None,
+    ) -> int:
+        return item_points(
+            self.tier_for(item_id),
+            quality=quality,
+            upgrade=upgrade,
+            season_bonus=season_bonus,
+            rarity_weights=rarity_weights,
+        )
 
     def base_threshold_pct(self, item_id: str) -> float:
         """Base tier profit threshold (+0/+15), before the mid-upgrade penalty."""

@@ -203,3 +203,58 @@ class TestWorkerPoolAndAggregation:
             await asyncio.wait_for(task, timeout=1.0)
         deferred_logs = [e for e in cap if e.get("event") == "scheduler_deferred"]
         assert 1 <= len(deferred_logs) <= 2
+
+
+class TestPointsAndBudgetScheduler:
+    def test_item_points_formula_and_clamping(self):
+        from config.artifacts import item_points
+
+        # Morozets (S=7): Rare (3 -> +5), +0 (0), winter (+6) = 18; +15 (+2) = 20
+        assert item_points("S", quality=3, upgrade=0, season_bonus=6.0) == 18
+        assert item_points("S", quality=3, upgrade=15, season_bonus=6.0) == 20
+        # Summer (season_bonus=0): 7 + 5 + 0 = 12; +15 = 14
+        assert item_points("S", quality=3, upgrade=0, season_bonus=0.0) == 12
+        assert item_points("S", quality=3, upgrade=15, season_bonus=0.0) == 14
+        # Rarity hierarchy for same tier & upgrade
+        p3 = item_points("A", quality=3, upgrade=0)
+        p4 = item_points("A", quality=4, upgrade=0)
+        p2 = item_points("A", quality=2, upgrade=0)
+        p5 = item_points("A", quality=5, upgrade=0)
+        assert p3 > p4 > p2 > p5
+        # Upgrade hierarchy
+        assert (
+            item_points("B", 3, 15)
+            > item_points("B", 3, 0)
+            > item_points("B", 3, 12)
+            > item_points("B", 3, 5)
+        )
+        # Clamp floor = 1
+        assert item_points("D", quality=0, upgrade=5, season_bonus=-5.0) == 1
+
+    def test_budget_rps_and_interval_monotonicity(self):
+        from pathlib import Path
+
+        from config.artifacts import ArtifactRegistry
+        from config.settings import Settings
+
+        reg = ArtifactRegistry(Path("config/artifacts.yaml"))
+        s = Settings(
+            _env_file=None,
+            rate_limit_capacity=400,
+            rate_limit_window_sec=60,
+            history_rows_per_item=500,
+            history_sync_interval_sec=300,
+            hot_poll_interval_sec=5.0,
+            liquid_interval_sec=15,
+            allowed_tiers="S,A,B,C,D",
+        )
+        sched = WeightedScheduler(reg, base_interval=15.0, hot_poll_interval_sec=5.0, settings=s)
+        b_rps = sched.budget_rps()
+        assert b_rps > 0
+        total_rate = sum(1.0 / sched.effective_interval(a.item_id) for a in reg.all())
+        assert total_rate <= b_rps + 1e-6
+        # S-tier polled faster than D-tier
+        assert sched.effective_interval("ljn2") < sched.effective_interval("y5vw")
+        # Rebuild spreads due_at across [now, now + iv * 0.5]
+        dues = [item.due_at for item in sched._heap]
+        assert max(dues) > min(dues)

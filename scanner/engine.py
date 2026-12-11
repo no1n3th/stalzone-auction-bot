@@ -14,7 +14,7 @@ import structlog
 
 from analytics.seasonality import SeasonEngine
 from api.client import PermanentApiError, StalzoneClient
-from config.artifacts import ArtifactRegistry
+from config.artifacts import ArtifactRegistry, item_points
 from config.icons import DEFAULT_ICON_CATEGORY as DEFAULT_ICON_CATEGORY
 from config.icons import _icon_category_map as _icon_category_map
 from config.icons import icon_category_for_id as icon_category_for_id
@@ -336,13 +336,32 @@ class AuctionScanner:
             min_lot_price_rub=self.settings.min_lot_price_rub,
         )
 
-        ordered_lots = sorted(
-            lots,
-            key=lambda item_lot: (
-                RARITY_PRIORITY.get(int(item_lot.quality), 99),
-                float(item_lot.price),
-            ),
+        season_bonus = (
+            float(getattr(self.settings, "season_active_bonus_points", 6)) if seasonal else 0.0
         )
+        rarity_weights = getattr(self.settings, "points_rarity_weights", None)
+        min_pts = int(getattr(self.settings, "min_lot_points", 1))
+        scored_lots = [
+            (
+                item_points(
+                    art.tier,
+                    quality=item_lot.quality,
+                    upgrade=item_lot.upgrade,
+                    season_bonus=season_bonus,
+                    rarity_weights=rarity_weights,
+                ),
+                item_lot,
+            )
+            for item_lot in lots
+        ]
+        ordered_lots = [
+            item_lot
+            for pts, item_lot in sorted(
+                scored_lots,
+                key=lambda pair: (-pair[0], float(pair[1].price)),
+            )
+            if pts >= min_pts
+        ]
         for lot in ordered_lots:
             if not all(f.check(lot, ctx) for f in self.filters):
                 continue

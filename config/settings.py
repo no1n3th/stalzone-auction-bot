@@ -86,6 +86,10 @@ class Settings(BaseSettings):
     s_tier_mid_upgrade_min_quality: int = 3
     min_lot_points: int = 1
     min_lot_price_rub: float = 100_000.0
+    points_rarity_weights_json: str = '{"2": 2, "3": 5, "4": 3, "5": 1}'
+    season_active_bonus_points: int = 6
+    season_growth_bonus_points: int = 2
+    season_decline_bonus_points: int = -1
 
     # --- History / ring buffer ---
     history_rows_per_item: int = 500
@@ -225,11 +229,27 @@ class Settings(BaseSettings):
             raise ValueError("global_min_quality and global_max_quality must be 0..5")
         if self.global_min_quality > self.global_max_quality:
             raise ValueError("global_min_quality cannot exceed global_max_quality")
+        if not (1 <= self.min_lot_points <= 20):
+            raise ValueError("min_lot_points must be 1..20")
+        try:
+            raw_pw = json.loads(self.points_rarity_weights_json)
+            if not isinstance(raw_pw, dict):
+                raise ValueError("points_rarity_weights_json must be a JSON object")
+            for k, v in raw_pw.items():
+                int(k)
+                float(v)
+        except Exception as exc:
+            raise ValueError(f"invalid points_rarity_weights_json: {exc}") from exc
         return self
 
     @property
     def allowed_tier_set(self) -> set[str]:
         return {p.strip().upper() for p in self.allowed_tiers.split(",") if p.strip()}
+
+    @property
+    def points_rarity_weights(self) -> dict[int, float]:
+        raw = json.loads(self.points_rarity_weights_json)
+        return {int(k): float(v) for k, v in raw.items()}
 
     @property
     def fee(self) -> float:

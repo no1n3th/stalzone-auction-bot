@@ -1,18 +1,20 @@
-"""Weighted scan scheduler with rate-limit budget awareness."""
+"""Weighted scan scheduler with point-based budget pacing."""
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
 import heapq
+import math
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import structlog
 
-from config.artifacts import ArtifactConfig, ArtifactRegistry
+from config.artifacts import ArtifactConfig, ArtifactRegistry, item_points
 
 log = structlog.get_logger(__name__)
 
@@ -28,7 +30,7 @@ _ZERO_ART = ArtifactConfig(item_id="_", name="_", category="illiquid")
 
 
 class WeightedScheduler:
-    """Weighted scan scheduler with adaptive hot/cold polling."""
+    """Point-based budget-aware scan scheduler."""
 
     def __init__(
         self,
@@ -39,6 +41,8 @@ class WeightedScheduler:
         hot_poll_interval_sec: float | None = None,
         cold_poll_interval_sec: float | None = None,
         activity_provider: Callable[[str], bool] | None = None,
+        settings: Any = None,
+        seasons: Any = None,
     ) -> None:
         self.registry = registry
         self.base_interval = base_interval
@@ -47,11 +51,8 @@ class WeightedScheduler:
         self.hot_poll_interval_sec = (
             max(0.5, hot_poll_interval_sec) if hot_poll_interval_sec is not None else None
         )
-        self.cold_poll_interval_sec: float | None = None
-        if cold_poll_interval_sec is not None:
-            floor = self.hot_poll_interval_sec or 2.0
-            self.cold_poll_interval_sec = max(floor, cold_poll_interval_sec)
-        self.activity_provider = activity_provider
+        self.settings = settings
+        self.seasons = seasons
         self._heap: list[_ScheduledItem] = []
         self._gen: dict[str, int] = {}
         self._deferred: set[str] = set()
@@ -62,7 +63,64 @@ class WeightedScheduler:
         self._gen[item_id] = g
         heapq.heappush(self._heap, _ScheduledItem(due_at, item_id, g))
 
-    def interval_for(self, artifact: ArtifactConfig) -> float:
+    def _allowed_tiers(self) -> set[str] | None:
+        if self.settings is None:
+            return None
+        tiers = getattr(self.settings, "allowed_tier_set", None)
+        return set(tiers) if tiers else None
+
+    def _is_allowed(self, artifact: ArtifactConfig) -> bool:
+        allowed = self._allowed_tiers()
+        if not allowed:
+            return True
+        return str(artifact.tier or "D").upper() in allowed
+
+    def _active_artifacts(self) -> list[ArtifactConfig]:
+        return [art for art in self.registry.all() if self._is_allowed(art)]
+
+    def _season_bonus_for(self, item_id: str) -> float:
+        if self.seasons is None:
+            return 0.0
+        try:
+            if not self.seasons.is_seasonal(item_id):
+                return 0.0
+            if self.settings is not None:
+                return float(getattr(self.settings, "season_active_bonus_points", 6))
+            return 6.0
+        except Exception:
+            return 0.0
+
+    def score_for(self, artifact: ArtifactConfig) -> int:
+        eff_q = artifact.effective_min_quality
+        best_q = 3 if eff_q <= 3 else eff_q
+        rw = (
+            getattr(self.settings, "points_rarity_weights", None)
+            if self.settings is not None
+            else None
+        )
+        return item_points(
+            artifact.tier,
+            quality=best_q,
+            upgrade=0,
+            season_bonus=self._season_bonus_for(artifact.item_id),
+            rarity_weights=rw,
+        )
+
+    def budget_rps(self, active_count: int | None = None) -> float:
+        if self.settings is None:
+            return 0.0
+        cap = float(getattr(self.settings, "rate_limit_capacity", 400))
+        win = max(1.0, float(getattr(self.settings, "rate_limit_window_sec", 60)))
+        n_items = len(self._active_artifacts()) if active_count is None else max(0, active_count)
+        hist_rows = max(200, int(getattr(self.settings, "history_rows_per_item", 500)))
+        hist_interval = max(1.0, float(getattr(self.settings, "history_sync_interval_sec", 900)))
+        history_rps = n_items * math.ceil(hist_rows / 200) / hist_interval
+        fast_track_rps = 0.0
+        if getattr(self.settings, "fresh_48h_enabled", False):
+            fast_track_rps = max(0.0, float(getattr(self.settings, "fresh_48h_budget_rps", 0.0)))
+        return cap / win * 0.85 - history_rps - fast_track_rps
+
+    def _legacy_interval_for(self, artifact: ArtifactConfig) -> float:
         weight = self._weight_for(artifact)
         if weight is not None:
             return self.base_interval * self.illiquid_mult / max(1, int(weight))
@@ -75,6 +133,23 @@ class WeightedScheduler:
         )
         return self.base_interval * self.illiquid_mult * weight_f
 
+    def interval_for(self, artifact: ArtifactConfig) -> float:
+        if self.base_interval <= 0:
+            return 0.0
+        if self.settings is not None:
+            active = self._active_artifacts()
+            b_rps = self.budget_rps(active_count=len(active))
+            if b_rps > 0.0 and active:
+                total_score = sum(self.score_for(a) for a in active)
+                score_i = max(1, self.score_for(artifact))
+                hot_floor = (
+                    self.hot_poll_interval_sec
+                    if self.hot_poll_interval_sec is not None
+                    else float(getattr(self.settings, "hot_poll_interval_sec", 5.0))
+                )
+                return max(hot_floor, total_score / (b_rps * score_i))
+        return self._legacy_interval_for(artifact)
+
     def _weight_for(self, artifact: ArtifactConfig) -> int | None:
         getter = getattr(self.registry, "weight_for", None)
         if getter is None:
@@ -85,45 +160,34 @@ class WeightedScheduler:
             return None
         return weight if weight >= 1 else None
 
-    def _is_active(self, item_id: str) -> bool:
-        if self.activity_provider is None:
-            return False
-        try:
-            return bool(self.activity_provider(item_id))
-        except Exception:
-            return False
-
     def effective_interval(self, item_id: str) -> float:
-        base = self.interval_for(self.registry.get(item_id) or _ZERO_ART)
-        if self.hot_poll_interval_sec is None and self.cold_poll_interval_sec is None:
-            return base
-        hot = self.hot_poll_interval_sec if self.hot_poll_interval_sec is not None else 2.0
-        cold = self.cold_poll_interval_sec if self.cold_poll_interval_sec is not None else base
-        if self._is_active(item_id):
-            return min(base, hot)
-        return max(min(base, cold), hot) if base <= cold else base
+        art = self.registry.get(item_id) or _ZERO_ART
+        base = self.interval_for(art)
+        if self.settings is None and self.hot_poll_interval_sec is not None:
+            return max(self.hot_poll_interval_sec, base) if base > 0 else 0.0
+        return base
 
     def rebuild(self) -> None:
         self._heap = []
         self._gen.clear()
         now = time.monotonic()
-        for idx, art in enumerate(self.registry.all()):
-            weight = self._weight_for(art) or 1
-            raw_offset = max(0, 5 - weight) * 1.5 + (idx % 8) * 0.1
-            tier_offset = (
-                0.0
-                if self.base_interval <= 0
-                else min(raw_offset, max(0.0, self.interval_for(art) * 0.5))
+        active = self._active_artifacts()
+        n = max(1, len(active))
+        for idx, art in enumerate(active):
+            iv = self.interval_for(art)
+            offset = (
+                0.0 if (self.base_interval <= 0 or iv <= 0) else min((idx / n) * iv * 0.5, iv * 0.5)
             )
-            self._push(art.item_id, now + tier_offset)
+            self._push(art.item_id, now + offset)
         self._deferred.clear()
 
     def add(self, artifact: ArtifactConfig) -> None:
-        if artifact.item_id not in self._gen:
+        if self._is_allowed(artifact) and artifact.item_id not in self._gen:
             self._push(artifact.item_id, time.monotonic())
 
     def complete(self, item_id: str) -> None:
-        if self.registry.get(item_id) is None:
+        art = self.registry.get(item_id)
+        if art is None or not self._is_allowed(art):
             self._gen.pop(item_id, None)
             self._deferred.discard(item_id)
             return
@@ -148,7 +212,7 @@ class WeightedScheduler:
                 break
             heapq.heappop(self._heap)
             art = self.registry.get(top.item_id)
-            if art is None:
+            if art is None or not self._is_allowed(art):
                 self._gen.pop(top.item_id, None)
                 continue
             out.append(top.item_id)
