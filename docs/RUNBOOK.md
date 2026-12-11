@@ -9,3 +9,4 @@
 2. Start: docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 3. stop_grace_period: 60s allows scanner and sender drain (SHUTDOWN_GRACE_SEC=45) and DLQ persistence before SIGKILL.
 4. OOM watchdog triggers clean restart after 3 consecutive samples below OOM_WATCHDOG_MB (F-23).
+5. SQLite mode supports strictly a single writer process in production (use PostgreSQL 16 for multi-process deployments).

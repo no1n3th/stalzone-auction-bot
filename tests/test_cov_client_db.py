@@ -91,12 +91,17 @@ async def test_engine_normalize_and_pg_advisory_lock() -> None:
     db = Database("postgresql+asyncpg://u:p@h/db", run_migrations=True)
     exec_sql: list[str] = []
 
+    captured_kwargs: dict = {}
+
     class FakeConn:
         async def execute(self, stmt, *_a, **_kw):
             exec_sql.append(str(stmt))
 
+        async def commit(self):
+            pass
+
         async def run_sync(self, fn):
-            return "013_drop_guard"
+            return "016_sent_lots_published"
 
         async def __aenter__(self):
             return self
@@ -105,12 +110,20 @@ async def test_engine_normalize_and_pg_advisory_lock() -> None:
             return False
 
     fake_eng = SimpleNamespace(connect=lambda: FakeConn(), dispose=AsyncMock())
+
+    def _fake_create(_dsn, **kw):
+        captured_kwargs.update(kw)
+        return fake_eng
+
     with (
-        patch("database.engine.create_async_engine", return_value=fake_eng),
+        patch("database.engine.create_async_engine", side_effect=_fake_create),
+        patch("database.migrate.create_async_engine", return_value=fake_eng),
         patch.object(Database, "_run_migrations") as run_mig,
     ):
         await db.connect()
         assert run_mig.called
+        assert captured_kwargs["connect_args"]["server_settings"]["statement_timeout"] == "30000"
         assert any("pg_advisory_lock" in q for q in exec_sql)
+        assert any("statement_timeout = 0" in q for q in exec_sql)
         assert any("pg_advisory_unlock" in q for q in exec_sql)
         await db.close()

@@ -179,3 +179,28 @@ async def test_pg16_concurrent_replace_and_dlq_skip_locked() -> None:
             await DLQRepository(s1).mark_done(r.id)
     finally:
         await db.close()
+
+
+async def test_connect_without_migrations_fails_on_stale_revision_and_sqlite_backup(
+    tmp_path: Path,
+) -> None:
+    from database.engine import Database
+    from database.migrate import run_upgrade_locked
+
+    db_path = tmp_path / "stale_rev.db"
+    dsn = f"sqlite+aiosqlite:///{db_path.as_posix()}"
+    await run_upgrade_locked(dsn, revision="014_notifications_created_at")
+
+    # run_migrations=False must fail fast when DB revision lags behind head
+    db_stale = Database(dsn, run_migrations=False)
+    with pytest.raises(RuntimeError, match="does not match head"):
+        await db_stale.connect()
+
+    # Upgrading creates a .pre_migrate_*.bak SQLite backup before running DDL
+    await run_upgrade_locked(dsn, revision="head")
+    backups = list(tmp_path.glob("stale_rev.db.pre_migrate_*.bak"))
+    assert len(backups) == 1
+
+    db_ok = Database(dsn, run_migrations=False)
+    await db_ok.connect()
+    await db_ok.close()

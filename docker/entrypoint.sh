@@ -30,4 +30,8 @@ PY
     fi
 fi
 
+if [ "${RUN_MIGRATIONS_ON_START:-true}" = "true" ]; then
+    python -m database.migrate upgrade
+    export RUN_MIGRATIONS_ON_START=false
+fi
 exec python main.py

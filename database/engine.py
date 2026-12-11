@@ -15,8 +15,7 @@ from alembic import command
 from alembic.config import Config as AlembicConfig
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
-from filelock import FileLock
-from sqlalchemy import event, text
+from sqlalchemy import event
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -96,7 +95,10 @@ class Database:
                 max_overflow=int(self._cfg("db_max_overflow", 5)),
                 pool_timeout=float(self._cfg("db_pool_timeout_sec", 30)),
                 pool_recycle=int(self._cfg("db_pool_recycle_sec", 1800)),
-                connect_args={"command_timeout": stmt_timeout_ms / 1000.0},
+                connect_args={
+                    "command_timeout": stmt_timeout_ms / 1000.0,
+                    "server_settings": {"statement_timeout": str(stmt_timeout_ms)},
+                },
             )
 
         self.engine = create_async_engine(self.dsn, **engine_kwargs)
@@ -159,6 +161,20 @@ class Database:
                     error=mask_url_credentials(str(exc)),
                 )
                 raise
+        else:
+            rev_info = await self._revision_info()
+            cur_rev = rev_info.get("current")
+            head_rev = rev_info.get("head")
+            if cur_rev is not None and head_rev is not None and cur_rev != head_rev:
+                if self.engine is not None:
+                    with contextlib.suppress(Exception):
+                        await self.engine.dispose()
+                    self.engine = None
+                self.session_factory = None
+                raise RuntimeError(
+                    f"database schema revision {cur_rev} does not match head {head_rev}; "
+                    "run python -m database.migrate upgrade"
+                )
         log.info("db_connected", dsn=masked_dsn)
 
     async def _revision_info(self) -> dict[str, str | None]:
@@ -177,32 +193,9 @@ class Database:
         return info
 
     async def _run_migrations_locked(self, sqlite_path: Path | None) -> None:
-        if sqlite_path is not None:
-            lock_path = Path(f"{sqlite_path}.migrate.lock")
+        from database.migrate import run_upgrade_locked
 
-            def _locked_sqlite() -> None:
-                with FileLock(str(lock_path), timeout=60):
-                    self._run_migrations(self.dsn)
-
-            await asyncio.to_thread(_locked_sqlite)
-            return
-
-        if not self.dsn.startswith("sqlite") and self.engine is not None:
-            async with self.engine.connect() as lock_conn:
-                await lock_conn.execute(
-                    text("SELECT pg_advisory_lock(:lid)"), {"lid": _PG_MIGRATION_LOCK_ID}
-                )
-                try:
-                    await asyncio.to_thread(self._run_migrations, self.dsn)
-                finally:
-                    with contextlib.suppress(Exception):
-                        await lock_conn.execute(
-                            text("SELECT pg_advisory_unlock(:lid)"),
-                            {"lid": _PG_MIGRATION_LOCK_ID},
-                        )
-            return
-
-        await asyncio.to_thread(self._run_migrations, self.dsn)
+        await run_upgrade_locked(self.dsn, revision="head")
 
     @staticmethod
     def _alembic_config(dsn: str) -> AlembicConfig:
@@ -212,9 +205,9 @@ class Database:
         return cfg
 
     @staticmethod
-    def _run_migrations(dsn: str) -> None:
+    def _run_migrations(dsn: str, revision: str = "head") -> None:
         cfg = Database._alembic_config(dsn)
-        command.upgrade(cfg, "head")
+        command.upgrade(cfg, revision)
 
     @asynccontextmanager
     async def session(self, *, write: bool = False) -> AsyncIterator[AsyncSession]:
