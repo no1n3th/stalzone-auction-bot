@@ -1045,3 +1045,98 @@ async def test_evaluate_fresh_lots_respects_nerfed_at(
     await scanner.drain()
     assert found == 0
     assert received == []
+
+
+async def test_fresh_lots_worker_does_not_mark_seen_on_eval_failure(tmp_path: Path) -> None:
+    from datetime import UTC, datetime, timedelta
+    from types import SimpleNamespace
+
+    from scanner.workers import fresh_lots_worker
+
+    settings = make_settings(tmp_path)
+    settings.fresh_48h_interval_sec = 0.05
+    now = datetime.now(UTC)
+    raw_lot = {
+        "id": "fresh-retry-lot",
+        "buyoutPrice": 350_000,
+        "amount": 1,
+        "startTime": (now - timedelta(seconds=10)).isoformat(),
+        "endTime": (now - timedelta(seconds=10) + timedelta(hours=48)).isoformat(),
+        "additional": {"qlt": 5, "ptn": 0},
+    }
+
+    class FakeClient:
+        async def get_lots(self, *_a, **_kw):
+            return [raw_lot]
+
+    calls = 0
+
+    class FlakyScanner:
+        async def evaluate_fresh_lots(self, _item_id: str, lots: list) -> int:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise RuntimeError("transient db lock")
+            return len(lots)
+
+    art = SimpleNamespace(item_id="y5vw", tier="S")
+    container = SimpleNamespace(
+        settings=settings,
+        artifacts=SimpleNamespace(all=lambda: [art]),
+        scanner=FlakyScanner(),
+        client=FakeClient(),
+        seasons=None,
+        rate_limiter=None,
+    )
+    stop = asyncio.Event()
+    task = asyncio.create_task(fresh_lots_worker(container, stop))
+    await asyncio.sleep(0.65)
+    stop.set()
+    await task
+    assert calls >= 2
+
+
+async def test_dlq_replay_worker_drops_expired_lot(session_factory, tmp_path: Path) -> None:
+    import json
+    from datetime import UTC, datetime, timedelta
+    from types import SimpleNamespace
+
+    from database.repositories.misc import DLQRepository
+    from metrics.metrics import MetricsCollector
+    from scanner.workers import dlq_replay_worker
+
+    settings = make_settings(tmp_path)
+    expired_at = (datetime.now(UTC) - timedelta(minutes=5)).isoformat()
+    async with session_factory() as s:
+        repo = DLQRepository(s)
+        await repo.add(
+            channel="telegram",
+            payload={"key": "sig-exp", "renderable": json.dumps({"end_time": expired_at})},
+        )
+        await s.commit()
+
+    replayed: list = []
+
+    class DummyNotifier:
+        channel = "telegram"
+
+        async def replay_dlq(self, payloads):
+            replayed.extend(payloads)
+            return len(payloads), 0
+
+    metrics = MetricsCollector(enabled=True)
+    db_wrap = SimpleNamespace(session=session_factory)
+    container = SimpleNamespace(
+        settings=settings,
+        metrics=metrics,
+        notifiers=[DummyNotifier()],
+        db=db_wrap,
+    )
+    stop = asyncio.Event()
+    task = asyncio.create_task(dlq_replay_worker(container, stop))
+    await asyncio.sleep(0.15)
+    stop.set()
+    await task
+
+    assert replayed == []
+    assert metrics.get("dlq_expired_dropped") == 1.0

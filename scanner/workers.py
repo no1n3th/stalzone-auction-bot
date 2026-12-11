@@ -729,6 +729,36 @@ async def dlq_replay_worker(container: Any, stop: asyncio.Event) -> None:
                         if not isinstance(parsed_payload, dict):
                             raise ValueError("dlq payload must be a JSON object")
 
+                        raw_exp = parsed_payload.get("end_time")
+                        if not raw_exp:
+                            for sub_key in ("renderable", "embed"):
+                                sub = parsed_payload.get(sub_key)
+                                if isinstance(sub, str) and "end_time" in sub:
+                                    with contextlib.suppress(ValueError, TypeError):
+                                        sub = json.loads(sub)
+                                if isinstance(sub, dict) and sub.get("end_time"):
+                                    raw_exp = sub.get("end_time")
+                                    break
+                        if isinstance(raw_exp, str) and raw_exp:
+                            try:
+                                exp_dt = datetime.fromisoformat(raw_exp.replace("Z", "+00:00"))
+                                if exp_dt.tzinfo is None:
+                                    exp_dt = exp_dt.replace(tzinfo=UTC)
+                                if exp_dt <= datetime.now(UTC):
+                                    log.info(
+                                        "dlq_expired_lot_dropped",
+                                        id=row.id,
+                                        channel=row.channel,
+                                        end_time=raw_exp,
+                                    )
+                                    async with write_session(container.db) as session:
+                                        await DLQRepository(session).mark_done(row.id)
+                                    if metrics is not None and hasattr(metrics, "inc"):
+                                        metrics.inc("dlq_expired_dropped")
+                                    continue
+                            except ValueError:
+                                pass
+
                         sent, _failed = await notifier.replay_dlq([parsed_payload])
                         async with write_session(container.db) as session:
                             repo = DLQRepository(session)
@@ -836,26 +866,30 @@ async def fresh_lots_worker(container: Any, stop: asyncio.Event) -> None:
 
             q = seen_sigs.setdefault(item_id, deque())
             s_set = seen_sets.setdefault(item_id, set())
-            unseen_raw: list[dict[str, Any]] = []
+            unseen_pairs: list[tuple[str, dict[str, Any]]] = []
+            batch_sigs: set[str] = set()
             for raw in raw_lots:
                 try:
                     lot = Lot.from_api(item_id, raw)
                 except (ValueError, TypeError, KeyError):
                     continue
                 sig = lot.signature
-                if sig in s_set:
+                if sig in s_set or sig in batch_sigs:
                     continue
-                if len(q) >= _MAX_SEEN_FRESH_PER_ITEM:
-                    evicted = q.popleft()
-                    s_set.discard(evicted)
-                q.append(sig)
-                s_set.add(sig)
-                unseen_raw.append(raw)
+                batch_sigs.add(sig)
+                unseen_pairs.append((sig, raw))
 
-            if unseen_raw:
+            if unseen_pairs:
                 try:
-                    await scanner.evaluate_fresh_lots(item_id, unseen_raw)
+                    await scanner.evaluate_fresh_lots(item_id, [raw for _, raw in unseen_pairs])
                 except Exception as exc:
                     log.warning("fresh_48h_eval_failed", item_id=item_id, error=str(exc))
+                else:
+                    for sig, _ in unseen_pairs:
+                        if len(q) >= _MAX_SEEN_FRESH_PER_ITEM:
+                            evicted = q.popleft()
+                            s_set.discard(evicted)
+                        q.append(sig)
+                        s_set.add(sig)
 
         await interruptible_sleep(interval, stop)

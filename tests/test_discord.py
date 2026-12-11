@@ -403,3 +403,24 @@ async def test_partial_webhook_failure_stores_hashes_and_replays_only_failed() -
     assert (sent_cnt, failed_cnt) == (1, 0)
     assert sent_urls == [hook_fail]
     assert "webhook_hashes" not in payload
+
+
+async def test_discord_enqueue_queue_full_routes_to_dlq() -> None:
+    from datetime import UTC, datetime
+
+    dlq_items: list[dict] = []
+
+    async def fake_dlq(entry: dict) -> None:
+        dlq_items.append(entry)
+
+    notifier = DiscordNotifier(
+        make_settings(),
+        session=SimpleNamespace(),
+        dlq_factory=fake_dlq,
+    )
+    notifier.queue = asyncio.Queue(maxsize=1)
+    now = datetime.now(UTC)
+    await notifier.enqueue("sig-1", {"title": "First"}, now)
+    await notifier.enqueue("sig-2", {"title": "Second"}, now)
+    assert len(dlq_items) == 1
+    assert dlq_items[0]["lot_sig"] == "sig-2"

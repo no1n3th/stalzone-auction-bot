@@ -309,7 +309,23 @@ class DiscordNotifier(BaseNotifier):
                 }
             )
         except asyncio.QueueFull:
-            log.warning("discord_queue_full_drop", lot_sig=key)
+            log.warning("discord_queue_full_dlq", lot_sig=key)
+            m = getattr(self, "metrics", None)
+            if m is not None and hasattr(m, "inc"):
+                m.inc("notify_queue_dropped")
+            if not skip_dlq and self.dlq_factory is not None:
+                try:
+                    await self.dlq_factory(
+                        {
+                            "channel": self.channel,
+                            "lot_sig": key,
+                            "embed": renderable,
+                            "detected_at": detected_at.isoformat(),
+                            "skip_dlq": skip_dlq,
+                        }
+                    )
+                except Exception as exc:
+                    log.error("discord_queue_full_dlq_failed", error=str(exc))
 
     @staticmethod
     async def _extract_retry_after(resp: aiohttp.ClientResponse) -> float:

@@ -265,7 +265,23 @@ class TelegramNotifier(BaseNotifier):
                 }
             )
         except asyncio.QueueFull:
-            log.warning("telegram_queue_full_drop", key=key)
+            log.warning("telegram_queue_full_dlq", key=key)
+            m = getattr(self, "metrics", None)
+            if m is not None and hasattr(m, "inc"):
+                m.inc("notify_queue_dropped")
+            if not skip_dlq and self.dlq_factory is not None:
+                try:
+                    await self.dlq_factory(
+                        {
+                            "channel": self.channel,
+                            "key": key,
+                            "renderable": renderable,
+                            "detected_at": detected_at.isoformat(),
+                            "skip_dlq": skip_dlq,
+                        }
+                    )
+                except Exception as exc:
+                    log.error("telegram_queue_full_dlq_failed", error=str(exc))
 
     # ---------- sending ----------
     def _network_errors(self) -> tuple[type[BaseException], ...]:
@@ -327,6 +343,9 @@ class TelegramNotifier(BaseNotifier):
             if isinstance(raw_targets, list) and raw_targets
             else await self.targets()
         )
+        if not target_chats:
+            log.warning("telegram_no_targets_retry")
+            return False
         for chat_id in target_chats:
             if self._blocked_chats_until.get(chat_id, 0.0) > time.monotonic():
                 continue

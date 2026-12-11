@@ -658,6 +658,7 @@ class AuctionScanner:
                     detected_at=detected_at,
                 ),
                 "footer": footer_text(db_records_count, detected_at),
+                "end_time": lot.end_time.isoformat() if lot.end_time else None,
             }
             event = NotificationEvent(
                 event_type=event_type,
@@ -679,6 +680,7 @@ class AuctionScanner:
                     "base_avg_price": base_avg_price,
                     "has_chart": has_chart,
                     "lot_points": lot_pts,
+                    "end_time": lot.end_time.isoformat() if lot.end_time else None,
                 },
                 detected_at=detected_at,
                 lot_signature=lot.signature,
@@ -705,6 +707,8 @@ class AuctionScanner:
                             has_own_avg=has_own_stats,
                             lot_points=lot_pts,
                         )
+                        if lot.end_time is not None and isinstance(embed, dict):
+                            embed.setdefault("end_time", lot.end_time.isoformat())
                         await discord.enqueue(lot.signature, embed, event.detected_at, chart_png)
                         delivered_any = True
                     except Exception as exc:
