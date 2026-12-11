@@ -103,7 +103,7 @@ async def test_telegram_repo_bucket_cb_and_retention(tmp_path: Path) -> None:
         _env_file=None, database_url="sqlite+aiosqlite:///:memory:", telegram_bot_token="123:tok"
     )
     tn = TelegramNotifier(s, bot=SimpleNamespace(send_message=AsyncMock(), send_photo=AsyncMock()))
-    assert await tn._send_one({"renderable": "no recipients"}) is True
+    assert await tn._send_one({"renderable": "no recipients"}) is False
     tb = TelegramBot(s, SimpleNamespace(stop_event=asyncio.Event(), notifiers=[tn]))
     tb.run_forever = AsyncMock()  # type: ignore[method-assign]
     tb.start()

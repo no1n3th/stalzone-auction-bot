@@ -10,6 +10,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+import pytest
+
 from config.artifacts import ArtifactRegistry
 from config.seasons import SeasonRegistry
 from config.settings import Settings
@@ -98,7 +100,9 @@ async def test_workers_oom_and_config_reload_and_hot_register(tmp_path: Path) ->
     ):
         await asyncio.sleep(0.06)
     stop.set()
-    await asyncio.gather(t_cfg, t_oom)
+    with pytest.raises(SystemExit) as exc_info:
+        await asyncio.gather(t_cfg, t_oom)
+    assert exc_info.value.code == 75
     assert metrics.get("memory_headroom_mb") == 20.0
 
 

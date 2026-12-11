@@ -266,7 +266,7 @@ class ProfitFilter(Filter):
         if nxt is not None:
             net_next = profit_pct(nxt, lot.price, ctx.fee)
             if net_next < competitor_gate(threshold):
-                log.debug(
+                log.info(
                     "lot_rejected_by_competitor",
                     item_id=lot.item_id,
                     price=lot.price,

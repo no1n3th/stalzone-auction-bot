@@ -759,6 +759,29 @@ async def dlq_replay_worker(container: Any, stop: asyncio.Event) -> None:
                             except ValueError:
                                 pass
 
+                        max_age_min = float(getattr(settings, "dlq_max_age_min", 30.0))
+                        raw_det = parsed_payload.get("detected_at")
+                        if max_age_min > 0 and isinstance(raw_det, str) and raw_det:
+                            try:
+                                det_dt = datetime.fromisoformat(raw_det.replace("Z", "+00:00"))
+                                if det_dt.tzinfo is None:
+                                    det_dt = det_dt.replace(tzinfo=UTC)
+                                age_min = (datetime.now(UTC) - det_dt).total_seconds() / 60.0
+                                if age_min > max_age_min:
+                                    log.info(
+                                        "dlq_stale_lot_dropped",
+                                        id=row.id,
+                                        channel=row.channel,
+                                        age_min=round(age_min, 1),
+                                    )
+                                    async with write_session(container.db) as session:
+                                        await DLQRepository(session).mark_done(row.id)
+                                    if metrics is not None and hasattr(metrics, "inc"):
+                                        metrics.inc("dlq_expired_dropped")
+                                    continue
+                            except ValueError:
+                                pass
+
                         sent, _failed = await notifier.replay_dlq([parsed_payload])
                         async with write_session(container.db) as session:
                             repo = DLQRepository(session)

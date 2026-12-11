@@ -761,7 +761,13 @@ class AuctionScanner:
             await asyncio.shield(self._stamp_published(lot))
             self.metrics.inc("mid_level_hits" if is_mid else "lots_profitable")
             await asyncio.shield(self._stamp_queued(lot))
-        except BaseException:
+        except BaseException as exc:
+            if not isinstance(exc, asyncio.CancelledError):
+                log.exception(
+                    "dispatch_profitable_failed",
+                    item_id=lot.item_id,
+                    signature=lot.signature,
+                )
             if not published:
                 with contextlib.suppress(Exception):
                     async with write_session(self.db) as rel_session:
