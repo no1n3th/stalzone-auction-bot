@@ -40,6 +40,7 @@ async def config_reload_worker(container: Any, stop: asyncio.Event) -> None:
     """Hot reload of artifacts.yaml / seasons.yaml / .env on mtime change."""
     import os
     from pathlib import Path
+
     from config.settings import Settings
 
     env_path = Path(".env")
