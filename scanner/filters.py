@@ -47,6 +47,12 @@ class ScanContext:
     #: registry-aware effective threshold (tier x upgrade multiplier); when
     #: provided it overrides the static per-artifact threshold in ProfitFilter
     threshold_provider: Callable[[str, int, int], float] | None = None
+    global_min_quality: int = 1
+    global_max_quality: int = 5
+    upgrade_scan_mode: str = "tier_plus_one"
+    mid_upgrade_quality_step: int = 1
+    s_tier_mid_upgrade_min_quality: int = 3
+    min_lot_price_rub: float = 0.0
 
     def threshold_for(self, quality: int) -> float:
         return effective_threshold_pct(
@@ -90,15 +96,29 @@ class BidLotFilter(Filter):
 
 
 class ArtifactMatchFilter(Filter):
-    """Quality gate + tracked upgrade levels (base 0/15 and mid 2..14)."""
+    """Quality gate + tier-aware upgrade levels (tier_plus_one / base_only / all)."""
 
     def check(self, lot: Lot, ctx: ScanContext) -> bool:
         art = ctx.artifact
-        if lot.quality < max(1, art.effective_min_quality):
+        min_q = max(1, art.effective_min_quality, int(ctx.global_min_quality))
+        if lot.quality < min_q or lot.quality > int(ctx.global_max_quality):
             return False
-        if lot.upgrade in art.upgrades:
-            return True
-        return 2 <= lot.upgrade <= 14  # intermediate levels are always considered
+        if lot.price < float(ctx.min_lot_price_rub):
+            return False
+        mode = str(ctx.upgrade_scan_mode or "tier_plus_one")
+        if mode == "base_only":
+            return lot.upgrade in (0, 15)
+        if mode == "all":
+            return 0 <= lot.upgrade <= 15
+        if art.tier == "S":
+            return (
+                (0 <= lot.upgrade <= 15)
+                if lot.quality >= int(ctx.s_tier_mid_upgrade_min_quality)
+                else (lot.upgrade in (0, 15))
+            )
+        if lot.quality >= art.effective_min_quality + int(ctx.mid_upgrade_quality_step):
+            return 0 <= lot.upgrade <= 15
+        return lot.upgrade in (0, 15)
 
 
 class DedupFilter(Filter):

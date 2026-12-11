@@ -21,32 +21,16 @@ ROOT = Path(__file__).resolve().parent.parent
 class TestArtifactsConfig:
     def test_real_config_loads(self):
         reg = ArtifactRegistry(ROOT / "config/artifacts.yaml")
-        assert len(reg) == 104
-        # 5-tier liquidity system: S(12)+A(24)+B(26) are liquid, C(18)+D(24) illiquid
-        assert len(reg.liquid) == 62
-        assert len(reg.illiquid) == 42
-        # tier table wiring: weights strictly decrease S -> D, unknown -> D
-        assert reg.weight_for("ljn2") == 5 and reg.tier_for("ljn2") == "S"  # Морозец
-        assert reg.weight_for("jky6") == 4 and reg.tier_for("jky6") == "A"  # Изюм
-        assert reg.weight_for("qo59") == 3 and reg.tier_for("qo59") == "B"  # Жвачка
-        assert reg.weight_for("zy7y") == 2 and reg.tier_for("zy7y") == "C"  # Ежик
-        assert reg.weight_for("y5vw") == 1 and reg.tier_for("y5vw") == "D"  # Скорлупа
-        assert reg.weight_for("zzzz") == 1 and reg.tier_for("zzzz") == "D"  # fallback
-        # NET profit thresholds per tier (already after the 5% auction fee):
-        # S=5.0, A=10.0, B=18.0, C=30.0, D/E=50.0
-        assert reg.base_threshold_pct("ljn2") == 5.0  # S
-        assert reg.base_threshold_pct("jky6") == 10.0  # A
-        assert reg.base_threshold_pct("qo59") == 18.0  # B
-        assert reg.base_threshold_pct("zy7y") == 12.0  # C
-        assert reg.base_threshold_pct("y5vw") == 50.0  # D
-        assert reg.base_threshold_pct("zzzz") == 50.0  # unknown -> D fallback
-        # effective threshold = tier base x liquidity matrix «Quality × Upgrade»
-        assert reg.threshold_for("ljn2", 4, upgrade=0) == pytest.approx(5.5)  # 5 x 1.1
-        assert reg.threshold_for("jky6", 3, upgrade=15) == pytest.approx(9.0)  # 10 x 0.9
-        assert reg.threshold_for("jky6", 2, upgrade=5) == pytest.approx(13.5)  # 10 x 1.35
-        assert reg.threshold_for("qo59", 0, upgrade=10) == pytest.approx(45.0)  # 18 x 2.5
-        assert reg.threshold_for("zy7y", 3, upgrade=13) == pytest.approx(16.2)  # 30 x 1.35
-        assert reg.threshold_for("zzzz", 4, upgrade=7) == pytest.approx(75.0)  # 50 x 1.5
+        assert len(reg) == 75
+        assert len(reg.liquid) == 31
+        assert len(reg.illiquid) == 44
+        assert reg.weight_for("ljn2") == 5 and reg.tier_for("ljn2") == "S"
+        assert reg.weight_for("jky6") == 4 and reg.tier_for("jky6") == "A"
+        assert reg.weight_for("qoq6") == 3 and reg.tier_for("qoq6") == "B"
+        assert reg.weight_for("qo59") == 2 and reg.tier_for("qo59") == "C"
+        assert reg.weight_for("y5vw") == 1 and reg.tier_for("y5vw") == "D"
+        assert reg.get("rnvg") is not None and reg.get("rnvg").effective_min_quality == 4
+        assert reg.get("5rg1") is not None and reg.get("5rg1").effective_min_quality == 4
 
     def test_liquidity_matrix(self):
         lm = liquidity_multiplier

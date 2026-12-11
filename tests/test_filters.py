@@ -76,7 +76,8 @@ class TestArtifactMatchFilter:
         assert ArtifactMatchFilter().check(lot(upgrade=15), make_ctx())
 
     def test_mid_levels(self):
-        assert ArtifactMatchFilter().check(lot(upgrade=7), make_ctx())
+        assert not ArtifactMatchFilter().check(lot(quality=2, upgrade=7), make_ctx())
+        assert ArtifactMatchFilter().check(lot(quality=3, upgrade=7), make_ctx())
 
     def test_level_1_rejected(self):
         assert not ArtifactMatchFilter().check(lot(upgrade=1), make_ctx())
@@ -322,7 +323,8 @@ class TestProfitFilter:
         ctx = make_ctx(avg_cache={(0, 0): 100_000.0}, samples={(0, 0): 50}, min_sample_size=50)
         ctx.artifact = ctx.artifact.model_copy(update={"min_quality": 0})
         assert not ArtifactMatchFilter().check(lot(quality=0, price=1_000.0), ctx)
-        assert ArtifactMatchFilter().check(lot(quality=1, price=1_000.0), ctx)
+        assert not ArtifactMatchFilter().check(lot(quality=1, price=1_000.0), ctx)
+        assert ArtifactMatchFilter().check(lot(quality=2, price=1_000.0), ctx)
 
     def test_duplicate_price_without_50_samples_rejected(self):
         ctx = make_ctx(
@@ -598,3 +600,18 @@ def test_a2_lot_start_time_deterministic_signature_and_duration() -> None:
 
     ctx = make_ctx(sent_checker=lambda sig: sig == lot_b.legacy_signature)
     assert DedupFilter().check(lot_b, ctx) is False
+
+
+def test_tier_plus_one_upgrade_rules() -> None:
+    flt = ArtifactMatchFilter()
+    zhele = ArtifactConfig(item_id="7z77", name="????", tier="B", min_quality=2)
+    assert flt.check(lot(quality=2, upgrade=7), make_ctx(artifact=zhele)) is False
+    assert flt.check(lot(quality=3, upgrade=7), make_ctx(artifact=zhele)) is True
+    gantel = ArtifactConfig(item_id="y5yw", name="???????", tier="B", min_quality=3)
+    assert flt.check(lot(quality=3, upgrade=7), make_ctx(artifact=gantel)) is False
+    assert flt.check(lot(quality=4, upgrade=7), make_ctx(artifact=gantel)) is True
+    kalina = ArtifactConfig(item_id="wglp", name="????? ??????", tier="S", min_quality=2)
+    assert flt.check(lot(quality=2, upgrade=7), make_ctx(artifact=kalina)) is False
+    assert flt.check(lot(quality=3, upgrade=7), make_ctx(artifact=kalina)) is True
+    eye = ArtifactConfig(item_id="4lml", name="??????? ????", tier="S", min_quality=3)
+    assert flt.check(lot(quality=3, upgrade=7), make_ctx(artifact=eye)) is True

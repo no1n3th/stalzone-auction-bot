@@ -160,7 +160,7 @@ class AuctionScanner:
 
     async def _scan_item_inner(self, item_id: str) -> bool:
         art = self.registry.get(item_id)
-        if art is None:
+        if art is None or art.tier not in self.settings.allowed_tier_set:
             return False
         try:
             raw_lots = await self.client.get_lots(item_id, limit=self.settings.scan_limit)
@@ -328,6 +328,12 @@ class AuctionScanner:
             sent_checker=lambda sig: sig in sent_sigs,
             content_sent_checker=lambda sig: sig in sent_content_sigs,
             threshold_provider=self.registry.threshold_for,
+            global_min_quality=self.settings.global_min_quality,
+            global_max_quality=self.settings.global_max_quality,
+            upgrade_scan_mode=self.settings.upgrade_scan_mode,
+            mid_upgrade_quality_step=self.settings.mid_upgrade_quality_step,
+            s_tier_mid_upgrade_min_quality=self.settings.s_tier_mid_upgrade_min_quality,
+            min_lot_price_rub=self.settings.min_lot_price_rub,
         )
 
         ordered_lots = sorted(

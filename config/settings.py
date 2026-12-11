@@ -78,6 +78,14 @@ class Settings(BaseSettings):
     mid_low_multiplier: float = 1.01
     mid_high_multiplier: float = 0.80
     mid_top_multiplier: float = 0.90
+    global_min_quality: int = 2
+    global_max_quality: int = 5
+    allowed_tiers: str = "S,A,B,C,D"
+    upgrade_scan_mode: Literal["tier_plus_one", "all", "base_only"] = "tier_plus_one"
+    mid_upgrade_quality_step: int = 1
+    s_tier_mid_upgrade_min_quality: int = 3
+    min_lot_points: int = 1
+    min_lot_price_rub: float = 100_000.0
 
     # --- History / ring buffer ---
     history_rows_per_item: int = 500
@@ -120,7 +128,7 @@ class Settings(BaseSettings):
     hot_poll_interval_sec: float = 5.0
     cold_poll_interval_sec: float = 30.0
     items_sync_interval_sec: int = 300
-    auto_track_new_items: bool = True
+    auto_track_new_items: bool = False
     dlq_lease_sec: int = 300
     dlq_dead_retention_days: int = 14
     notifications_retention_days: int = 30
@@ -213,7 +221,15 @@ class Settings(BaseSettings):
                 raise ValueError("discord_extra_webhooks_json must be a JSON list")
         except Exception as exc:
             raise ValueError(f"invalid discord_extra_webhooks_json: {exc}") from exc
+        if not (0 <= self.global_min_quality <= 5 and 0 <= self.global_max_quality <= 5):
+            raise ValueError("global_min_quality and global_max_quality must be 0..5")
+        if self.global_min_quality > self.global_max_quality:
+            raise ValueError("global_min_quality cannot exceed global_max_quality")
         return self
+
+    @property
+    def allowed_tier_set(self) -> set[str]:
+        return {p.strip().upper() for p in self.allowed_tiers.split(",") if p.strip()}
 
     @property
     def fee(self) -> float:

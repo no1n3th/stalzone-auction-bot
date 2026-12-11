@@ -259,14 +259,14 @@ class TestEmbeds:
         values = {f["name"]: f["value"] for f in embed["fields"]}
         resolved = values["Актуальные артефакты"]
         assert resolved == "Опал, Фаренгейт, Вихрь, Корка, Глаз бури, Куриный бог, Хрусталь, Иней"
-        for raw in ("rn1z", "wgwz", "y5k0", "5rzo", "jkml", "qo94", "zyqk", "gyln"):
+        for raw in ("rn1z", "wgwz", "y5k0", "5rzo", "qo94"):
             assert raw not in resolved
 
-    def test_fallback_artifact_names_cover_all_104(self):
+    def test_fallback_artifact_names_cover_all_75(self):
         from notify.discord import _fallback_artifact_names
 
         names = _fallback_artifact_names()
-        assert len(names) == 104
+        assert len(names) == 75
         assert names["rn1z"] == "Опал"
 
 

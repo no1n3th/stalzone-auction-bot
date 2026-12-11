@@ -37,7 +37,13 @@ async def interruptible_sleep(seconds: float, stop: asyncio.Event) -> None:
 
 
 async def config_reload_worker(container: Any, stop: asyncio.Event) -> None:
-    """Hot reload of artifacts.yaml / seasons.yaml on mtime change."""
+    """Hot reload of artifacts.yaml / seasons.yaml / .env on mtime change."""
+    import os
+    from pathlib import Path
+    from config.settings import Settings
+
+    env_path = Path(".env")
+    last_env_mtime = os.path.getmtime(env_path) if env_path.exists() else -1.0
     while not stop.is_set():
         try:
             if container.artifacts.maybe_reload():
@@ -45,6 +51,13 @@ async def config_reload_worker(container: Any, stop: asyncio.Event) -> None:
                 container.scheduler.rebuild()
             if container.seasons_registry.maybe_reload():
                 log.info("seasons_config_reloaded")
+            if env_path.exists() and os.path.getmtime(env_path) != last_env_mtime:
+                last_env_mtime = os.path.getmtime(env_path)
+                new_s = Settings()
+                for fn in Settings.model_fields:
+                    if hasattr(container.settings, fn):
+                        object.__setattr__(container.settings, fn, getattr(new_s, fn))
+                log.info("env_config_reloaded")
         except Exception as exc:
             log.error("config_reload_failed", error=str(exc))
         await interruptible_sleep(container.settings.config_reload_interval_sec, stop)
