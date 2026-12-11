@@ -24,6 +24,10 @@ _SENSITIVE_KEYS = {"password", "token", "secret", "authorization", "api_key", "a
 _URL_CREDENTIALS_RE = re.compile(
     r"(?P<scheme>[a-zA-Z][a-zA-Z0-9+.\-]*://)(?P<user>[^:/@\s]+):(?P<password>[^@\s]+)@"
 )
+_TG_TOKEN_RE = re.compile(r"\b\d{8,10}:[A-Za-z0-9_-]{35}\b")
+_DISCORD_WEBHOOK_RE = re.compile(
+    r"https?://(?:canary\.|ptb\.)?discord(?:app)?\.com/api/webhooks/\d+/[\w-]+"
+)
 
 
 def mask_url_credentials(text: str) -> str:
@@ -53,14 +57,12 @@ def mask_sensitive(value: Any, secrets: list[str] | None = None) -> Any:
     return value
 
 
-def mask_text(text: str, secrets: list[str]) -> str:
-    """Replace every known secret value occurring in ``text`` with a mask.
-
-    Also redacts inline URL credentials (proxy URLs like
-    ``socks5://user:password@host:port``).
-    """
+def mask_text(text: str, secrets: list[str] | None = None) -> str:
+    """Replace every known secret value or token/webhook URL occurring in ``text``."""
     text = mask_url_credentials(text)
-    for secret in secrets:
+    text = _TG_TOKEN_RE.sub(MASK, text)
+    text = _DISCORD_WEBHOOK_RE.sub(MASK, text)
+    for secret in secrets or ():
         if secret and secret in text:
             text = text.replace(secret, MASK)
     return text
@@ -121,6 +123,8 @@ def configure_logging(settings: Any, level: str = "INFO") -> None:
         for key, value in list(event_dict.items()):
             if isinstance(value, str):
                 event_dict[key] = mask_text(value, secrets)
+            elif isinstance(value, BaseException):
+                event_dict[key] = mask_text(str(value), secrets)
             elif isinstance(value, (dict, list)):
                 event_dict[key] = mask_sensitive(value, secrets)
         return event_dict

@@ -358,3 +358,29 @@ async def test_db06_sqlite_concurrent_writers_zero_locked_errors(tmp_path: Path)
     assert errors == []
     assert m.get("db_write_tx_duration_ms") < 1000.0
     assert m.get("slow_write_tx") == 0.0
+
+
+async def test_mask_text_tg_discord_and_scan_db_secrets(tmp_path: Path) -> None:
+    from database.engine import Database
+    from database.repositories.misc import DLQRepository, MetaStateRepository
+    from scripts.scan_db_secrets import scan_db
+
+    fake_tg = "123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi"
+    fake_wh = "https://discord.com" + "/api/webhooks/123456789/abcdef_token1234567890"
+    masked = mask_text(f"err {fake_tg} and {fake_wh}")
+    assert fake_tg not in masked
+    assert fake_wh not in masked
+    assert "***" in masked
+
+    db_file = tmp_path / "sec_scan.db"
+    db = Database(f"sqlite+aiosqlite:///{db_file.as_posix()}", run_migrations=True)
+    await db.connect()
+    try:
+        async with db.session(write=True) as ses:
+            await DLQRepository(ses).add("discord", {"url": fake_wh})
+            await MetaStateRepository(ses).set("k_tok", fake_tg)
+        counts = await scan_db(db.dsn)
+        assert counts["dlq"]["discord_webhook"] == 1
+        assert counts["meta_state"]["telegram_token"] == 1
+    finally:
+        await db.close()

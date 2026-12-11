@@ -10,3 +10,11 @@ paths = [
   '''^tests/''',
   '''^reports/''',
 ]
+regexes = [
+  '''\[REDACTED(_[A-Z0-9_]+)?\]''',
+  '''123456:ABCdefSecretToken''',
+  '''super_secret_value_99''',
+  '''DbPassWord123''',
+  '''SuperProxyPass1''',
+  '''SecondPass99''',
+]
