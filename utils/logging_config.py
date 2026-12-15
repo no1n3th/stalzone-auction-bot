@@ -20,14 +20,28 @@ from structlog.contextvars import merge_contextvars
 MASK = "***"
 _SENSITIVE_KEYS = {"password", "token", "secret", "authorization", "api_key", "apikey"}
 
-# scheme://user:password@host[:port] -> mask the password part of proxy URLs.
-_URL_CREDENTIALS_RE = re.compile(
-    r"(?P<scheme>[a-zA-Z][a-zA-Z0-9+.\-]*://)(?P<user>[^:/@\s]+):(?P<password>[^@\s]+)@"
+# scheme://[user]:password@host[:port] -> mask the password part of proxy URLs.
+URL_CREDENTIALS_RE = re.compile(
+    r"(?P<scheme>[a-zA-Z][a-zA-Z0-9+.\-]*://)(?P<user>[^:/@\s]*):(?P<password>[^@\s]+)@"
 )
-_TG_TOKEN_RE = re.compile(r"\b\d{8,10}:[A-Za-z0-9_-]{35}\b")
-_DISCORD_WEBHOOK_RE = re.compile(
-    r"https?://(?:canary\.|ptb\.)?discord(?:app)?\.com/api/webhooks/\d+/[\w-]+"
+# The optional literal ``bot`` prefix covers .../bot<ID>:<secret>/sendMessage URLs:
+# the preceding ``t`` is a word char, so a plain \b boundary would never match there.
+TG_TOKEN_RE = re.compile(r"(?<!\w)(?:bot)?\d{8,10}:[A-Za-z0-9_-]{35}")
+DISCORD_WEBHOOK_RE = re.compile(
+    r"https?://(?:canary\.|ptb\.)?discord(?:app)?\.com/api(?:/v\d+)?/webhooks/\d+/[\w-]+",
+    re.IGNORECASE,
 )
+
+# Live registry: mutated in place by refresh_secrets so already-bound loggers and
+# cached structlog processor chains pick up rotated secrets without re-binding.
+_SECRET_REGISTRY: list[str] = []
+
+
+def refresh_secrets(settings: Any) -> list[str]:
+    """Recompute configured secrets and update the live registry IN PLACE."""
+    secrets = _collect_secrets(settings)
+    _SECRET_REGISTRY[:] = secrets
+    return secrets
 
 
 def mask_url_credentials(text: str) -> str:
@@ -36,36 +50,43 @@ def mask_url_credentials(text: str) -> str:
     Returns ``socks5://user:***@host:1080`` so proxy strategies can be logged
     (rotation events, connection errors) without leaking credentials.
     """
-    return _URL_CREDENTIALS_RE.sub(lambda m: f"{m.group('scheme')}{m.group('user')}:{MASK}@", text)
+    return URL_CREDENTIALS_RE.sub(lambda m: f"{m.group('scheme')}{m.group('user')}:{MASK}@", text)
 
 
 def mask_sensitive(value: Any, secrets: list[str] | None = None) -> Any:
     """Recursively redact values under sensitive-looking dict keys and string secrets."""
-    sec = secrets or []
     if isinstance(value, dict):
         out: dict[str, Any] = {}
         for key, val in value.items():
             if isinstance(key, str) and any(s in key.lower() for s in _SENSITIVE_KEYS):
                 out[key] = MASK
             else:
-                out[key] = mask_sensitive(val, sec)
+                out[key] = mask_sensitive(val, secrets)
         return out
     if isinstance(value, list):
-        return [mask_sensitive(v, sec) for v in value]
+        return [mask_sensitive(v, secrets) for v in value]
     if isinstance(value, str):
-        return mask_text(value, sec)
+        return mask_text(value, secrets)
     return value
 
 
 def mask_text(text: str, secrets: list[str] | None = None) -> str:
-    """Replace every known secret value or token/webhook URL occurring in ``text``."""
-    text = mask_url_credentials(text)
-    text = _TG_TOKEN_RE.sub(MASK, text)
-    text = _DISCORD_WEBHOOK_RE.sub(MASK, text)
-    for secret in secrets or ():
-        if secret and secret in text:
-            text = text.replace(secret, MASK)
-    return text
+    """Replace every known secret value or token/webhook URL occurring in ``text``.
+
+    Without an explicit list the live registry is used; an explicit list is merged
+    with it. Never raises.
+    """
+    try:
+        masked = mask_url_credentials(text)
+        masked = TG_TOKEN_RE.sub(MASK, masked)
+        masked = DISCORD_WEBHOOK_RE.sub(MASK, masked)
+        combined = _SECRET_REGISTRY if secrets is None else [*_SECRET_REGISTRY, *secrets]
+        for secret in combined:
+            if secret and secret in masked:
+                masked = masked.replace(secret, MASK)
+        return masked
+    except Exception:
+        return text
 
 
 def _collect_secrets(settings: Any) -> list[str]:
@@ -112,39 +133,50 @@ def _collect_secrets(settings: Any) -> list[str]:
     return [c for c in candidates if isinstance(c, str) and len(c) >= 6]
 
 
+class MaskingFormatter(logging.Formatter):
+    """Mask the FINAL formatted string: message, %-args, exception and stack info.
+
+    Filters run before ``Formatter.format`` populates ``exc_text``/``stack_info``,
+    so only a formatter can guarantee tracebacks are redacted on every handler.
+    """
+
+    def format(self, record: logging.LogRecord) -> str:
+        return mask_text(super().format(record))
+
+
 def configure_logging(settings: Any, level: str = "INFO") -> None:
     """Configure structlog. Any known secret value in a log line is masked."""
-    secrets = _collect_secrets(settings)
+    refresh_secrets(settings)
 
     def mask_secrets_processor(logger_: Any, method_name: str, event_dict: Any) -> Any:
         event = event_dict.get("event")
         if isinstance(event, str):
-            event_dict["event"] = mask_text(event, secrets)
+            event_dict["event"] = mask_text(event)
         for key, value in list(event_dict.items()):
             if isinstance(value, str):
-                event_dict[key] = mask_text(value, secrets)
+                event_dict[key] = mask_text(value)
             elif isinstance(value, BaseException):
-                event_dict[key] = mask_text(str(value), secrets)
+                event_dict[key] = mask_text(str(value))
             elif isinstance(value, (dict, list)):
-                event_dict[key] = mask_sensitive(value, secrets)
+                event_dict[key] = mask_sensitive(value)
         return event_dict
 
     class _SecretMaskFilter(logging.Filter):
         def filter(self, record: logging.LogRecord) -> bool:
             if isinstance(record.msg, str):
-                record.msg = mask_text(record.msg, secrets)
+                record.msg = mask_text(record.msg)
             if record.args:
                 if isinstance(record.args, tuple):
                     record.args = tuple(
-                        mask_text(a, secrets) if isinstance(a, str) else a for a in record.args
+                        mask_text(a) if isinstance(a, str) else a for a in record.args
                     )
                 elif isinstance(record.args, dict):
                     record.args = {
-                        k: (mask_text(v, secrets) if isinstance(v, str) else v)
+                        k: (mask_text(v) if isinstance(v, str) else v)
                         for k, v in record.args.items()
                     }
             if isinstance(record.exc_text, str):
-                record.exc_text = mask_text(record.exc_text, secrets)
+                record.exc_text = mask_text(record.exc_text)
             return True
 
     handlers: list[logging.Handler] = [logging.StreamHandler(sys.stdout)]
@@ -158,15 +190,17 @@ def configure_logging(settings: Any, level: str = "INFO") -> None:
     except OSError:
         pass
 
-    mask_filter = _SecretMaskFilter()
-    for h in handlers:
-        h.addFilter(mask_filter)
     logging.basicConfig(
         format="%(message)s",
         handlers=handlers,
         level=getattr(logging, level.upper(), logging.INFO),
         force=True,
     )
+    mask_filter = _SecretMaskFilter()
+    formatter = MaskingFormatter("%(message)s")
+    for h in handlers:
+        h.addFilter(mask_filter)
+        h.setFormatter(formatter)
 
     structlog.configure(
         processors=[
@@ -204,11 +238,14 @@ def _format_duration(seconds: float) -> str:
     return " ".join(parts)
 
 
-def read_last_shutdown_info(log_path: Path | str = Path("logs/bot.log")) -> dict[str, str]:
+def read_last_shutdown_info(
+    log_path: Path | str = Path("logs/bot.log"), display_tz: str = "Europe/Moscow"
+) -> dict[str, str]:
     """Inspect logs/bot.log for the most recent log timestamp prior to startup."""
-    msk = ZoneInfo("Europe/Moscow")
+    tz = ZoneInfo(display_tz)
+    tz_label = "МСК" if display_tz == "Europe/Moscow" else display_tz
     now = datetime.now(UTC)
-    started_str = now.astimezone(msk).strftime("%d.%m.%Y %H:%M:%S МСК")
+    started_str = now.astimezone(tz).strftime(f"%d.%m.%Y %H:%M:%S {tz_label}")
     path = Path(log_path)
     if not path.exists():
         return {
@@ -258,7 +295,7 @@ def read_last_shutdown_info(log_path: Path | str = Path("logs/bot.log")) -> dict
         dt = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=UTC)
-        last_seen_str = dt.astimezone(msk).strftime("%d.%m.%Y %H:%M:%S МСК")
+        last_seen_str = dt.astimezone(tz).strftime(f"%d.%m.%Y %H:%M:%S {tz_label}")
         downtime_str = _format_duration((now - dt).total_seconds())
     except ValueError:
         last_seen_str = raw_ts
