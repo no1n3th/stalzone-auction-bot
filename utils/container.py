@@ -83,9 +83,13 @@ class AppContainer:
         from database.repositories.misc import SentLotsRepository
 
         async with self.db.session(write=True) as session:
+            # DB-24: startup releases ALL unconfirmed claims regardless of age —
+            # a fast restart must not keep last-minute claims suppressed for a
+            # full cooldown.  The separate age-based sweep (older_than_sec > 0)
+            # is kept for runtime use; confirmed claims are never touched.
             await SentLotsRepository(
                 session, cooldown_min=s.notify_cooldown_min
-            ).release_unconfirmed(older_than_sec=60)
+            ).release_unconfirmed(older_than_sec=0)
         self.started_at = time.time()
 
         self.artifacts = ArtifactRegistry(s.resolve_path(s.artifacts_config_path))

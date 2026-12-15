@@ -8,7 +8,7 @@ from collections.abc import Set as ABSet
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import and_, delete, func, or_, select, update
+from sqlalchemy import and_, delete, false, func, or_, select, true, update
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -30,6 +30,21 @@ def _dialect_insert(session: AsyncSession) -> Any:
     bind = session.get_bind()
     name = bind.dialect.name if bind is not None else "sqlite"
     return (postgresql if name == "postgresql" else sqlite).insert
+
+
+def _like_pattern(prefix: str) -> str:
+    r"""Escape LIKE wildcards so ``prefix`` matches literally.
+
+    Rule (identical on SQLite and PostgreSQL): ``\``, ``%`` and ``_`` in the
+    caller's prefix are backslash-escaped and every query using this helper
+    passes ``escape="\\"`` explicitly — unescaped, ``invalid_`` wrongly matched
+    ``invalidXx`` because ``_`` is a single-character wildcard.  Case rule:
+    matching stays case-sensitive on both dialects (keys are machine-generated
+    ASCII-lowercase ids/hashes; SQLite uses BINARY collation for TEXT and PG
+    compares with C-collation semantics), so no ``LOWER()`` wrapper is applied.
+    """
+    escaped = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"{escaped}%"
 
 
 class SentLotsRepository:
@@ -71,16 +86,23 @@ class SentLotsRepository:
                 update(SentLotRow).where(SentLotRow.signature.in_(sigs)).values(queued_at=_utcnow())
             )
 
-    async def release_unconfirmed(self, older_than_sec: int = 60) -> int:
-        """Release stale claims that crashed before publish or enqueue confirmation."""
-        cutoff = _utcnow() - timedelta(seconds=older_than_sec)
-        res = await self.session.execute(
-            delete(SentLotRow).where(
-                SentLotRow.queued_at.is_(None),
-                SentLotRow.published_at.is_(None),
-                SentLotRow.created_at < cutoff,
-            )
-        )
+    async def release_unconfirmed(self, older_than_sec: int = 0) -> int:
+        """Release stale claims that crashed before publish or enqueue confirmation.
+
+        DB-24: ``older_than_sec <= 0`` releases ALL unconfirmed claims regardless
+        of age — this is the startup path, where a fast restart must not keep
+        last-minute claims suppressed for a full cooldown.  A positive value
+        keeps the separate age-based runtime sweep semantics.  Confirmed claims
+        (``queued_at`` or ``published_at`` set) are never touched.
+        """
+        conds: list[Any] = [
+            SentLotRow.queued_at.is_(None),
+            SentLotRow.published_at.is_(None),
+        ]
+        if older_than_sec > 0:
+            cutoff = _utcnow() - timedelta(seconds=older_than_sec)
+            conds.append(SentLotRow.created_at < cutoff)
+        res = await self.session.execute(delete(SentLotRow).where(*conds))
         return int(getattr(res, "rowcount", 0) or 0)
 
     async def sent_set(self, signatures: Iterable[str]) -> set[str]:
@@ -152,7 +174,7 @@ class DLQRepository:
         now = _utcnow()
         lease_until = now + timedelta(seconds=lease_sec)
         conds = [
-            DLQRow.done.is_(False),
+            DLQRow.done == false(),
             DLQRow.status == "pending",
             DLQRow.next_retry_at <= now,
             or_(DLQRow.locked_until.is_(None), DLQRow.locked_until < now),
@@ -237,7 +259,7 @@ class DLQRepository:
         cutoff = _utcnow() - timedelta(hours=older_than_hours)
         res = await self.session.execute(
             delete(DLQRow).where(
-                DLQRow.done.is_(True),
+                DLQRow.done == true(),
                 DLQRow.status != "dead",
                 DLQRow.created_at < cutoff,
             )
@@ -249,7 +271,7 @@ class DLQRepository:
     ) -> int:
         cutoff = _utcnow() - timedelta(days=older_than_days)
         active = list(active_channels)
-        conds = [DLQRow.done.is_(False), DLQRow.status == "pending", DLQRow.created_at < cutoff]
+        conds = [DLQRow.done == false(), DLQRow.status == "pending", DLQRow.created_at < cutoff]
         if active:
             conds.append(~DLQRow.channel.in_(active))
         res = await self.session.execute(
@@ -278,7 +300,7 @@ class DLQRepository:
         return int(
             await self.session.scalar(
                 select(func.count(DLQRow.id)).where(
-                    DLQRow.done.is_(False), DLQRow.status == "pending"
+                    DLQRow.done == false(), DLQRow.status == "pending"
                 )
             )
             or 0
@@ -319,14 +341,19 @@ class MetaStateRepository:
         cutoff = _utcnow() - timedelta(minutes=older_than_minutes)
         res = await self.session.execute(
             delete(MetaStateRow).where(
-                MetaStateRow.key.like(f"{prefix}%"), MetaStateRow.updated_at < cutoff
+                MetaStateRow.key.like(_like_pattern(prefix), escape="\\"),
+                MetaStateRow.updated_at < cutoff,
             )
         )
         return int(getattr(res, "rowcount", 0) or 0)
 
     async def invalidated_keys(self, prefix: str = "invalid:") -> ABSet[str]:
+        # DB-28: escape `_`/`%` via _like_pattern + explicit ESCAPE so a literal
+        # underscore in the prefix cannot match an arbitrary character.
         rows = await self.session.scalars(
-            select(MetaStateRow.key).where(MetaStateRow.key.like(f"{prefix}%"))
+            select(MetaStateRow.key).where(
+                MetaStateRow.key.like(_like_pattern(prefix), escape="\\")
+            )
         )
         return set(rows)
 
