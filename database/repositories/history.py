@@ -210,6 +210,34 @@ class HistoryRepository:
         # FIFO: strictly oldest first.
         return [seq for _, _, seq in sorted(records, key=lambda r: (r[0], r[1], r[2]))]
 
+    def _retained_seqs(self, records: Sequence[tuple[datetime, float, int]]) -> set[int]:
+        """Subset of ``seq`` ids kept by the ring buffer after a full-tier rewrite.
+
+        Mirrors :meth:`_enforce_cap` EXACTLY (same median basis — the post-write pool;
+        same anomaly pass — gross anomalies die first, most expensive first, and under
+        ``cheapest_only`` only HIGH-side ones because low outliers are exactly what that
+        mode keeps, DB-23; same retention walk).  The NEWEST ``rows_per_item`` rows
+        survive in FIFO mode, the CHEAPEST ones under ``cheapest_only``.  ``seq`` is a
+        caller-assigned unique tie-break surrogate for the primary key (lower seq ==
+        lower PK == written earlier == loses ties), so filter_new's pre-filter never
+        rejects a row that :meth:`_enforce_cap` would have kept (DB-22).
+        """
+        cap = self.rows_per_item
+        if cap <= 0:
+            return set()
+        if len(records) <= cap:
+            return {seq for _, _, seq in records}
+        med = _median([p for _, p, _ in records])
+        anomalous = [(dt, p, seq) for dt, p, seq in records if _is_outlier(p, med)]
+        if self.cheapest_only:
+            anomalous = [rec for rec in anomalous if rec[1] > OUTLIER_HIGH_MULT * med]
+        # Most expensive anomalies die first, lowest seq (= lowest PK) first on ties.
+        doomed_anom = {seq for _, _, seq in sorted(anomalous, key=lambda r: (-r[1], r[2]))[:cap]}
+        kept = [rec for rec in records if rec[2] not in doomed_anom]
+        survivors = max(0, cap - len(doomed_anom))
+        ordered = self._evict_order(kept)  # eviction order; element 0 dies first
+        return set(ordered[len(ordered) - survivors :] if survivors else [])
+
     async def _admit(
         self,
         candidates: Sequence[dict[str, Any]],
@@ -218,15 +246,14 @@ class HistoryRepository:
     ) -> list[dict[str, Any]]:
         """Rows from ``candidates`` that actually survive the ring-buffer cap.
 
-        Shared by :meth:`filter_new` (pre-insert pre-filter) and
-        :meth:`bulk_insert_net` (pre-insert reconciliation) so both agree exactly with
-        what :meth:`_enforce_cap` keeps afterwards: a row that cannot survive the cap
-        is never inserted at all (DB-22 — no insert-then-evict churn, no pointless
-        cache invalidation). Retention is purely temporal in FIFO mode; under
-        ``cheapest_only`` it keeps the cheapest rows. Gross anomalies are deliberately
-        NOT filtered here — :meth:`_enforce_cap` deletes them after the write and they
-        never consume cap slots, so rejecting them up-front would break the agreement
-        between the two paths.
+        Used by :meth:`filter_new` (pre-insert pre-filter) so both entry points agree
+        with what :meth:`_enforce_cap` keeps afterwards: a row that cannot survive the
+        cap is never offered for insertion (DB-22 — no insert-then-evict churn, no
+        pointless cache invalidation). Retention is purely temporal in FIFO mode;
+        under ``cheapest_only`` it keeps the cheapest rows and never prefers dropping
+        cheap ones (DB-23). Gross anomalies ARE rejected up-front here with exactly
+        the same median basis :meth:`_enforce_cap` will use after the write, so the
+        anomaly pass stays consistent between the two paths.
 
         Existing rows win ties against candidates because they already own the lower
         primary keys used as the stable tie-break. Returns survivors in write-priority
@@ -241,33 +268,13 @@ class HistoryRepository:
         live_prices = [float(x) for x in list(existing_prices)[:n_live]]
         cand_dts = [_to_utc(r["created_at"]) for r in cand_list]
         cand_prices = [float(r["price"]) for r in cand_list]
-        rejected: set[int] = set()
-        # Mirror the gross-anomaly pass of _enforce_cap EXACTLY (same median basis):
-        # junk is deleted first and never consumes a cap slot, so it must not be
-        # counted against the retention order here either. Under cheapest_only only
-        # high-side anomalies are candidates (DB-23).
-        med = _median(live_prices + cand_prices)
-        excess = n_live + len(cand_list) - cap
-        anom: list[int] = []
-        if excess > 0:
-            anom = sorted(
-                (
-                    idx
-                    for idx, price in enumerate(cand_prices)
-                    if _is_outlier(price, med)
-                    and (not self.cheapest_only or price > OUTLIER_HIGH_MULT * med)
-                ),
-                key=lambda idx: (-cand_prices[idx], cand_dts[idx], idx),
-            )
-            rejected |= set(anom[:excess])
-        counted = [idx for idx in range(len(cand_list)) if idx not in rejected]
-        overflow = n_live + len(counted) - cap
-        if overflow > 0:
-            pool: list[tuple[datetime, float, int]] = [
-                (live_dts[i], live_prices[i], i - len(cand_list)) for i in range(n_live)
-            ] + [(cand_dts[i], cand_prices[i], i) for i in counted]
-            rejected |= set(self._evict_order(pool)[:overflow])
-        survivors = [r for idx, r in enumerate(cand_list) if idx not in rejected]
+        # seq mirrors the future primary key: persisted rows always sort before any
+        # candidate of the current batch, candidates keep their relative write order.
+        pool: list[tuple[datetime, float, int]] = [
+            (live_dts[i], live_prices[i], i - len(cand_list)) for i in range(n_live)
+        ] + [(cand_dts[i], cand_prices[i], i) for i in range(len(cand_list))]
+        retained = self._retained_seqs(pool)
+        survivors = [r for i, r in enumerate(cand_list) if i in retained]
         if self.cheapest_only:
             survivors.sort(key=lambda r: (float(r["price"]), _to_utc(r["created_at"])))
         else:
@@ -504,27 +511,17 @@ class HistoryRepository:
             )
         if not values:
             return 0, 0
-        # DB-22: a row that cannot survive the ring-buffer cap must not be inserted at
-        # all. Admission is decided by the SAME shared rules used afterwards by
-        # _enforce_cap (see _admit/_evict_order), evaluated against the tier snapshot
-        # taken before the write — this removes the insert-then-evict churn that used to
-        # keep a full tier permanently locked into the old price regime while still
-        # letting a genuinely newer/cheaper row in.
-        per_tier: dict[tuple[str, int, int], list[dict[str, Any]]] = {}
-        for v in values:
-            per_tier.setdefault((v["item_id"], v["quality"], v["upgrade"]), []).append(v)
-        admitted: list[dict[str, Any]] = []
-        for tier_key, cands in per_tier.items():
-            live = await self._tier_state(tier_key)
-            admitted.extend(
-                await self._admit(cands, [dt for dt, _ in live], [p for _, p in live])
-            )
-        if not admitted:
-            return 0, 0
+        # DB-22 Option (A): bulk_insert keeps its historical contract — every valid
+        # row of the batch is inserted and _enforce_cap evicts afterwards (so an
+        # oversized single batch may still churn inside itself).  The churn that made
+        # a full tier permanently reject NEW regimes is eliminated by the retention
+        # ordering in _enforce_cap/_admit (strictly oldest-first eviction with a
+        # stable id tie-break) and by filter_new's shared admission pre-filter, which
+        # scanner workers apply before calling bulk_insert_net.
         ins_fn = _dialect_insert(self.session)
         inserted = 0
-        for i in range(0, len(admitted), 500):
-            chunk = admitted[i : i + 500]
+        for i in range(0, len(values), 500):
+            chunk = values[i : i + 500]
             stmt = (
                 ins_fn(AuctionHistoryRow)
                 .values(chunk)

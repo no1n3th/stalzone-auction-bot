@@ -302,12 +302,15 @@ class MetaStateRepository:
         return row.value if row is not None else None
 
     async def set(self, key: str, value: str) -> None:
-        row = await self.session.get(MetaStateRow, key)
-        if row is None:
-            self.session.add(MetaStateRow(key=key, value=value))
-        else:
-            row.value = value
-        await self.session.flush()
+        # DB-27: atomic dialect-aware upsert.  The old get-then-add raced on PG:
+        # a concurrent insert raised IntegrityError and rolled back the CALLER's
+        # transaction.  ON CONFLICT (key) DO UPDATE keeps signature/return intact.
+        stmt = _dialect_insert(self.session)(MetaStateRow).values(key=key, value=value)
+        stmt = stmt.on_conflict_do_update(
+            index_elements=["key"],
+            set_={"value": stmt.excluded.value, "updated_at": _utcnow()},
+        )
+        await self.session.execute(stmt)
 
     async def delete(self, key: str) -> None:
         await self.session.execute(delete(MetaStateRow).where(MetaStateRow.key == key))

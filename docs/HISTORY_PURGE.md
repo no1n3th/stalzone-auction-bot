@@ -45,4 +45,10 @@ git push --force --tags
 3. Пересоздать вебхуки Discord (`DISCORD_WEBHOOK_URL`, `DISCORD_EXTRA_WEBHOOKS_JSON`).
 4. Сменить пароли прокси (`NOTIFY_PROXY_URLS`) и пароль PostgreSQL (`secrets/db_password.txt`).
 5. Проверить логи `logs/bot.log*` на отсутствие старых учётных данных.
-6. ????????? read-only ???????? ?????? `dlq` ? `meta_state` ?? ??????? ???????? (??? ?????? ????????): `python scripts/scan_db_secrets.py`.
+6. Запустите read-only сканер `dlq` и `meta_state` на остатки секретов (коды выхода: 0 — чисто, 1 — найдены секреты, 2 — ошибка сканера): `python scripts/scan_db_secrets.py`. Сканер использует общие паттерны из `utils/logging_config`, работает строго в режиме только для чтения (SQLite `mode=ro`, PostgreSQL `SET TRANSACTION READ ONLY`) и печатает только счётчики.
+
+## Примечание SEC-05: `secrets/db_password.txt`
+Файл `secrets/db_password.txt` содержит **конкретный пароль** в рабочем дереве и в архивах
+истории Git. После очистки истории его **обязательно ротировать** (сменить пароль PostgreSQL
+и пересобрать Docker-секрет); файл **никогда не должен поставляться** в образах/архивах.
+Значение пароля нельзя печатать ни в логах, ни в отчётах сканеров — фиксируются только пути/счётчики.
