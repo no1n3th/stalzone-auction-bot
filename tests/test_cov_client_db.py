@@ -97,10 +97,24 @@ async def test_engine_normalize_and_pg_advisory_lock() -> None:
         async def execute(self, stmt, *_a, **_kw):
             exec_sql.append(str(stmt))
 
+        async def scalar(self, stmt, *_a, **_kw):
+            s = str(stmt)
+            exec_sql.append(s)
+            if "pg_try_advisory_lock" in s:
+                return True
+            if "SHOW statement_timeout" in s:
+                return "0"
+            return None
+
         async def commit(self):
             pass
 
         async def run_sync(self, fn):
+            name = getattr(fn, "__name__", "")
+            if name == "check_history_constraints":
+                return {}  # preflight: no violations
+            if name == "_current_revisions":
+                return set()  # fresh DB -> not at head -> proceed
             return "016_sent_lots_published"
 
         async def __aenter__(self):
@@ -123,7 +137,10 @@ async def test_engine_normalize_and_pg_advisory_lock() -> None:
         await db.connect()
         assert run_mig.called
         assert captured_kwargs["connect_args"]["server_settings"]["statement_timeout"] == "30000"
-        assert any("pg_advisory_lock" in q for q in exec_sql)
+        # DB-31: advisory lock acquired via a bounded try-lock loop, then released.
+        assert any("pg_try_advisory_lock" in q for q in exec_sql)
         assert any("statement_timeout = 0" in q for q in exec_sql)
         assert any("pg_advisory_unlock" in q for q in exec_sql)
+        # statement_timeout is set AND restored on the holder connection.
+        assert sum("SET statement_timeout" in q for q in exec_sql) >= 2
         await db.close()

@@ -12,7 +12,6 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import structlog
-from sqlalchemy import text
 
 from analytics import meta as meta_engine
 from analytics.meta import MetaThresholds
@@ -27,6 +26,7 @@ from database.repositories.misc import (
 from models.events import NotificationEvent
 from scanner.providers import HistoryMetaProvider
 from utils.dbsession import read_session, write_session
+from utils.logging_config import mask_text
 
 log = structlog.get_logger(__name__)
 
@@ -460,12 +460,12 @@ async def retention_worker(container: Any, stop: asyncio.Event) -> None:
             if orphan_dead > 0 and getattr(container, "metrics", None) is not None:
                 container.metrics.inc("dlq_dead_total", orphan_dead)
 
-            dsn = str(getattr(container.db, "dsn", ""))
-            engine = getattr(container.db, "engine", None)
-            if dsn.startswith("sqlite") and ":memory:" not in dsn and engine is not None:
+            # DB-26/BLIND-12: checkpoint via the Database helper (PASSIVE under the
+            # application write lock), never an ad-hoc PRAGMA on a separate connection.
+            checkpoint = getattr(container.db, "checkpoint_wal", None)
+            if callable(checkpoint):
                 with contextlib.suppress(Exception):
-                    async with engine.begin() as conn:
-                        await conn.execute(text("PRAGMA wal_checkpoint(TRUNCATE)"))
+                    await checkpoint()
 
             log.info(
                 "retention_done",
@@ -801,7 +801,9 @@ async def dlq_replay_worker(container: Any, stop: asyncio.Event) -> None:
                                     last_error=row.last_error or "replay_delivery_failed",
                                 )
                     except Exception as row_exc:
-                        err_msg = f"{type(row_exc).__name__}: {row_exc}"
+                        # DB-25: redact via the full pipeline (live registry + shared
+                        # patterns) before the message reaches the repository; idempotent.
+                        err_msg = mask_text(f"{type(row_exc).__name__}: {row_exc}")
                         log.warning(
                             "dlq_row_replay_error",
                             id=row.id,

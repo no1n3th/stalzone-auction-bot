@@ -682,34 +682,38 @@ def build_dispatcher(
             )
             return
         uid = int(getattr(getattr(message, "from_user", None), "id", None) or message.chat.id)
-        db = getattr(container_ref, "db", None)
-        locked = False
-        if db is not None and hasattr(db, "session"):
-            with contextlib.suppress(Exception):
-                from database.repositories.telegram import SubscribeRateLimitRepository
-
-                async with read_session(db) as r_ses:
-                    locked = await SubscribeRateLimitRepository(r_ses).is_locked(uid)
-        if locked:
-            await message.answer(
-                "\u0421\u043b\u0438\u0448\u043a\u043e\u043c \u043c\u043d\u043e\u0433\u043e \u043f\u043e\u043f\u044b\u0442\u043e\u043a. \u041f\u043e\u043f\u0440\u043e\u0431\u0443\u0439\u0442\u0435 \u043f\u043e\u0437\u0436\u0435."
-            )
-            return
         secret = (command.args or "").strip() if command else ""
         expected = (
             settings.telegram_subscribe_secret.get_secret_value()
             if settings.telegram_subscribe_secret
             else ""
         )
-        if not expected or not hmac.compare_digest(
+        wrong = not expected or not hmac.compare_digest(
             secret.encode("utf-8"), expected.encode("utf-8")
-        ):
-            if db is not None and hasattr(db, "session"):
-                with contextlib.suppress(Exception):
-                    from database.repositories.telegram import SubscribeRateLimitRepository
+        )
+        db = getattr(container_ref, "db", None)
+        locked = False
+        if db is not None and hasattr(db, "session"):
+            with contextlib.suppress(Exception):
+                from database.repositories.telegram import SubscribeRateLimitRepository
 
-                    async with write_session(db) as w_ses:
-                        await SubscribeRateLimitRepository(w_ses).record_failure(uid)
+                limit = int(getattr(settings, "telegram_subscribe_max_attempts", 5))
+                window_sec = float(getattr(settings, "telegram_subscribe_window_sec", 900.0))
+                global_limit = int(getattr(settings, "telegram_subscribe_global_max_attempts", 50))
+                async with write_session(db) as w_ses:
+                    locked = await SubscribeRateLimitRepository(w_ses).record_and_check(
+                        uid,
+                        failed=wrong,
+                        limit=limit,
+                        window_sec=window_sec,
+                        global_limit=global_limit,
+                    )
+        if locked:
+            await message.answer(
+                "\u0421\u043b\u0438\u0448\u043a\u043e\u043c \u043c\u043d\u043e\u0433\u043e \u043f\u043e\u043f\u044b\u0442\u043e\u043a. \u041f\u043e\u043f\u0440\u043e\u0431\u0443\u0439\u0442\u0435 \u043f\u043e\u0437\u0436\u0435."
+            )
+            return
+        if wrong:
             await message.answer(
                 "\u041d\u0435\u0432\u0435\u0440\u043d\u0430\u044f \u0441\u0435\u043a\u0440\u0435\u0442\u043d\u0430\u044f \u0444\u0440\u0430\u0437\u0430. \u0414\u043e\u0441\u0442\u0443\u043f\u043d\u044b \u0442\u043e\u043b\u044c\u043a\u043e \u0430\u0434\u043c\u0438\u043d\u0438\u0441\u0442\u0440\u0430\u0442\u043e\u0440\u044b."
             )

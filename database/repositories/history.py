@@ -44,12 +44,25 @@ def _wavg(pairs: Sequence[tuple[float, int]]) -> float:
 OUTLIER_HIGH_MULT: float = 2.5
 OUTLIER_LOW_MULT: float = 0.25
 
+# Eviction-only fence (DB-22): much wider than the average-side outlier fence so a
+# legitimate price-regime shift (e.g. 3x) is NOT treated as a gross anomaly and the
+# newest rows survive. Only truly absurd overpays / junk are evicted ahead of age.
+EVICT_HIGH_MULT: float = 10.0
+EVICT_LOW_MULT: float = 0.1
+
 
 def _is_outlier(price: float, median: float) -> bool:
     """True when ``price`` deviates absurdly from the group median."""
     if median <= 0:
         return False
     return price > OUTLIER_HIGH_MULT * median or price < OUTLIER_LOW_MULT * median
+
+
+def _is_eviction_anomaly(price: float, median: float) -> bool:
+    """Gross-outlier test for EVICTION candidates (wider fence than ``_is_outlier``)."""
+    if median <= 0:
+        return False
+    return price > EVICT_HIGH_MULT * median or price < EVICT_LOW_MULT * median
 
 
 def _clip_gross_outliers(pairs: list[tuple[float, int]]) -> list[tuple[float, int]]:
@@ -170,6 +183,18 @@ class HistoryRepository:
             with contextlib.suppress(Exception):
                 self.metrics.inc("history_rows_invalid_dropped")
 
+    def _survives_full_tier(
+        self, price: float, created_at: datetime, oldest: datetime, max_price: float
+    ) -> bool:
+        """Whether a row can survive the cap when its tier is already full (DB-22).
+
+        Shared by ``filter_new`` and ``bulk_insert`` so the pre-filter agrees: a row
+        that cannot survive is never inserted (no insert-then-evict churn).
+        """
+        if self.cheapest_only:
+            return price < max_price
+        return created_at > oldest
+
     async def add_sale(
         self,
         item_id: str,
@@ -271,14 +296,12 @@ class HistoryRepository:
                 seen_batch.add(nkey)
                 existing_for_tier = tier_dts.get(tkey, [])
                 if len(existing_for_tier) >= self.rows_per_item:
-                    if self.cheapest_only:
-                        max_existing = max(tier_prices[tkey])
-                        if r["price"] >= max_existing:
-                            continue
-                    else:
-                        oldest_existing = min(existing_for_tier)
-                        if r["created_at"] <= oldest_existing:
-                            continue
+                    oldest_existing = min(existing_for_tier)
+                    max_existing = max(tier_prices[tkey])
+                    if not self._survives_full_tier(
+                        r["price"], r["created_at"], oldest_existing, max_existing
+                    ):
+                        continue
                 per_tier.setdefault(tkey, []).append(r)
 
             for _tkey, candidates in per_tier.items():
@@ -317,7 +340,14 @@ class HistoryRepository:
             )
         ).all()
         med = _median([float(p) for _, p in rows])
-        anomalous = [int(rid) for rid, p in rows if _is_outlier(float(p), med)]
+        if self.cheapest_only:
+            # DB-23: keep the cheapest — only gross OVERpays are anomaly candidates;
+            # low-side (genuinely cheap) outliers are excluded and evicted last by price.
+            anomalous = [
+                int(rid) for rid, p in rows if med > 0 and float(p) > EVICT_HIGH_MULT * med
+            ]
+        else:
+            anomalous = [int(rid) for rid, p in rows if _is_eviction_anomaly(float(p), med)]
         deleted_total = 0
         if anomalous:
             price_by_id = {int(rid): float(p) for rid, p in rows}
@@ -393,6 +423,41 @@ class HistoryRepository:
             )
         if not values:
             return 0, 0
+        # DB-22: a row that cannot survive the cap of an already-full tier must not be
+        # inserted (mirrors filter_new's pre-filter) — eliminates insert-then-evict churn.
+        by_tier: dict[tuple[str, int, int], list[dict[str, Any]]] = {}
+        for v in values:
+            by_tier.setdefault((v["item_id"], v["quality"], v["upgrade"]), []).append(v)
+        survivors: list[dict[str, Any]] = []
+        for (item_id, quality, upgrade), group in by_tier.items():
+            cnt, oldest, max_price = (
+                await self.session.execute(
+                    select(
+                        func.count(AuctionHistoryRow.id),
+                        func.min(AuctionHistoryRow.created_at),
+                        func.max(AuctionHistoryRow.price),
+                    ).where(
+                        AuctionHistoryRow.item_id == item_id,
+                        AuctionHistoryRow.quality == quality,
+                        AuctionHistoryRow.upgrade == upgrade,
+                    )
+                )
+            ).one()
+            if int(cnt) >= self.rows_per_item and oldest is not None and max_price is not None:
+                oldest_utc = _to_utc(oldest)
+                survivors.extend(
+                    v
+                    for v in group
+                    if self._survives_full_tier(
+                        v["price"], v["created_at"], oldest_utc, float(max_price)
+                    )
+                )
+            else:
+                survivors.extend(group)
+        values = survivors
+        if not values:
+            return 0, 0
+        tiers = {(v["item_id"], v["quality"], v["upgrade"]) for v in values}
         ins_fn = _dialect_insert(self.session)
         inserted = 0
         for i in range(0, len(values), 500):

@@ -15,7 +15,7 @@ from alembic import command
 from alembic.config import Config as AlembicConfig
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
-from sqlalchemy import event
+from sqlalchemy import event, text
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -28,7 +28,14 @@ from utils.logging_config import mask_url_credentials
 
 log = structlog.get_logger(__name__)
 
+# Single canonical definition of the PostgreSQL migration advisory-lock id (DB-31).
+# database.migrate imports this; do not duplicate the constant elsewhere.
 _PG_MIGRATION_LOCK_ID = 742819401
+
+# WAL checkpoint tuning (DB-26/BLIND-12).
+_WAL_JOURNAL_SIZE_LIMIT = 67108864  # 64 MiB cap applied on WAL reset
+_WAL_TRUNCATE_BUSY_MS = 2000  # short bounded timeout for the explicit truncate opt-in
+_WAL_LARGE_LOG_FRAMES = 10000  # ~40 MiB at 4 KiB/page -> warn about a likely stuck reader
 
 
 def normalize_dsn(dsn: str) -> str:
@@ -117,6 +124,11 @@ class Database:
                     cursor.execute(f"PRAGMA busy_timeout={busy_ms}")
                     cursor.execute("PRAGMA foreign_keys=ON")
                     cursor.execute(f"PRAGMA wal_autocheckpoint={wal_pages}")
+                    # Cap the WAL file size on reset (BLIND-12). journal_size_limit only
+                    # truncates the WAL when it is RESET (checkpointed back to the start);
+                    # it does NOT bound growth while an old reader snapshot still holds
+                    # frames, so a stuck reader can grow -wal past this cap.
+                    cursor.execute(f"PRAGMA journal_size_limit={_WAL_JOURNAL_SIZE_LIMIT}")
                 finally:
                     cursor.close()
 
@@ -246,6 +258,43 @@ class Database:
             raise RuntimeError("database is not connected")
         async with self.session_factory() as session:
             yield session
+
+    async def checkpoint_wal(self, *, truncate: bool = False) -> dict[str, int] | None:
+        """Checkpoint the SQLite WAL under the application write lock (DB-26/BLIND-12).
+
+        No-op on PostgreSQL and for an in-memory SQLite DB. Defaults to PASSIVE, which
+        never blocks and returns ``(busy, log, checkpointed)`` counters; these are logged
+        at debug, with a warning when the checkpoint could not complete or the WAL log is
+        large (a likely stuck reader). The result is never discarded. A truncating
+        checkpoint is an explicit opt-in under the same lock with a short bounded busy
+        timeout — never the default.
+        """
+        lock = self._write_lock
+        eng = self.engine
+        if lock is None or eng is None or ":memory:" in self.dsn:
+            return None
+        busy_ms = int(self._cfg("db_busy_timeout_ms", 30000))
+        mode = "TRUNCATE" if truncate else "PASSIVE"
+        async with lock, eng.connect() as conn:
+            if truncate:
+                await conn.execute(text(f"PRAGMA busy_timeout={_WAL_TRUNCATE_BUSY_MS}"))
+            result = await conn.execute(text(f"PRAGMA wal_checkpoint({mode})"))
+            row = result.first()
+            if truncate:
+                await conn.execute(text(f"PRAGMA busy_timeout={busy_ms}"))
+        if row is None:
+            return None
+        counters = {"busy": int(row[0]), "log": int(row[1]), "checkpointed": int(row[2])}
+        log.debug("wal_checkpoint", mode=mode.lower(), **counters)
+        if counters["busy"]:
+            log.warning("wal_checkpoint_incomplete", mode=mode.lower(), **counters)
+        if counters["log"] > _WAL_LARGE_LOG_FRAMES:
+            log.warning(
+                "wal_log_large_possible_stuck_reader",
+                log_frames=counters["log"],
+                approx_mb=round(counters["log"] * 4096 / (1024 * 1024), 1),
+            )
+        return counters
 
     async def close(self) -> None:
         if self.engine is not None:

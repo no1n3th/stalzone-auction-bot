@@ -8,7 +8,7 @@ from collections.abc import Set as ABSet
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import and_, delete, func, or_, select, update
+from sqlalchemy import and_, delete, false, func, or_, select, update
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -19,7 +19,10 @@ from database.orm import (
     NotificationRow,
     SentLotRow,
 )
-from utils.logging_config import mask_url_credentials
+from utils.logging_config import mask_text
+
+# Matches the dlq.last_error String(500) column; generous enough for a traceback summary.
+_LAST_ERROR_MAX = 500
 
 
 def _utcnow() -> datetime:
@@ -30,6 +33,23 @@ def _dialect_insert(session: AsyncSession) -> Any:
     bind = session.get_bind()
     name = bind.dialect.name if bind is not None else "sqlite"
     return (postgresql if name == "postgresql" else sqlite).insert
+
+
+def _escape_like(prefix: str) -> str:
+    """Escape LIKE wildcards so a prefix matches literally (used with ESCAPE '\\')."""
+    return prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _prefix_like(column: Any, prefix: str) -> Any:
+    """Case-insensitive literal-prefix match, identical on SQLite and PostgreSQL (DB-28).
+
+    SQLite ``LIKE`` is ASCII-case-insensitive by default while PostgreSQL ``LIKE`` is
+    case-sensitive; folding both sides with ``lower()`` makes the rule uniform. The rule:
+    prefix matching is case-insensitive, and ``_``, ``%`` and ``\\`` in the prefix are
+    matched literally via an explicit ``ESCAPE '\\'`` clause.
+    """
+    pattern = _escape_like(prefix.lower()) + "%"
+    return func.lower(column).like(pattern, escape="\\")
 
 
 class SentLotsRepository:
@@ -72,13 +92,18 @@ class SentLotsRepository:
             )
 
     async def release_unconfirmed(self, older_than_sec: int = 60) -> int:
-        """Release stale claims that crashed before publish or enqueue confirmation."""
-        cutoff = _utcnow() - timedelta(seconds=older_than_sec)
+        """Release ALL unconfirmed claims at startup, regardless of age (DB-24).
+
+        A fast restart must not leave last-minute claims suppressed for a full cooldown.
+        Confirmed claims (``queued_at`` or ``published_at`` set) are never touched. This runs
+        strictly before any producer task starts, so it can only clear dead-instance claims.
+        ``older_than_sec`` is retained for signature compatibility; an age-based runtime sweep,
+        if ever needed, must be a separate method so it cannot clear a live instance's claims.
+        """
         res = await self.session.execute(
             delete(SentLotRow).where(
                 SentLotRow.queued_at.is_(None),
                 SentLotRow.published_at.is_(None),
-                SentLotRow.created_at < cutoff,
             )
         )
         return int(getattr(res, "rowcount", 0) or 0)
@@ -152,7 +177,7 @@ class DLQRepository:
         now = _utcnow()
         lease_until = now + timedelta(seconds=lease_sec)
         conds = [
-            DLQRow.done.is_(False),
+            DLQRow.done == false(),
             DLQRow.status == "pending",
             DLQRow.next_retry_at <= now,
             or_(DLQRow.locked_until.is_(None), DLQRow.locked_until < now),
@@ -214,7 +239,7 @@ class DLQRepository:
         if payload is not None:
             values["payload"] = json.dumps(payload, ensure_ascii=False)
         if last_error is not None:
-            values["last_error"] = mask_url_credentials(str(last_error))[:500]
+            values["last_error"] = mask_text(str(last_error))[:_LAST_ERROR_MAX]
         await self.session.execute(update(DLQRow).where(DLQRow.id == row_id).values(**values))
 
     async def mark_done(self, row_id: int) -> None:
@@ -230,7 +255,7 @@ class DLQRepository:
             "dead_at": _utcnow(),
         }
         if last_error:
-            values["last_error"] = mask_url_credentials(str(last_error))[:500]
+            values["last_error"] = mask_text(str(last_error))[:_LAST_ERROR_MAX]
         await self.session.execute(update(DLQRow).where(DLQRow.id == row_id).values(**values))
 
     async def cleanup_done(self, older_than_hours: int = 48) -> int:
@@ -249,7 +274,7 @@ class DLQRepository:
     ) -> int:
         cutoff = _utcnow() - timedelta(days=older_than_days)
         active = list(active_channels)
-        conds = [DLQRow.done.is_(False), DLQRow.status == "pending", DLQRow.created_at < cutoff]
+        conds = [DLQRow.done == false(), DLQRow.status == "pending", DLQRow.created_at < cutoff]
         if active:
             conds.append(~DLQRow.channel.in_(active))
         res = await self.session.execute(
@@ -278,7 +303,7 @@ class DLQRepository:
         return int(
             await self.session.scalar(
                 select(func.count(DLQRow.id)).where(
-                    DLQRow.done.is_(False), DLQRow.status == "pending"
+                    DLQRow.done == false(), DLQRow.status == "pending"
                 )
             )
             or 0
@@ -302,12 +327,17 @@ class MetaStateRepository:
         return row.value if row is not None else None
 
     async def set(self, key: str, value: str) -> None:
-        row = await self.session.get(MetaStateRow, key)
-        if row is None:
-            self.session.add(MetaStateRow(key=key, value=value))
-        else:
-            row.value = value
-        await self.session.flush()
+        """Atomic dialect-aware upsert (DB-27): no get-then-add race / caller rollback."""
+        ins_fn = _dialect_insert(self.session)
+        stmt = (
+            ins_fn(MetaStateRow)
+            .values(key=key, value=value, updated_at=_utcnow())
+            .on_conflict_do_update(
+                index_elements=["key"],
+                set_={"value": value, "updated_at": _utcnow()},
+            )
+        )
+        await self.session.execute(stmt)
 
     async def delete(self, key: str) -> None:
         await self.session.execute(delete(MetaStateRow).where(MetaStateRow.key == key))
@@ -316,14 +346,14 @@ class MetaStateRepository:
         cutoff = _utcnow() - timedelta(minutes=older_than_minutes)
         res = await self.session.execute(
             delete(MetaStateRow).where(
-                MetaStateRow.key.like(f"{prefix}%"), MetaStateRow.updated_at < cutoff
+                _prefix_like(MetaStateRow.key, prefix), MetaStateRow.updated_at < cutoff
             )
         )
         return int(getattr(res, "rowcount", 0) or 0)
 
     async def invalidated_keys(self, prefix: str = "invalid:") -> ABSet[str]:
         rows = await self.session.scalars(
-            select(MetaStateRow.key).where(MetaStateRow.key.like(f"{prefix}%"))
+            select(MetaStateRow.key).where(_prefix_like(MetaStateRow.key, prefix))
         )
         return set(rows)
 
