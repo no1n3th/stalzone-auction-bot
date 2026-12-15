@@ -683,13 +683,19 @@ def build_dispatcher(
             return
         uid = int(getattr(getattr(message, "from_user", None), "id", None) or message.chat.id)
         db = getattr(container_ref, "db", None)
+        has_db = db is not None and hasattr(db, "session")
         locked = False
-        if db is not None and hasattr(db, "session"):
+        if has_db:
+            # DB-33: pre-check both bounds (per-user AND global) inside a READ
+            # transaction — no row is written here, so this never poisons the
+            # session; failures are persisted atomically below.
             with contextlib.suppress(Exception):
                 from database.repositories.telegram import SubscribeRateLimitRepository
 
                 async with read_session(db) as r_ses:
-                    locked = await SubscribeRateLimitRepository(r_ses).is_locked(uid)
+                    locked = await SubscribeRateLimitRepository(r_ses).is_locked(
+                        uid, settings=settings
+                    )
         if locked:
             await message.answer(
                 "\u0421\u043b\u0438\u0448\u043a\u043e\u043c \u043c\u043d\u043e\u0433\u043e \u043f\u043e\u043f\u044b\u0442\u043e\u043a. \u041f\u043e\u043f\u0440\u043e\u0431\u0443\u0439\u0442\u0435 \u043f\u043e\u0437\u0436\u0435."
@@ -704,12 +710,25 @@ def build_dispatcher(
         if not expected or not hmac.compare_digest(
             secret.encode("utf-8"), expected.encode("utf-8")
         ):
-            if db is not None and hasattr(db, "session"):
+            just_locked = False
+            if has_db:
+                # DB-33: ATOMIC + ATTEMPT-FIRST — the failed attempt is inserted
+                # and the lock decision derived inside the SAME write
+                # transaction, so parallel updates cannot all read a stale
+                # count and bypass the limit. Persisted attempts survive
+                # restarts; cleanup happens via the existing sweep worker.
                 with contextlib.suppress(Exception):
                     from database.repositories.telegram import SubscribeRateLimitRepository
 
                     async with write_session(db) as w_ses:
-                        await SubscribeRateLimitRepository(w_ses).record_failure(uid)
+                        just_locked = await SubscribeRateLimitRepository(
+                            w_ses
+                        ).record_failure(uid, settings=settings)
+            if just_locked:
+                await message.answer(
+                    "\u0421\u043b\u0438\u0448\u043a\u043e\u043c \u043c\u043d\u043e\u0433\u043e \u043f\u043e\u043f\u044b\u0442\u043e\u043a. \u041f\u043e\u043f\u0440\u043e\u0431\u0443\u0439\u0442\u0435 \u043f\u043e\u0437\u0436\u0435."
+                )
+                return
             await message.answer(
                 "\u041d\u0435\u0432\u0435\u0440\u043d\u0430\u044f \u0441\u0435\u043a\u0440\u0435\u0442\u043d\u0430\u044f \u0444\u0440\u0430\u0437\u0430. \u0414\u043e\u0441\u0442\u0443\u043f\u043d\u044b \u0442\u043e\u043b\u044c\u043a\u043e \u0430\u0434\u043c\u0438\u043d\u0438\u0441\u0442\u0440\u0430\u0442\u043e\u0440\u044b."
             )
