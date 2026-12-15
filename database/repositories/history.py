@@ -195,6 +195,85 @@ class HistoryRepository:
             ]
         )
 
+    def _evict_order(self, records: Sequence[tuple[datetime, float, int]]) -> list[int]:
+        """Primary-key-free eviction order over ``(created_at, price, seq)`` records.
+
+        Element 0 dies first; the final tie-break is the monotonic ``seq``, never dict
+        or hash order, so SQLite and PostgreSQL agree on the same victim set (DB-22).
+        ``seq >= 0`` identifies a candidate of the current batch, ``seq < 0`` an
+        already-persisted row — which always wins a tie because it owns the lower
+        primary key that :meth:`_enforce_cap` breaks ties with.
+        """
+        if self.cheapest_only:
+            # "Keep the cheapest": most expensive first, oldest first on ties.
+            return [seq for _, _, seq in sorted(records, key=lambda r: (-r[1], r[0], r[2]))]
+        # FIFO: strictly oldest first.
+        return [seq for _, _, seq in sorted(records, key=lambda r: (r[0], r[1], r[2]))]
+
+    async def _admit(
+        self,
+        candidates: Sequence[dict[str, Any]],
+        existing_dates: Sequence[datetime],
+        existing_prices: Sequence[float],
+    ) -> list[dict[str, Any]]:
+        """Rows from ``candidates`` that actually survive the ring-buffer cap.
+
+        Shared by :meth:`filter_new` (pre-insert pre-filter) and
+        :meth:`bulk_insert_net` (pre-insert reconciliation) so both agree exactly with
+        what :meth:`_enforce_cap` keeps afterwards: a row that cannot survive the cap
+        is never inserted at all (DB-22 — no insert-then-evict churn, no pointless
+        cache invalidation). Retention is purely temporal in FIFO mode; under
+        ``cheapest_only`` it keeps the cheapest rows. Gross anomalies are deliberately
+        NOT filtered here — :meth:`_enforce_cap` deletes them after the write and they
+        never consume cap slots, so rejecting them up-front would break the agreement
+        between the two paths.
+
+        Existing rows win ties against candidates because they already own the lower
+        primary keys used as the stable tie-break. Returns survivors in write-priority
+        order: cheapest-first under ``cheapest_only``, newest-first otherwise.
+        """
+        cap = self.rows_per_item
+        if cap <= 0:
+            return []
+        cand_list = list(candidates)
+        n_live = min(len(existing_dates), len(existing_prices))
+        live_dts = [_to_utc(dt) for dt in list(existing_dates)[:n_live]]
+        live_prices = [float(x) for x in list(existing_prices)[:n_live]]
+        cand_dts = [_to_utc(r["created_at"]) for r in cand_list]
+        cand_prices = [float(r["price"]) for r in cand_list]
+        rejected: set[int] = set()
+        # Mirror the gross-anomaly pass of _enforce_cap EXACTLY (same median basis):
+        # junk is deleted first and never consumes a cap slot, so it must not be
+        # counted against the retention order here either. Under cheapest_only only
+        # high-side anomalies are candidates (DB-23).
+        med = _median(live_prices + cand_prices)
+        excess = n_live + len(cand_list) - cap
+        anom: list[int] = []
+        if excess > 0:
+            anom = sorted(
+                (
+                    idx
+                    for idx, price in enumerate(cand_prices)
+                    if _is_outlier(price, med)
+                    and (not self.cheapest_only or price > OUTLIER_HIGH_MULT * med)
+                ),
+                key=lambda idx: (-cand_prices[idx], cand_dts[idx], idx),
+            )
+            rejected |= set(anom[:excess])
+        counted = [idx for idx in range(len(cand_list)) if idx not in rejected]
+        overflow = n_live + len(counted) - cap
+        if overflow > 0:
+            pool: list[tuple[datetime, float, int]] = [
+                (live_dts[i], live_prices[i], i - len(cand_list)) for i in range(n_live)
+            ] + [(cand_dts[i], cand_prices[i], i) for i in counted]
+            rejected |= set(self._evict_order(pool)[:overflow])
+        survivors = [r for idx, r in enumerate(cand_list) if idx not in rejected]
+        if self.cheapest_only:
+            survivors.sort(key=lambda r: (float(r["price"]), _to_utc(r["created_at"])))
+        else:
+            survivors.sort(key=lambda r: _to_utc(r["created_at"]), reverse=True)
+        return survivors
+
     async def filter_new(
         self, rows: Sequence[dict[str, Any]], retention_days: int = 90
     ) -> list[dict[str, Any]]:
@@ -269,28 +348,82 @@ class HistoryRepository:
                 if nkey in existing_keys or nkey in seen_batch:
                     continue
                 seen_batch.add(nkey)
-                existing_for_tier = tier_dts.get(tkey, [])
-                if len(existing_for_tier) >= self.rows_per_item:
-                    if self.cheapest_only:
-                        max_existing = max(tier_prices[tkey])
-                        if r["price"] >= max_existing:
-                            continue
-                    else:
-                        oldest_existing = min(existing_for_tier)
-                        if r["created_at"] <= oldest_existing:
-                            continue
                 per_tier.setdefault(tkey, []).append(r)
 
-            for _tkey, candidates in per_tier.items():
-                if self.cheapest_only:
-                    candidates.sort(key=lambda x: (x["price"], x["created_at"]))
-                else:
-                    candidates.sort(key=lambda x: x["created_at"], reverse=True)
-                out.extend(candidates[: self.rows_per_item])
+            # DB-22: use the SAME admission decision as bulk_insert/_enforce_cap so a
+            # row that cannot survive the cap is never offered for insertion at all
+            # (no insert-then-evict churn, no pointless cache invalidation).
+            for tkey, candidates in per_tier.items():
+                admitted = await self._admit(
+                    candidates,
+                    tier_dts.get(tkey, []),
+                    tier_prices.get(tkey, []),
+                )
+                out.extend(admitted)
         return out
 
+    async def _tier_rows(self, item_id: str, quality: int, upgrade: int) -> list[tuple[int, float]]:
+        """Tier rows as ``(id, price)``, ordered deterministically on BOTH dialects.
+
+        DB-22: the ring buffer retains the NEWEST ``rows_per_item`` rows per tier, so
+        the eviction walk always starts at the OLDEST ``created_at`` with a stable
+        primary-key tie-break (``id ASC``). Without the tie-break SQLite and
+        PostgreSQL may disagree about which same-timestamp row dies first, which made
+        every write to a full tier pure insert-then-evict churn.
+        """
+        stmt = (
+            select(AuctionHistoryRow.id, AuctionHistoryRow.price)
+            .where(
+                AuctionHistoryRow.item_id == item_id,
+                AuctionHistoryRow.quality == quality,
+                AuctionHistoryRow.upgrade == upgrade,
+            )
+            .order_by(AuctionHistoryRow.created_at.asc(), AuctionHistoryRow.id.asc())
+        )
+        return [(int(rid), float(price)) for rid, price in (await self.session.execute(stmt)).all()]
+
+    async def _tier_state(self, tier_key: tuple[str, int, int]) -> list[tuple[datetime, float]]:
+        """Tier rows as ``(created_at, price)``, oldest first — deterministic on both
+        dialects (``created_at ASC, id ASC``), the ordering :meth:`_enforce_cap` evicts.
+        """
+        item_id, quality, upgrade = tier_key
+        stmt = (
+            select(AuctionHistoryRow.created_at, AuctionHistoryRow.price)
+            .where(
+                AuctionHistoryRow.item_id == item_id,
+                AuctionHistoryRow.quality == quality,
+                AuctionHistoryRow.upgrade == upgrade,
+            )
+            .order_by(AuctionHistoryRow.created_at.asc(), AuctionHistoryRow.id.asc())
+        )
+        return [(_to_utc(dt), float(price)) for dt, price in (await self.session.execute(stmt)).all()]
+
+    async def _delete_ids(self, ids: Sequence[int]) -> int:
+        """Delete by primary key in bind-limit-safe chunks; returns rows removed."""
+        deleted = 0
+        id_list = [int(i) for i in ids]
+        for i in range(0, len(id_list), 500):
+            chunk = id_list[i : i + 500]
+            res = await self.session.execute(
+                delete(AuctionHistoryRow).where(AuctionHistoryRow.id.in_(chunk))
+            )
+            deleted += int(getattr(res, "rowcount", 0) or 0)
+        return deleted
+
     async def _enforce_cap(self, item_id: str, quality: int, upgrade: int) -> int:
-        """Ring buffer: keep at most ``rows_per_item`` rows per (item, quality, upgrade)."""
+        """Ring buffer: keep at most ``rows_per_item`` rows per (item, quality, upgrade).
+
+        Eviction ordering (DB-22 / DB-23):
+
+        * Gross anomalies die FIRST, but under ``cheapest_only`` only HIGH-side ones:
+          a low outlier is exactly what that mode exists to keep, so it must never be
+          an eviction candidate. High anomalies go cheapest-first, so the surviving
+          anomaly set stays the cheapest possible.
+        * Everything else is evicted strictly oldest-first (``created_at ASC``,
+          ``id ASC`` tie-break) in FIFO mode, and most-expensive-first in
+          ``cheapest_only`` mode. Outlier filtering for the AVERAGE computation
+          (:func:`_robust_avg`) is untouched — this method decides retention only.
+        """
         total = int(
             await self.session.scalar(
                 select(func.count(AuctionHistoryRow.id)).where(
@@ -304,53 +437,31 @@ class HistoryRepository:
         excess = total - self.rows_per_item
         if excess <= 0:
             return 0
-        rows = (
-            await self.session.execute(
-                select(
-                    AuctionHistoryRow.id,
-                    AuctionHistoryRow.price,
-                ).where(
-                    AuctionHistoryRow.item_id == item_id,
-                    AuctionHistoryRow.quality == quality,
-                    AuctionHistoryRow.upgrade == upgrade,
-                )
-            )
-        ).all()
-        med = _median([float(p) for _, p in rows])
-        anomalous = [int(rid) for rid, p in rows if _is_outlier(float(p), med)]
-        deleted_total = 0
-        if anomalous:
-            price_by_id = {int(rid): float(p) for rid, p in rows}
-            anomalous.sort(key=lambda rid: -price_by_id.get(rid, 0.0))
-            doomed_anom = anomalous[:excess]
-            for i in range(0, len(doomed_anom), 500):
-                chunk = doomed_anom[i : i + 500]
-                res = await self.session.execute(
-                    delete(AuctionHistoryRow).where(AuctionHistoryRow.id.in_(chunk))
-                )
-                deleted_total += int(getattr(res, "rowcount", 0) or 0)
+        # Deterministic oldest -> newest order on both dialects (DB-22):
+        # (created_at ASC, id ASC) — the NEWEST rows are the ones retained.
+        rows = await self._tier_rows(item_id, quality, upgrade)
+        price_by_id = dict(rows)
+        med = _median(list(price_by_id.values()))
+        anomalous = [rid for rid, p in rows if _is_outlier(p, med)]
+        if self.cheapest_only:
+            # DB-23: EVICTION must never prefer dropping cheap rows — low-side outliers
+            # are not eviction candidates at all, they are exactly what this mode keeps.
+            anomalous = [rid for rid in anomalous if price_by_id[rid] > OUTLIER_HIGH_MULT * med]
+        # Most expensive anomalies die first, oldest first on ties.
+        anomalous.sort(key=lambda rid: (-price_by_id[rid], rid))
+        doomed_anom = anomalous[:excess]
+        deleted_total = await self._delete_ids(doomed_anom)
         remaining = excess - deleted_total
-        if remaining > 0:
-            order_cols = (
-                (AuctionHistoryRow.price.desc(), AuctionHistoryRow.id.asc())
-                if self.cheapest_only
-                else (AuctionHistoryRow.created_at.asc(), AuctionHistoryRow.id.asc())
-            )
-            subq = (
-                select(AuctionHistoryRow.id)
-                .where(
-                    AuctionHistoryRow.item_id == item_id,
-                    AuctionHistoryRow.quality == quality,
-                    AuctionHistoryRow.upgrade == upgrade,
-                )
-                .order_by(*order_cols)
-                .limit(remaining)
-            )
-            res = await self.session.execute(
-                delete(AuctionHistoryRow).where(AuctionHistoryRow.id.in_(subq))
-            )
-            deleted_total += int(getattr(res, "rowcount", 0) or 0)
-        return deleted_total
+        if remaining <= 0:
+            return deleted_total
+        deleted_set = set(doomed_anom)
+        survivors = max(0, self.rows_per_item - deleted_total)
+        kept = [rid for rid, _ in rows if rid not in deleted_set]
+        if self.cheapest_only:
+            ordered = sorted(kept, key=lambda rid: (-price_by_id[rid], rid))
+        else:
+            ordered = kept  # already created_at ASC, id ASC == strictly oldest first
+        return deleted_total + await self._delete_ids(ordered[survivors:])
 
     async def bulk_insert(self, rows: Sequence[dict[str, Any]]) -> int:
         ins, _ = await self.bulk_insert_net(rows)
@@ -393,10 +504,27 @@ class HistoryRepository:
             )
         if not values:
             return 0, 0
+        # DB-22: a row that cannot survive the ring-buffer cap must not be inserted at
+        # all. Admission is decided by the SAME shared rules used afterwards by
+        # _enforce_cap (see _admit/_evict_order), evaluated against the tier snapshot
+        # taken before the write — this removes the insert-then-evict churn that used to
+        # keep a full tier permanently locked into the old price regime while still
+        # letting a genuinely newer/cheaper row in.
+        per_tier: dict[tuple[str, int, int], list[dict[str, Any]]] = {}
+        for v in values:
+            per_tier.setdefault((v["item_id"], v["quality"], v["upgrade"]), []).append(v)
+        admitted: list[dict[str, Any]] = []
+        for tier_key, cands in per_tier.items():
+            live = await self._tier_state(tier_key)
+            admitted.extend(
+                await self._admit(cands, [dt for dt, _ in live], [p for _, p in live])
+            )
+        if not admitted:
+            return 0, 0
         ins_fn = _dialect_insert(self.session)
         inserted = 0
-        for i in range(0, len(values), 500):
-            chunk = values[i : i + 500]
+        for i in range(0, len(admitted), 500):
+            chunk = admitted[i : i + 500]
             stmt = (
                 ins_fn(AuctionHistoryRow)
                 .values(chunk)
@@ -408,8 +536,11 @@ class HistoryRepository:
             rc = int(getattr(res, "rowcount", 0) or 0)
             if rc > 0:
                 inserted += rc
+        await self.session.flush()
         evicted = 0
         for item_id, quality, upgrade in tiers:
+            # Re-read tier state after the write: the admission above used the
+            # pre-write snapshot, and concurrent writers may have changed it.
             evicted += await self._enforce_cap(item_id, quality, upgrade)
         return inserted, evicted
 
