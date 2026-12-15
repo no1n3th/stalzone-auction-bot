@@ -204,3 +204,70 @@ async def test_connect_without_migrations_fails_on_stale_revision_and_sqlite_bac
     db_ok = Database(dsn, run_migrations=False)
     await db_ok.connect()
     await db_ok.close()
+
+
+async def test_006_check_constraints_roundtrip_empty_and_populated(tmp_path: Path) -> None:
+    """BLIND-09/DB-34: upgrade->downgrade->upgrade on empty and populated SQLite DBs,
+    with a working 006 downgrade and no duplicated CHECK constraints."""
+    for populated in (False, True):
+        db_path = tmp_path / f"ck_{int(populated)}.db"
+        sync_url = f"sqlite:///{db_path}"
+        cfg = Config("alembic.ini")
+        cfg.set_main_option("sqlalchemy.url", f"sqlite+aiosqlite:///{db_path}")
+        await asyncio.to_thread(command.upgrade, cfg, "head")
+        if populated:
+            eng = create_engine(sync_url)
+            with eng.begin() as conn:
+                conn.execute(
+                    text(
+                        "INSERT INTO auction_history (item_id, quality, upgrade, price, amount, source, created_at) "
+                        "VALUES ('y5vw', 4, 0, 100000.0, 1, 'history', '2026-12-01 10:00:00')"
+                    )
+                )
+            eng.dispose()
+
+        # General one-step round-trip.
+        await asyncio.to_thread(command.downgrade, cfg, "-1")
+        await asyncio.to_thread(command.upgrade, cfg, "head")
+        assert _strict_schema_diffs(sync_url) == []
+
+        # Exercise 006 specifically: downgrade below it, upgrade back twice (idempotent).
+        await asyncio.to_thread(command.downgrade, cfg, "005_sync_notifications_index")
+        await asyncio.to_thread(command.upgrade, cfg, "head")
+        await asyncio.to_thread(command.upgrade, cfg, "head")
+        eng = create_engine(sync_url)
+        try:
+            with eng.connect() as conn:
+                checks = [c["name"] for c in inspect(conn).get_check_constraints("auction_history")]
+                cnt = conn.execute(text("SELECT COUNT(*) FROM auction_history")).scalar()
+        finally:
+            eng.dispose()
+        assert len(checks) == 4 and len(set(checks)) == 4  # no duplicated CHECKs
+        assert cnt == (1 if populated else 0)  # no data loss
+        assert _strict_schema_diffs(sync_url) == []
+
+
+@pytest.mark.slow
+async def test_006_check_constraints_roundtrip_postgresql16() -> None:
+    pg_url = os.environ.get("TEST_POSTGRES_URL", "")
+    if not pg_url:
+        pytest.skip("PostgreSQL 16 unavailable (set TEST_POSTGRES_URL to run PG16 round-trip E2E)")
+    cfg = Config("alembic.ini")
+    cfg.set_main_option("sqlalchemy.url", pg_url)
+    await asyncio.to_thread(command.upgrade, cfg, "head")
+    await asyncio.to_thread(command.downgrade, cfg, "-1")
+    await asyncio.to_thread(command.upgrade, cfg, "head")
+    assert await _strict_schema_diffs_async(pg_url) == []
+    await asyncio.to_thread(command.downgrade, cfg, "005_sync_notifications_index")
+    await asyncio.to_thread(command.upgrade, cfg, "head")
+    await asyncio.to_thread(command.upgrade, cfg, "head")
+    eng = create_async_engine(pg_url)
+    try:
+        async with eng.connect() as conn:
+            checks = await conn.run_sync(
+                lambda c: [x["name"] for x in inspect(c).get_check_constraints("auction_history")]
+            )
+    finally:
+        await eng.dispose()
+    assert len(checks) == 4 and len(set(checks)) == 4
+    assert await _strict_schema_diffs_async(pg_url) == []
